@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Issues are tracked in GitHub Issues for charlesroper/picrunch, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues are tracked in GitHub Issues for charlesroper/picrunch, via the `gh` CLI. See `docs/agents/issue-tracker.md`. Closing a ticket: pass its checkbox gate first.
 
 ### Triage labels
 

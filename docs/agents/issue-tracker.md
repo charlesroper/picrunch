@@ -12,11 +12,21 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Count open blockers**: `gh api repos/<owner>/<repo>/issues/<n> --jq .issue_dependencies_summary.blocked_by` (open blockers only; 0 means startable). `gh issue view <n> --json blockedBy` also lists closed blockers, so filter it: `--jq '[.blockedBy.nodes[] | select(.state == "OPEN")] | length'`.
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
-- **Close**: post the explanation with `gh issue comment <number> --body "..."`, then `gh issue close <number>`. On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
+- **Close**: pass the checkbox gate below first, then post the explanation with `gh issue comment <number> --body "..."`, then `gh issue close <number>`. On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
 File issues only into the user's own repo. Never file into `mattpocock/skills` (the repo these skills come from) unless the user owns it. In a fork, `gh` can default to the upstream parent, so before the first `gh issue create` of a session, check the target with `gh repo view --json nameWithOwner` and confirm it with the user if it is not their repo.
+
+## Closing a ticket: the checkbox gate
+
+The acceptance-criteria checkboxes are the contract for closing. Completion criterion: no `- [ ]` remains in the body.
+
+1. Fetch the body (`gh issue view <n> --json body`) and list every `- [ ]`.
+2. For each box, name the evidence that proves it — a test, a commit, observed behaviour. Related commits alone are not evidence for a specific box.
+3. Tick only boxes with evidence: rewrite `- [ ]` to `- [x]` and apply with `gh issue edit <n> --body-file ...`. Re-fetch the body and confirm zero `- [ ]` remain.
+4. If any box lacks evidence, leave it unticked and the issue open, and comment which box is unproven and what is missing.
+5. Close (comment first, then `gh issue close`) only with zero unchecked boxes — except wontfix/stale closures, where the comment says so and the boxes stay as they are.
 
 ## Pull requests as a triage surface
 
