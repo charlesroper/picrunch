@@ -107,6 +107,11 @@ func main() {
 	if cfg.Lossless && tools.Cjxl == "" {
 		missing = append(missing, "cjxl")
 	}
+	// Likewise, a perceptual manifest names both metric tools when neither
+	// is present (the run then degrades to the fixed presets).
+	if cfg.Perceptual && tools.Ssimulacra2 == "" && tools.Dssim == "" {
+		missing = append(missing, "ssimulacra2", "dssim")
+	}
 	files, baseDir, err := collectFiles(cfg.InPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "picrunch: %v\n", err)
@@ -983,6 +988,9 @@ func decodeToPNG(src, outPNG string, t Tools) string {
 }
 
 func searchPerceptual(lo, hi, steps int, cfg Config, t Tools, refPNG string, encode func(q int) (candPath, decPNG string)) (string, int, float64, bool) {
+	if t.Ssimulacra2 == "" && t.Dssim == "" {
+		return "", 0, 0, false
+	}
 	useDSSIM := t.Ssimulacra2 == "" && t.Dssim != ""
 	target := cfg.Target
 	if useDSSIM && target >= 1.0 {

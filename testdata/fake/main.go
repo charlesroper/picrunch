@@ -205,6 +205,10 @@ func outputPath(tool string, args []string) string {
 		return flagValue(args, "-outfile")
 	case "avifenc", "avifdec", "magick", "ect", "cjxl":
 		return lastArg(args)
+	case "ssimulacra2", "dssim":
+		// Metric tools write nothing; by_output keys on the decoded
+		// candidate (last argument) so scores can vary by quality.
+		return lastArg(args)
 	}
 	return ""
 }

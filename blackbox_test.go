@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -674,6 +675,416 @@ func TestBlackBoxPerceptualDSSIMMetric(t *testing.T) {
 	}
 	if !strings.Contains(jpgOut.Pipeline, "mozjpeg") {
 		t.Fatalf("jpeg pipeline %q, want perceptual mozjpeg lane", jpgOut.Pipeline)
+	}
+}
+
+// metricByCandidate builds per-candidate metric scores keyed by the decoded
+// candidate's basename, so a fake metric tool can score each quality the
+// four-step search evaluates. jpgWebp scores unified quality 55-92 (JPEG
+// and photographic WebP); avif scores unified quality 12-42, whose decoded
+// candidates are named by cq-level (54-q).
+func metricByCandidate(jpgWebp, avif func(q int) float64) map[string]fakeResult {
+	m := map[string]fakeResult{}
+	for q := 55; q <= 92; q++ {
+		m[fmt.Sprintf("jpg-q%d.png", q)] = fakeResult{Metric: floatp(jpgWebp(q))}
+		m[fmt.Sprintf("photo-q%d-w.png", q)] = fakeResult{Metric: floatp(jpgWebp(q))}
+	}
+	for q := 12; q <= 42; q++ {
+		m[fmt.Sprintf("photo-cq%d-a.png", 54-q)] = fakeResult{Metric: floatp(avif(q))}
+	}
+	return m
+}
+
+func fakeLog(t *testing.T, h *harness) string {
+	t.Helper()
+	b, err := os.ReadFile(h.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// TestBlackBoxPerceptualSearchSelectsLowestSSIM2Quality: with scores
+// controlled per candidate (score = q-1, default target 82), the four-step
+// search lands exactly on q83 for JPEG/WebP (the lowest quality whose score
+// meets 82) and unified q27 (cq27) for AVIF, and the manifest metric equals
+// each final score.
+func TestBlackBoxPerceptualSearchSelectsLowestSSIM2Quality(t *testing.T) {
+	h := newHarness(t)
+	src := h.copyFixture("photo.jpg")
+	srcSize := fixtureSize(t, src)
+
+	jpegPhotoFakes(h, srcSize)
+	h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 5)}})
+	h.setFake("ssimulacra2", fakeCfg{ByOutput: metricByCandidate(
+		func(q int) float64 { return float64(q - 1) },
+		func(q int) float64 { return float64(q + 55) },
+	)})
+
+	sum := h.runOK("-perceptual", src)
+	if sum.Mode != "perceptual" {
+		t.Fatalf("mode=%q, want perceptual", sum.Mode)
+	}
+	jpgOut := findOutput(t, sum, "jpeg")
+	if jpgOut.Status != "optimised" || jpgOut.Metric != 82 || !strings.Contains(jpgOut.Pipeline, "mozjpeg-q83") {
+		t.Fatalf("jpeg output=%+v, want mozjpeg-q83 with metric 82", jpgOut)
+	}
+	webpOut := findOutput(t, sum, "webp")
+	if webpOut.Status != "optimised" || webpOut.Metric != 82 || webpOut.Pipeline != "cwebp-q83-m4" {
+		t.Fatalf("webp output=%+v, want cwebp-q83-m4 with metric 82", webpOut)
+	}
+	avifOut := findOutput(t, sum, "avif")
+	if avifOut.Status != "optimised" || avifOut.Metric != 82 || avifOut.Pipeline != "avifenc-cq27-s6" {
+		t.Fatalf("avif output=%+v, want avifenc-cq27-s6 with metric 82", avifOut)
+	}
+	// The metric tool must have scored decoded candidates against the
+	// reference decode, not the encoded files.
+	log := fakeLog(t, h)
+	for _, want := range []string{"ref.png", "jpg-q83.png", "photo-q83-w.png", "photo-cq27-a.png"} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("fake log missing %q (reference decode / candidate decode):\n%s", want, log)
+		}
+	}
+}
+
+func assertMetricApprox(t *testing.T, out OutputItem, want float64) {
+	t.Helper()
+	if math.Abs(out.Metric-want) > 1e-9 {
+		t.Fatalf("%s output=%+v, want metric %v", out.Format, out, want)
+	}
+}
+
+func assertNoMetricCalls(t *testing.T, h *harness) {
+	t.Helper()
+	for _, line := range strings.Split(fakeLog(t, h), "\n") {
+		if strings.HasPrefix(line, "ssimulacra2\t") || strings.HasPrefix(line, "dssim\t") {
+			t.Fatalf("metric tool invoked (%q), want none", line)
+		}
+	}
+}
+
+// TestBlackBoxPerceptualSearchDSSIMDefaultTarget: with only dssim present
+// and no -target flag, the DSSIM default (0.005) applies: scores
+// 0.005+(83-q)*0.0001 meet it iff q>=83, so JPEG/WebP land on q83 and AVIF
+// (score 0.005+(27-q)*0.0001) on unified q27.
+func TestBlackBoxPerceptualSearchDSSIMDefaultTarget(t *testing.T) {
+	var names []string
+	for _, name := range allToolNames() {
+		if name != "ssimulacra2" {
+			names = append(names, name)
+		}
+	}
+	h := newHarness(t, names...)
+	src := h.copyFixture("photo.jpg")
+	srcSize := fixtureSize(t, src)
+
+	jpegPhotoFakes(h, srcSize)
+	h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 5)}})
+	h.setFake("dssim", fakeCfg{ByOutput: metricByCandidate(
+		func(q int) float64 { return 0.005 + float64(83-q)*0.0001 },
+		func(q int) float64 { return 0.005 + float64(27-q)*0.0001 },
+	)})
+
+	sum := h.runOK("-perceptual", src)
+	jpgOut := findOutput(t, sum, "jpeg")
+	if jpgOut.Status != "optimised" || !strings.Contains(jpgOut.Pipeline, "mozjpeg-q83") {
+		t.Fatalf("jpeg output=%+v, want mozjpeg-q83", jpgOut)
+	}
+	assertMetricApprox(t, jpgOut, 0.005)
+	webpOut := findOutput(t, sum, "webp")
+	if webpOut.Status != "optimised" || webpOut.Pipeline != "cwebp-q83-m4" {
+		t.Fatalf("webp output=%+v, want cwebp-q83-m4", webpOut)
+	}
+	assertMetricApprox(t, webpOut, 0.005)
+	avifOut := findOutput(t, sum, "avif")
+	if avifOut.Status != "optimised" || avifOut.Pipeline != "avifenc-cq27-s6" {
+		t.Fatalf("avif output=%+v, want avifenc-cq27-s6", avifOut)
+	}
+	assertMetricApprox(t, avifOut, 0.005)
+}
+
+// TestBlackBoxPerceptualExplicitTargets: an explicit sub-1.0 -target is
+// honoured for DSSIM, and an explicit SSIMULACRA2 target is honoured when
+// ssimulacra2 is present.
+func TestBlackBoxPerceptualExplicitTargets(t *testing.T) {
+	// DSSIM only, -target 0.006: scores 0.005+(83-q)*0.0001 meet it iff
+	// q>=73; AVIF scores meet it iff unified q>=17 (cq37).
+	var names []string
+	for _, name := range allToolNames() {
+		if name != "ssimulacra2" {
+			names = append(names, name)
+		}
+	}
+	h := newHarness(t, names...)
+	src := h.copyFixture("photo.jpg")
+	srcSize := fixtureSize(t, src)
+	jpegPhotoFakes(h, srcSize)
+	h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 5)}})
+	h.setFake("dssim", fakeCfg{ByOutput: metricByCandidate(
+		func(q int) float64 { return 0.005 + float64(83-q)*0.0001 },
+		func(q int) float64 { return 0.005 + float64(27-q)*0.0001 },
+	)})
+	sum := h.runOK("-perceptual", "-target", "0.006", src)
+	jpgOut := findOutput(t, sum, "jpeg")
+	if !strings.Contains(jpgOut.Pipeline, "mozjpeg-q73") {
+		t.Fatalf("dssim jpeg output=%+v, want mozjpeg-q73 at explicit target 0.006", jpgOut)
+	}
+	assertMetricApprox(t, jpgOut, 0.006)
+	avifOut := findOutput(t, sum, "avif")
+	if avifOut.Pipeline != "avifenc-cq37-s6" {
+		t.Fatalf("dssim avif output=%+v, want avifenc-cq37-s6 at explicit target 0.006", avifOut)
+	}
+	assertMetricApprox(t, avifOut, 0.006)
+
+	// SSIMULACRA2 present, -target 79: scores q-1 meet it iff q>=80;
+	// AVIF scores q+52 meet it iff unified q>=27.
+	h2 := newHarness(t)
+	src2 := h2.copyFixture("photo.jpg")
+	srcSize2 := fixtureSize(t, src2)
+	jpegPhotoFakes(h2, srcSize2)
+	h2.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize2 / 5)}})
+	h2.setFake("ssimulacra2", fakeCfg{ByOutput: metricByCandidate(
+		func(q int) float64 { return float64(q - 1) },
+		func(q int) float64 { return float64(q + 52) },
+	)})
+	sum2 := h2.runOK("-perceptual", "-target", "79", src2)
+	jpgOut2 := findOutput(t, sum2, "jpeg")
+	if jpgOut2.Metric != 79 || !strings.Contains(jpgOut2.Pipeline, "mozjpeg-q80") {
+		t.Fatalf("ssim2 jpeg output=%+v, want mozjpeg-q80 with metric 79", jpgOut2)
+	}
+	webpOut2 := findOutput(t, sum2, "webp")
+	if webpOut2.Metric != 79 || webpOut2.Pipeline != "cwebp-q80-m4" {
+		t.Fatalf("ssim2 webp output=%+v, want cwebp-q80-m4 with metric 79", webpOut2)
+	}
+	avifOut2 := findOutput(t, sum2, "avif")
+	if avifOut2.Metric != 79 || avifOut2.Pipeline != "avifenc-cq27-s6" {
+		t.Fatalf("ssim2 avif output=%+v, want avifenc-cq27-s6 with metric 79", avifOut2)
+	}
+}
+
+// TestBlackBoxPerceptualFallbackBestEvaluated: when no evaluated candidate
+// meets the target (constant score 10), the best evaluated candidate — the
+// highest quality the search reached — is used for each lane.
+func TestBlackBoxPerceptualFallbackBestEvaluated(t *testing.T) {
+	h := newHarness(t)
+	src := h.copyFixture("photo.jpg")
+	srcSize := fixtureSize(t, src)
+
+	jpegPhotoFakes(h, srcSize)
+	h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 5)}})
+	h.setFake("ssimulacra2", fakeCfg{ByOutput: metricByCandidate(
+		func(q int) float64 { return 10 },
+		func(q int) float64 { return 10 },
+	)})
+
+	sum := h.runOK("-perceptual", src)
+	jpgOut := findOutput(t, sum, "jpeg")
+	if jpgOut.Metric != 10 || !strings.Contains(jpgOut.Pipeline, "mozjpeg-q90") {
+		t.Fatalf("jpeg output=%+v, want fallback mozjpeg-q90 with metric 10", jpgOut)
+	}
+	webpOut := findOutput(t, sum, "webp")
+	if webpOut.Metric != 10 || webpOut.Pipeline != "cwebp-q90-m4" {
+		t.Fatalf("webp output=%+v, want fallback cwebp-q90-m4 with metric 10", webpOut)
+	}
+	avifOut := findOutput(t, sum, "avif")
+	if avifOut.Metric != 10 || avifOut.Pipeline != "avifenc-cq13-s6" {
+		t.Fatalf("avif output=%+v, want fallback avifenc-cq13-s6 (unified q41) with metric 10", avifOut)
+	}
+}
+
+// TestBlackBoxPerceptualPhotographicPNGSearch: a Photographic PNG source
+// receives photographic WebP/AVIF perceptual searches under -perceptual.
+func TestBlackBoxPerceptualPhotographicPNGSearch(t *testing.T) {
+	h := newHarness(t)
+	src := h.copyFixture("photographic.png")
+
+	h.setFake("pngquant", fakeCfg{Sequence: []fakeResult{{Exit: intp(99)}}})
+	h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(200)}})
+	h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+	h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+	h.setFake("ssimulacra2", fakeCfg{ByOutput: metricByCandidate(
+		func(q int) float64 { return float64(q - 1) },
+		func(q int) float64 { return float64(q + 55) },
+	)})
+
+	sum := h.runOK("-perceptual", src)
+	pngOut := findOutput(t, sum, "png")
+	if pngOut.Status != "optimised" || pngOut.Metric != 0 {
+		t.Fatalf("png output=%+v, want optimised without metric", pngOut)
+	}
+	webpOut := findOutput(t, sum, "webp")
+	if webpOut.Metric != 82 || webpOut.Pipeline != "cwebp-q83-m4" {
+		t.Fatalf("webp output=%+v, want photographic cwebp-q83-m4 with metric 82", webpOut)
+	}
+	avifOut := findOutput(t, sum, "avif")
+	if avifOut.Metric != 82 || avifOut.Pipeline != "avifenc-cq27-s6" {
+		t.Fatalf("avif output=%+v, want photographic avifenc-cq27-s6 with metric 82", avifOut)
+	}
+	assertNoFormatOutput(t, sum, "jpeg")
+	if log := fakeLog(t, h); !strings.Contains(log, "photo-q83-w.png") || !strings.Contains(log, "photo-cq27-a.png") {
+		t.Fatalf("fake log missing decoded photographic candidates:\n%s", log)
+	}
+}
+
+// TestBlackBoxPerceptualLeavesOtherLanesAlone: flat PNG, ICO, GIF and SVG
+// outputs are unaffected by -perceptual — same pipelines as a default run
+// and no metric tool is ever invoked.
+func TestBlackBoxPerceptualLeavesOtherLanesAlone(t *testing.T) {
+	t.Run("flat PNG", func(t *testing.T) {
+		h := newHarness(t)
+		src := h.copyFixture("flat.png")
+		h.setFake("pngquant", fakeCfg{Sequence: []fakeResult{{Size: int64p(400)}, {Size: int64p(300)}}})
+		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(250)}})
+		h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(200)}})
+		h.setFake("cwebp", fakeCfg{ByOutput: map[string]fakeResult{
+			"pq-lossless.webp": {Size: int64p(600)},
+			"near.webp":        {Size: int64p(450)},
+			"pure.webp":        {Size: int64p(550)},
+		}})
+		h.setFake("ssimulacra2", fakeCfg{fakeResult: fakeResult{Metric: floatp(90)}})
+
+		sum := h.runOK("-perceptual", src)
+		pngOut := findOutput(t, sum, "png")
+		if pngOut.Metric != 0 || !strings.Contains(pngOut.Pipeline, "pngquant-nofs") {
+			t.Fatalf("png output=%+v, want pngquant-nofs without metric", pngOut)
+		}
+		webpOut := findOutput(t, sum, "webp")
+		if webpOut.Metric != 0 || !strings.Contains(webpOut.Pipeline, "near-lossless") {
+			t.Fatalf("webp output=%+v, want near-lossless without metric", webpOut)
+		}
+		assertNoMetricCalls(t, h)
+	})
+
+	t.Run("ICO", func(t *testing.T) {
+		h := newHarness(t)
+		src := h.copyFixture("multi.ico")
+		h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(200)}})
+		h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(150)}})
+		h.setFake("icotool", fakeCfg{fakeResult: fakeResult{Size: int64p(400)}})
+		h.setFake("ssimulacra2", fakeCfg{fakeResult: fakeResult{Metric: floatp(90)}})
+
+		sum := h.runOK("-perceptual", src)
+		icoOut := findOutput(t, sum, "ico")
+		if icoOut.Pipeline != "ico-bmp-to-png+repack" || icoOut.Metric != 0 {
+			t.Fatalf("ico output=%+v, want ico-bmp-to-png+repack without metric", icoOut)
+		}
+		assertNoMetricCalls(t, h)
+	})
+
+	t.Run("GIF", func(t *testing.T) {
+		h := newHarness(t)
+		src := filepath.Join(h.work, "anim.gif")
+		data := make([]byte, 1000)
+		copy(data, "GIF89a")
+		if err := os.WriteFile(src, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h.setFake("gifsicle", fakeCfg{fakeResult: fakeResult{Size: int64p(400)}})
+		h.setFake("gif2webp", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+		h.setFake("ssimulacra2", fakeCfg{fakeResult: fakeResult{Metric: floatp(90)}})
+
+		sum := h.runOK("-perceptual", src)
+		gifOut := findOutput(t, sum, "gif")
+		if gifOut.Pipeline != "gifsicle-O3-lossy30" || gifOut.Metric != 0 {
+			t.Fatalf("gif output=%+v, want gifsicle-O3-lossy30 without metric", gifOut)
+		}
+		webpOut := findOutput(t, sum, "webp")
+		if webpOut.Pipeline != "gif2webp-mixed" || webpOut.Metric != 0 {
+			t.Fatalf("webp output=%+v, want gif2webp-mixed without metric", webpOut)
+		}
+		assertNoMetricCalls(t, h)
+	})
+
+	t.Run("SVG", func(t *testing.T) {
+		h := newHarness(t)
+		src := h.copyFixture("image.svg")
+		srcSize := fixtureSize(t, src)
+		h.setFake("svgo", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 2)}})
+		h.setFake("ssimulacra2", fakeCfg{fakeResult: fakeResult{Metric: floatp(90)}})
+
+		sum := h.runOK("-perceptual", src)
+		svgOut := findOutput(t, sum, "svg")
+		if svgOut.Pipeline != "svgo" || svgOut.Metric != 0 {
+			t.Fatalf("svg output=%+v, want svgo without metric", svgOut)
+		}
+		assertNoMetricCalls(t, h)
+	})
+}
+
+// TestBlackBoxPerceptualWithoutMetricToolsDegrades: with neither metric
+// tool present, -perceptual completes without error using the fixed
+// presets, names both missing tools in the manifest, and never attempts a
+// perceptual candidate encode on the photographic-PNG track.
+func TestBlackBoxPerceptualWithoutMetricToolsDegrades(t *testing.T) {
+	var names []string
+	for _, name := range allToolNames() {
+		if name != "ssimulacra2" && name != "dssim" {
+			names = append(names, name)
+		}
+	}
+	assertBothMissing := func(sum Summary) {
+		seen := map[string]bool{}
+		for _, m := range sum.MissingNote {
+			seen[m] = true
+		}
+		if !seen["ssimulacra2"] || !seen["dssim"] {
+			t.Fatalf("missing_tools=%v, want ssimulacra2 and dssim listed", sum.MissingNote)
+		}
+	}
+
+	h := newHarness(t, names...)
+	src := h.copyFixture("photo.jpg")
+	srcSize := fixtureSize(t, src)
+	jpegPhotoFakes(h, srcSize)
+	h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 5)}})
+
+	sum := h.runOK("-perceptual", src)
+	if sum.Mode != "perceptual" {
+		t.Fatalf("mode=%q, want perceptual", sum.Mode)
+	}
+	assertBothMissing(sum)
+	jpgOut := findOutput(t, sum, "jpeg")
+	if jpgOut.Metric != 0 || !strings.Contains(jpgOut.Pipeline, "mozjpeg-q80") {
+		t.Fatalf("jpeg output=%+v, want fixed mozjpeg-q80 without metric", jpgOut)
+	}
+	webpOut := findOutput(t, sum, "webp")
+	if webpOut.Metric != 0 || webpOut.Pipeline != "cwebp-q80-m4" {
+		t.Fatalf("webp output=%+v, want fixed cwebp-q80-m4 without metric", webpOut)
+	}
+	avifOut := findOutput(t, sum, "avif")
+	if avifOut.Metric != 0 || avifOut.Pipeline != "avifenc-cq24-s6" {
+		t.Fatalf("avif output=%+v, want fixed avifenc-cq24-s6 without metric", avifOut)
+	}
+
+	// Photographic PNG track: fixed presets only, one cwebp encode.
+	h2 := newHarness(t, names...)
+	src2 := h2.copyFixture("photographic.png")
+	h2.setFake("pngquant", fakeCfg{Sequence: []fakeResult{{Exit: intp(99)}}})
+	h2.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+	h2.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(200)}})
+	h2.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+	h2.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+
+	sum2 := h2.runOK("-perceptual", src2)
+	assertBothMissing(sum2)
+	webpOut2 := findOutput(t, sum2, "webp")
+	if webpOut2.Metric != 0 || webpOut2.Pipeline != "cwebp-q80-m4" {
+		t.Fatalf("photographic webp output=%+v, want fixed cwebp-q80-m4 without metric", webpOut2)
+	}
+	avifOut2 := findOutput(t, sum2, "avif")
+	if avifOut2.Metric != 0 || avifOut2.Pipeline != "avifenc-cq24-s6" {
+		t.Fatalf("photographic avif output=%+v, want fixed avifenc-cq24-s6 without metric", avifOut2)
+	}
+	cwebpCalls := 0
+	for _, line := range strings.Split(fakeLog(t, h2), "\n") {
+		if strings.HasPrefix(line, "cwebp\t") {
+			cwebpCalls++
+		}
+	}
+	if cwebpCalls != 1 {
+		t.Fatalf("cwebp calls=%d, want 1 fixed-preset encode (no perceptual candidate attempted)", cwebpCalls)
 	}
 }
 
