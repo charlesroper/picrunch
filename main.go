@@ -7,6 +7,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"io/fs"
 	"math"
@@ -41,6 +44,7 @@ type Tools struct {
 	Avifenc       string
 	Avifdec       string
 	Cjpeg         string
+	CjpegSuitable bool // set by probeCjpeg when a JPEG input needs the MozJPEG lane; false if missing/stock
 	Jpegtran      string
 	Vipsthumbnail string
 	Gifsicle      string
@@ -87,6 +91,10 @@ func main() {
 		return
 	}
 	cfg := parseFlags()
+	if cfg.Lossless && cfg.Perceptual {
+		fmt.Fprintln(os.Stderr, "picrunch: -lossless and -perceptual cannot be combined: -lossless guarantees no lossy encoding step runs")
+		os.Exit(1)
+	}
 	if cfg.InPath == "" {
 		flag.Usage()
 		os.Exit(1)
@@ -101,6 +109,16 @@ func main() {
 	if len(files) == 0 {
 		fmt.Fprintln(os.Stderr, "picrunch: no supported image files found")
 		os.Exit(1)
+	}
+
+	// Probe cjpeg once per run, only when a JPEG input needs the MozJPEG lane.
+	if tools.Cjpeg != "" {
+		for _, f := range files {
+			if ext := strings.ToLower(filepath.Ext(f)); ext == ".jpg" || ext == ".jpeg" {
+				tools.CjpegSuitable = probeCjpeg(tools.Cjpeg)
+				break
+			}
+		}
 	}
 
 	workers, encThreads := calcParallelism(len(files), runtime.NumCPU(), cfg.Jobs)
@@ -175,6 +193,12 @@ Modes:
   -perceptual 4-step binary search on JPEG/WebP/AVIF via ssimulacra2 (-target 82) or dssim (-target 0.005)
   -max        thorough encoder presets (pngquant --speed 1, oxipng -o max -Z, ect -9, cwebp -z 9/-m 6, avifenc -s 4)
   -lossless   strict lossless only (oxipng -o max -Z + ect -9 + lossless .webp; jpegtran vs ect -9)
+                -lossless and -perceptual cannot be combined (usage error, exit 1); each combines with -max
+
+Doctor cjpeg suitability:
+  doctor reports cjpeg_suitability: suitable when the resolved cjpeg is MozJPEG and accepts JPEG input
+  (detected by probing cjpeg with a tiny JPEG encode), stock for stock libjpeg cjpeg, missing when none
+  is resolved. With a stock (or missing) cjpeg the JPEG lane falls back to the lossless jpegtran/ect race.
 
 Tool lookup order: $PICRUNCH_BIN_DIR, then <picrunch-dir>/bin/, then system PATH.
 Exit codes: 0 = ok, 1 = usage/fatal error, 2 = partial failure.
@@ -293,6 +317,47 @@ func discoverTools() (Tools, []string, map[string]ToolStatus) {
 	return t, missing, status
 }
 
+// probeCjpeg reports whether the cjpeg at path is suitable for the lossy
+// JPEG lane. Detection method (also documented in -h): encode a tiny JPEG
+// with the same arguments the lane uses. MozJPEG cjpeg accepts JPEG input
+// and succeeds; stock libjpeg cjpeg only accepts PPM/BMP/GIF/Targa input
+// and rejects JPEG, so a failed probe means stock.
+func probeCjpeg(path string) bool {
+	dir, err := os.MkdirTemp("", "picrunch-cjpeg-probe-*")
+	if err != nil {
+		return false
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	src := filepath.Join(dir, "probe.jpg")
+	f, err := os.Create(src)
+	if err != nil {
+		return false
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.White)
+	if err := jpeg.Encode(f, img, nil); err != nil {
+		_ = f.Close()
+		return false
+	}
+	if err := f.Close(); err != nil {
+		return false
+	}
+	out := filepath.Join(dir, "probe-out.jpg")
+	_, _, code, err := runCmd(path, "-quality", "80", "-progressive", "-outfile", out, src)
+	return err == nil && code == 0 && fileSize(out) != math.MaxInt64
+}
+
+func cjpegSuitability(path string) string {
+	switch {
+	case path == "":
+		return "missing"
+	case probeCjpeg(path):
+		return "suitable"
+	default:
+		return "stock"
+	}
+}
+
 func runDoctor() {
 	_, missing, status := discoverTools()
 	binDir := ""
@@ -306,13 +371,17 @@ func runDoctor() {
 		LocalBin    string                `json:"local_bin"`
 		MissingCore []string              `json:"missing_core,omitempty"`
 		Tools       map[string]ToolStatus `json:"tools"`
+		// CjpegSuitability: "suitable" (MozJPEG, accepts JPEG input),
+		// "stock" (stock libjpeg cjpeg), or "missing". See probeCjpeg.
+		CjpegSuitability string `json:"cjpeg_suitability"`
 	}{
-		OS:          runtime.GOOS,
-		Arch:        runtime.GOARCH,
-		Cores:       runtime.NumCPU(),
-		LocalBin:    binDir,
-		MissingCore: missing,
-		Tools:       status,
+		OS:               runtime.GOOS,
+		Arch:             runtime.GOARCH,
+		Cores:            runtime.NumCPU(),
+		LocalBin:         binDir,
+		MissingCore:      missing,
+		Tools:            status,
+		CjpegSuitability: cjpegSuitability(status["cjpeg"].Path),
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
@@ -645,10 +714,11 @@ func handleJPEG(origSrc, workSrc, destDir, stem, ext, tmpDir string, bytesIn int
 		refPNG = decodeToPNG(workSrc, filepath.Join(tmpDir, "ref.png"), t)
 	}
 
-	// 1. Optimised JPEG (MozJPEG cjpeg, fallback to jpegtran).
+	// 1. Optimised JPEG (suitable MozJPEG cjpeg, else the lossless
+	// jpegtran/ect race below, whose pipeline name reports the path taken).
 	var bestJPG, jpgPipe string
 	var jpgMetric float64
-	if t.Cjpeg != "" {
+	if t.Cjpeg != "" && t.CjpegSuitable {
 		if cfg.Perceptual && refPNG != "" {
 			p, q, score, ok := searchPerceptual(55, 92, 4, cfg, t, refPNG, func(q int) (string, string) {
 				out := filepath.Join(tmpDir, fmt.Sprintf("jpg-q%d.jpg", q))

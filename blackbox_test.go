@@ -658,6 +658,148 @@ func TestBlackBoxPerceptualDSSIMMetric(t *testing.T) {
 	}
 }
 
+func TestBlackBoxDoctorReportsCjpegSuitability(t *testing.T) {
+	doctorCjpeg := func(t *testing.T, h *harness) string {
+		t.Helper()
+		stdout, stderr, code := h.run("doctor")
+		if code != 0 {
+			t.Fatalf("doctor exit=%d stderr=%q", code, stderr)
+		}
+		var rep struct {
+			CjpegSuitability string `json:"cjpeg_suitability"`
+		}
+		if err := json.Unmarshal(stdout, &rep); err != nil {
+			t.Fatalf("doctor JSON: %v\nstdout=%s", err, stdout)
+		}
+		return rep.CjpegSuitability
+	}
+
+	// Default fake cjpeg accepts JPEG input: suitable (MozJPEG lane).
+	h := newHarness(t)
+	if got := doctorCjpeg(t, h); got != "suitable" {
+		t.Fatalf("cjpeg_suitability=%q, want suitable", got)
+	}
+
+	// Fake cjpeg rejecting every invocation stands in for stock libjpeg
+	// cjpeg, which cannot accept JPEG input.
+	h.setFake("cjpeg", fakeCfg{fakeResult: fakeResult{Exit: intp(1)}})
+	if got := doctorCjpeg(t, h); got != "stock" {
+		t.Fatalf("cjpeg_suitability=%q, want stock", got)
+	}
+
+	// No cjpeg resolved at all.
+	h2 := newHarness(t, "pngquant")
+	if got := doctorCjpeg(t, h2); got != "missing" {
+		t.Fatalf("cjpeg_suitability=%q, want missing", got)
+	}
+}
+
+func TestBlackBoxJPEGStockCjpegFallsBackToLosslessRace(t *testing.T) {
+	h := newHarness(t)
+	src := h.copyFixture("photo.jpg")
+	srcSize := fixtureSize(t, src)
+
+	// Stock cjpeg: rejects the JPEG probe and every encode attempt.
+	h.setFake("cjpeg", fakeCfg{fakeResult: fakeResult{Exit: intp(1)}})
+	// Lossless race: jpegtran at 1000 bytes vs ect-9 rewrite at 800 bytes.
+	h.setFake("jpegtran", fakeCfg{fakeResult: fakeResult{Size: int64p(1000)}})
+	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(800)}})
+	h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 3)}})
+	h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 4)}})
+
+	sum := h.runOK(src)
+	jpgOut := findOutput(t, sum, "jpeg")
+	if jpgOut.Status != "optimised" || jpgOut.BytesOut != 800 {
+		t.Fatalf("jpeg output = %+v, want optimised at 800 bytes", jpgOut)
+	}
+	if jpgOut.Pipeline != "ect-9" {
+		t.Fatalf("jpeg pipeline %q, want lossless race winner ect-9 (no mozjpeg)", jpgOut.Pipeline)
+	}
+	assertFileSize(t, jpgOut.Target, 800)
+}
+
+func TestBlackBoxLosslessPerceptualCombinationRejected(t *testing.T) {
+	h := newHarness(t)
+	src := h.copyFixture("photo.jpg")
+	srcSize := fixtureSize(t, src)
+
+	stdout, stderr, code := h.run("-lossless", "-perceptual", src)
+	if code != 1 {
+		t.Fatalf("exit=%d, want 1 (stdout=%s stderr=%q)", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "-lossless") || !strings.Contains(stderr, "-perceptual") {
+		t.Fatalf("stderr %q, want reason naming -lossless and -perceptual", stderr)
+	}
+	if strings.TrimSpace(string(stdout)) != "" {
+		t.Fatalf("stdout %q, want empty on usage error", stdout)
+	}
+	if got := fixtureSize(t, src); got != srcSize {
+		t.Fatalf("source mutated: %d -> %d", srcSize, got)
+	}
+	if _, err := os.Stat(filepath.Join(h.work, "optimised")); !os.IsNotExist(err) {
+		t.Fatalf("rejected run created optimised dir (err=%v)", err)
+	}
+	entries, err := os.ReadDir(h.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "photo.jpg" {
+		t.Fatalf("work dir entries=%v, want only photo.jpg (nothing written)", entries)
+	}
+	log, err := os.ReadFile(h.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log) != 0 {
+		t.Fatalf("fake tool log %q, want empty (no encoder ran)", log)
+	}
+}
+
+func TestBlackBoxLosslessMaxAndPerceptualMaxModes(t *testing.T) {
+	// -lossless with -max keeps the lossless mode name and lane.
+	h := newHarness(t)
+	src := h.copyFixture("photo.jpg")
+	srcSize := fixtureSize(t, src)
+	jpegPhotoFakes(h, srcSize)
+	sum := h.runOK("-lossless", "-max", src)
+	if sum.Mode != "lossless" {
+		t.Fatalf("mode=%q, want lossless", sum.Mode)
+	}
+	jpgOut := findOutput(t, sum, "jpeg")
+	if jpgOut.Pipeline != "ect-9" {
+		t.Fatalf("jpeg pipeline %q, want lossless ect-9 (no mozjpeg)", jpgOut.Pipeline)
+	}
+
+	// -perceptual with -max combines into perceptual+max.
+	h2 := newHarness(t)
+	src2 := h2.copyFixture("photo.jpg")
+	srcSize2 := fixtureSize(t, src2)
+	jpegPhotoFakes(h2, srcSize2)
+	h2.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize2 / 5)}})
+	h2.setFake("ssimulacra2", fakeCfg{fakeResult: fakeResult{Metric: floatp(90)}})
+	sum2 := h2.runOK("-perceptual", "-max", src2)
+	if sum2.Mode != "perceptual+max" {
+		t.Fatalf("mode=%q, want perceptual+max", sum2.Mode)
+	}
+	jpgOut2 := findOutput(t, sum2, "jpeg")
+	if !strings.Contains(jpgOut2.Pipeline, "mozjpeg") {
+		t.Fatalf("jpeg pipeline %q, want perceptual mozjpeg lane", jpgOut2.Pipeline)
+	}
+}
+
+func TestBlackBoxHelpDocumentsCombinationAndCjpegSuitability(t *testing.T) {
+	h := newHarness(t)
+	_, stderr, code := h.run("-h")
+	if code != 0 {
+		t.Fatalf("help exit=%d stderr=%q", code, stderr)
+	}
+	for _, want := range []string{"-lossless", "-perceptual", "cannot be combined", "cjpeg", "stock", "suitable"} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("help stderr missing %q:\n%s", want, stderr)
+		}
+	}
+}
+
 func TestBlackBoxDryRunWritesNothing(t *testing.T) {
 	h := newHarness(t)
 	src := h.copyFixture("flat.png")
