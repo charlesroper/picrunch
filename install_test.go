@@ -46,18 +46,21 @@ type installedRecord struct {
 
 // oxipngAssetName is the frozen catalogue asset for this platform
 // (docs/adr/0001-downloadable-tool-catalogue.md), version 9.9.9 here.
-func oxipngAssetName() string {
+func oxipngAssetName() string { return oxipngAssetFor("9.9.9") }
+
+// oxipngAssetFor is oxipngAssetName for an arbitrary version (no "v").
+func oxipngAssetFor(v string) string {
 	switch runtime.GOOS + "/" + runtime.GOARCH {
 	case "linux/amd64":
-		return "oxipng-9.9.9-x86_64-unknown-linux-gnu.tar.gz"
+		return "oxipng-" + v + "-x86_64-unknown-linux-gnu.tar.gz"
 	case "linux/arm64":
-		return "oxipng-9.9.9-aarch64-unknown-linux-gnu.tar.gz"
+		return "oxipng-" + v + "-aarch64-unknown-linux-gnu.tar.gz"
 	case "windows/amd64":
-		return "oxipng-9.9.9-x86_64-pc-windows-msvc.zip"
+		return "oxipng-" + v + "-x86_64-pc-windows-msvc.zip"
 	case "darwin/amd64":
-		return "oxipng-9.9.9-x86_64-apple-darwin.tar.gz"
+		return "oxipng-" + v + "-x86_64-apple-darwin.tar.gz"
 	case "darwin/arm64":
-		return "oxipng-9.9.9-aarch64-apple-darwin.tar.gz"
+		return "oxipng-" + v + "-aarch64-apple-darwin.tar.gz"
 	}
 	return ""
 }
@@ -126,7 +129,11 @@ type fakeReleaseServer struct {
 	mode  string
 	auth  string
 	paths []string
-	Code  []byte
+	// Tag is the oxipng latest-release tag; "" means v9.9.9.
+	Tag string
+	// DLStatus, when non-zero, is served instead of the oxipng archive.
+	DLStatus int
+	Code     []byte
 	// Whole-catalogue archives, served on their direct paths.
 	LibwebpCode  []byte
 	PngquantCode []byte
@@ -138,8 +145,16 @@ func (s *fakeReleaseServer) handler() http.Handler {
 		s.paths = append(s.paths, r.URL.Path)
 		switch {
 		case r.URL.Path == "/repos/oxipng/oxipng/releases/latest":
+			if s.mode == "release500" {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			s.auth = r.Header.Get("Authorization")
-			name := oxipngAssetName()
+			tag := s.Tag
+			if tag == "" {
+				tag = "v9.9.9"
+			}
+			name := oxipngAssetFor(strings.TrimPrefix(tag, "v"))
 			assets := []map[string]any{}
 			if s.mode == "noasset" {
 				assets = append(assets, map[string]any{
@@ -153,10 +168,14 @@ func (s *fakeReleaseServer) handler() http.Handler {
 				})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tag_name": "v9.9.9",
+				"tag_name": tag,
 				"assets":   assets,
 			})
 		case r.URL.Path == "/dl/oxipng-archive":
+			if s.DLStatus != 0 {
+				w.WriteHeader(s.DLStatus)
+				return
+			}
 			_, _ = w.Write(s.Code)
 		case r.URL.Path == "/dl/avif-archive":
 			_, _ = w.Write(s.AvifCode)
@@ -187,13 +206,22 @@ func (s *fakeReleaseServer) handler() http.Handler {
 // the fake server.
 func runInstallCLI(t *testing.T, dir, serverURL, token string, args ...string) (reportJSON, string, int) {
 	t.Helper()
+	return runCLIWithPath(t, dir, serverURL, token, "", args...)
+}
+
+// runCLIWithPath is runInstallCLI with an explicit PATH directory ("" = an
+// empty directory, so nothing resolves from the system PATH).
+func runCLIWithPath(t *testing.T, dir, serverURL, token, pathDir string, args ...string) (reportJSON, string, int) {
+	t.Helper()
 	pic, _ := ensureBuilt(t)
 	cmd := exec.Command(pic, args...)
-	emptyPath := filepath.Join(dir, "..", "nopath")
-	_ = os.MkdirAll(emptyPath, 0o755)
+	if pathDir == "" {
+		pathDir = filepath.Join(dir, "..", "nopath")
+		_ = os.MkdirAll(pathDir, 0o755)
+	}
 	env := []string{
 		"PICRUNCH_BIN_DIR=" + dir,
-		"PATH=" + emptyPath,
+		"PATH=" + pathDir,
 	}
 	if serverURL != "" {
 		env = append(env, "PICRUNCH_API_BASE="+serverURL)
@@ -632,6 +660,418 @@ func keysOf(m map[string][]byte) []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// seedRecords writes installed.json with the given records into dir.
+func seedRecords(t *testing.T, dir string, records map[string]installedRecord) []byte {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = append(raw, '\n')
+	if err := os.WriteFile(filepath.Join(dir, "installed.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// seedToolBinary writes a tool file of the given body into dir and stamps it
+// with a fixed old mtime so rewrites are observable.
+func seedToolBinary(t *testing.T, dir, name, body string) (string, time.Time) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, exeName(name))
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mtime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(p, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, st.ModTime()
+}
+
+func TestUpdateCurrentToolNotRewritten(t *testing.T) {
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	srv := &fakeReleaseServer{Code: oxipngArchive(t, false)}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	seed := map[string]installedRecord{
+		"oxipng": {Version: "v9.9.9", Asset: oxipngAssetName(), InstalledAt: "2026-01-01T00:00:00Z"},
+	}
+	seedRecords(t, dir, seed)
+	binPath, mtime := seedToolBinary(t, dir, "oxipng", "recorded body\n")
+
+	rep, _, code := runInstallCLI(t, dir, ts.URL, "", "update", "oxipng")
+	if code != 0 {
+		t.Fatalf("exit=%d, want 0\nreport=%+v", code, rep)
+	}
+	if !rep.OK {
+		t.Fatalf("report ok=false, want true: %+v", rep)
+	}
+	o := findOutcome(t, rep, "oxipng")
+	if o.Status != "current" || o.Version != "v9.9.9" {
+		t.Fatalf("outcome=%+v, want current v9.9.9", o)
+	}
+	data, err := os.ReadFile(binPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "recorded body\n" {
+		t.Fatalf("binary rewritten: %q", data)
+	}
+	if st, err := os.Stat(binPath); err != nil || !st.ModTime().Equal(mtime) {
+		t.Fatalf("binary mtime changed: %v (want %v)", st, mtime)
+	}
+	for _, p := range srv.paths {
+		if strings.Contains(p, "/dl/") {
+			t.Fatalf("current tool downloaded archive %q, want no download", p)
+		}
+	}
+}
+
+func TestUpdateUnknownToolExit1(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tools")
+	rep, _, code := runInstallCLI(t, dir, "", "", "update", "nosuchtool")
+	if code != 1 {
+		t.Fatalf("exit=%d, want 1 for unknown tool\nreport=%+v", code, rep)
+	}
+	o := findOutcome(t, rep, "nosuchtool")
+	if o.Status != "error" || !strings.Contains(o.Error, "unknown tool") {
+		t.Fatalf("outcome=%+v, want unknown-tool error", o)
+	}
+	if rep.OK {
+		t.Fatalf("report ok=true, want false: %+v", rep)
+	}
+
+	if oxipngAssetName() == "" {
+		return
+	}
+	srv := &fakeReleaseServer{Code: oxipngArchive(t, false)}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+	dir2 := filepath.Join(t.TempDir(), "tools")
+	rep, _, code = runInstallCLI(t, dir2, ts.URL, "", "update", "bogus", "oxipng")
+	if code != 1 {
+		t.Fatalf("mixed exit=%d, want 1\nreport=%+v", code, rep)
+	}
+	if o := findOutcome(t, rep, "oxipng"); o.Status != "error" {
+		t.Fatalf("oxipng outcome=%+v, want error (not updated)", o)
+	}
+	assertAbsent(t, filepath.Join(dir2, exeName("oxipng")))
+}
+
+func TestUpdateOutdatedReplacesBinaryAndRecord(t *testing.T) {
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	srv := &fakeReleaseServer{
+		Tag:  "v9.9.9",
+		Code: makeArchive(t, []archiveEntry{{"oxipng-9.9.9/" + exeName("oxipng"), "new body\n"}}),
+	}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	seedRecords(t, dir, map[string]installedRecord{
+		"oxipng": {Version: "v9.9.8", Asset: oxipngAssetFor("9.9.8"), InstalledAt: "2026-01-01T00:00:00Z"},
+	})
+	binPath, _ := seedToolBinary(t, dir, "oxipng", "old body\n")
+
+	rep, _, code := runInstallCLI(t, dir, ts.URL, "", "update", "oxipng")
+	if code != 0 {
+		t.Fatalf("exit=%d, want 0\nreport=%+v", code, rep)
+	}
+	o := findOutcome(t, rep, "oxipng")
+	if o.Status != "updated" || o.Version != "v9.9.9" || o.Asset != oxipngAssetName() || o.Path != binPath {
+		t.Fatalf("outcome=%+v, want updated v9.9.9 asset %s path %s", o, oxipngAssetName(), binPath)
+	}
+	data, err := os.ReadFile(binPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "new body\n" {
+		t.Fatalf("binary=%q, want the new release body", data)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "installed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records map[string]installedRecord
+	if err := json.Unmarshal(raw, &records); err != nil {
+		t.Fatal(err)
+	}
+	rec := records["oxipng"]
+	if rec.Version != "v9.9.9" || rec.Asset != oxipngAssetName() || rec.InstalledAt == "2026-01-01T00:00:00Z" {
+		t.Fatalf("record=%+v, want v9.9.9/%s with a fresh installed_at", rec, oxipngAssetName())
+	}
+}
+
+func TestUpdateDownloadErrorPreservesBinaryAndRecord(t *testing.T) {
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	run := func(t *testing.T, srv *fakeReleaseServer) {
+		t.Helper()
+		ts := httptest.NewServer(srv.handler())
+		defer ts.Close()
+		dir := filepath.Join(t.TempDir(), "tools")
+		rawBefore := seedRecords(t, dir, map[string]installedRecord{
+			"oxipng": {Version: "v9.9.8", Asset: oxipngAssetFor("9.9.8"), InstalledAt: "2026-01-01T00:00:00Z"},
+		})
+		binPath, mtime := seedToolBinary(t, dir, "oxipng", "old body\n")
+
+		rep, _, code := runInstallCLI(t, dir, ts.URL, "", "update", "oxipng")
+		if code != 2 {
+			t.Fatalf("exit=%d, want 2\nreport=%+v", code, rep)
+		}
+		if rep.OK {
+			t.Fatalf("report ok=true, want false: %+v", rep)
+		}
+		o := findOutcome(t, rep, "oxipng")
+		if o.Status != "error" || !strings.Contains(o.Error, "500") {
+			t.Fatalf("outcome=%+v, want error naming the 500 failure", o)
+		}
+		data, err := os.ReadFile(binPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != "old body\n" {
+			t.Fatalf("binary changed after failed update: %q", data)
+		}
+		if st, err := os.Stat(binPath); err != nil || !st.ModTime().Equal(mtime) {
+			t.Fatalf("binary mtime changed after failed update")
+		}
+		rawAfter, err := os.ReadFile(filepath.Join(dir, "installed.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(rawAfter) != string(rawBefore) {
+			t.Fatalf("installed.json changed after failed update:\nbefore=%s\nafter=%s", rawBefore, rawAfter)
+		}
+	}
+	t.Run("archive download fails", func(t *testing.T) {
+		run(t, &fakeReleaseServer{Tag: "v9.9.9", DLStatus: http.StatusInternalServerError, Code: oxipngArchive(t, false)})
+	})
+	t.Run("release lookup fails", func(t *testing.T) {
+		run(t, &fakeReleaseServer{mode: "release500", Code: oxipngArchive(t, false)})
+	})
+}
+
+func TestUpdateUnrecordedToolInstallsLatest(t *testing.T) {
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	srv := &fakeReleaseServer{Code: oxipngArchive(t, false)}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	rep, _, code := runInstallCLI(t, dir, ts.URL, "", "update", "oxipng")
+	if code != 0 {
+		t.Fatalf("exit=%d, want 0\nreport=%+v", code, rep)
+	}
+	o := findOutcome(t, rep, "oxipng")
+	if o.Status != "installed" || o.Version != "v9.9.9" {
+		t.Fatalf("outcome=%+v, want installed v9.9.9", o)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, exeName("oxipng")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != fakeOxipngBody {
+		t.Fatalf("binary=%q, want %q", data, fakeOxipngBody)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "installed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records map[string]installedRecord
+	if err := json.Unmarshal(raw, &records); err != nil {
+		t.Fatal(err)
+	}
+	if records["oxipng"].Version != "v9.9.9" {
+		t.Fatalf("record=%+v, want version v9.9.9 recorded", records["oxipng"])
+	}
+}
+
+func TestUpdateSystemManagedTool(t *testing.T) {
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	sysbin := t.TempDir()
+	sysExe := filepath.Join(sysbin, exeName("oxipng"))
+	if err := os.WriteFile(sysExe, []byte("system oxipng\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srv := &fakeReleaseServer{Code: oxipngArchive(t, false)}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	rep, _, code := runCLIWithPath(t, dir, ts.URL, "", sysbin, "update", "oxipng")
+	if code != 2 {
+		t.Fatalf("exit=%d, want 2 (system-managed is not updateable by picrunch)\nreport=%+v", code, rep)
+	}
+	if rep.OK {
+		t.Fatalf("report ok=true, want false: %+v", rep)
+	}
+	o := findOutcome(t, rep, "oxipng")
+	wantFallback := "sudo apt install oxipng"
+	switch runtime.GOOS {
+	case "darwin":
+		wantFallback = "brew upgrade oxipng"
+	case "windows":
+		wantFallback = "scoop upgrade oxipng"
+	}
+	if o.Status != "system-managed" || o.Path != sysExe || !strings.Contains(o.Fallback, wantFallback) {
+		t.Fatalf("outcome=%+v, want system-managed path=%s fallback containing %q", o, sysExe, wantFallback)
+	}
+	data, err := os.ReadFile(sysExe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "system oxipng\n" {
+		t.Fatalf("system binary overwritten: %q", data)
+	}
+	if len(srv.paths) != 0 {
+		t.Fatalf("system-managed tool made %d network requests %v, want none", len(srv.paths), srv.paths)
+	}
+	assertAbsent(t, filepath.Join(dir, exeName("oxipng")))
+	assertAbsent(t, filepath.Join(dir, "installed.json"))
+}
+
+func TestUpdateNoArgumentsRecordedSet(t *testing.T) {
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	// No records at all: a successful no-op.
+	dir := filepath.Join(t.TempDir(), "tools")
+	rep, _, code := runInstallCLI(t, dir, "", "", "update")
+	if code != 0 || !rep.OK || len(rep.Tools) != 0 {
+		t.Fatalf("empty update exit=%d report=%+v, want 0/ok/no tools", code, rep)
+	}
+
+	srv := &fakeReleaseServer{
+		Tag:  "v9.9.9",
+		Code: makeArchive(t, []archiveEntry{{"oxipng-9.9.9/" + exeName("oxipng"), "new body\n"}}),
+		LibwebpCode: makeArchive(t, []archiveEntry{
+			{"libwebp-1.6.0/bin/" + exeName("cwebp"), "new cwebp\n"},
+		}),
+	}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir = filepath.Join(t.TempDir(), "tools")
+	seedRecords(t, dir, map[string]installedRecord{
+		"oxipng": {Version: "v9.9.8", Asset: oxipngAssetFor("9.9.8"), InstalledAt: "2026-01-01T00:00:00Z"},
+		"cwebp":  {Version: "1.6.0", Asset: "libwebp-1.6.0.tar.gz", InstalledAt: "2026-01-01T00:00:00Z"},
+	})
+	seedToolBinary(t, dir, "oxipng", "old body\n")
+	cwebpPath, cwebpMtime := seedToolBinary(t, dir, "cwebp", "recorded cwebp\n")
+
+	rep, _, code = runInstallCLI(t, dir, ts.URL, "", "update")
+	if code != 0 {
+		t.Fatalf("exit=%d, want 0\nreport=%+v", code, rep)
+	}
+	if len(rep.Tools) != 2 || rep.Tools[0].Tool != "oxipng" || rep.Tools[1].Tool != "cwebp" {
+		t.Fatalf("outcomes=%+v, want [oxipng cwebp] in catalogue order", rep.Tools)
+	}
+	if o := rep.Tools[0]; o.Status != "updated" || o.Version != "v9.9.9" {
+		t.Fatalf("oxipng outcome=%+v, want updated v9.9.9", o)
+	}
+	if o := rep.Tools[1]; o.Status != "current" || o.Version != "1.6.0" {
+		t.Fatalf("cwebp outcome=%+v, want current 1.6.0 (pinned libwebp)", o)
+	}
+	data, err := os.ReadFile(cwebpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "recorded cwebp\n" {
+		t.Fatalf("current cwebp rewritten: %q", data)
+	}
+	if st, err := os.Stat(cwebpPath); err != nil || !st.ModTime().Equal(cwebpMtime) {
+		t.Fatalf("current cwebp mtime changed")
+	}
+	for _, p := range srv.paths {
+		if strings.Contains(p, "libwebp-") {
+			t.Fatalf("current pinned tool downloaded %q, want no download", p)
+		}
+	}
+}
+
+func pngquantSourcePlatform() bool {
+	switch runtime.GOOS + "/" + runtime.GOARCH {
+	case "linux/amd64", "windows/amd64", "darwin/amd64", "darwin/arm64":
+		return true
+	}
+	return false
+}
+
+func TestUpdateUnversionedPngquantComparesBytes(t *testing.T) {
+	if !pngquantSourcePlatform() {
+		t.Skipf("no pngquant prebuilt for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	const body = "pngquant body\n"
+	srv := &fakeReleaseServer{
+		PngquantCode: makeArchive(t, []archiveEntry{{exeName("pngquant"), body}}),
+	}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+	seed := func(t *testing.T, dir, binBody string) (string, time.Time) {
+		t.Helper()
+		seedRecords(t, dir, map[string]installedRecord{
+			"pngquant": {Version: "", Asset: "pngquant.tar.bz2", InstalledAt: "2026-01-01T00:00:00Z"},
+		})
+		return seedToolBinary(t, dir, "pngquant", binBody)
+	}
+
+	t.Run("identical bytes are current and not rewritten", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "tools")
+		binPath, mtime := seed(t, dir, body)
+		rep, _, code := runInstallCLI(t, dir, ts.URL, "", "update", "pngquant")
+		if code != 0 {
+			t.Fatalf("exit=%d, want 0\nreport=%+v", code, rep)
+		}
+		if o := findOutcome(t, rep, "pngquant"); o.Status != "current" {
+			t.Fatalf("outcome=%+v, want current for byte-identical unversioned download", o)
+		}
+		if st, err := os.Stat(binPath); err != nil || !st.ModTime().Equal(mtime) {
+			t.Fatalf("identical pngquant binary was rewritten")
+		}
+	})
+	t.Run("differing bytes are updated", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "tools")
+		binPath, _ := seed(t, dir, "stale pngquant\n")
+		rep, _, code := runInstallCLI(t, dir, ts.URL, "", "update", "pngquant")
+		if code != 0 {
+			t.Fatalf("exit=%d, want 0\nreport=%+v", code, rep)
+		}
+		if o := findOutcome(t, rep, "pngquant"); o.Status != "updated" {
+			t.Fatalf("outcome=%+v, want updated", o)
+		}
+		data, err := os.ReadFile(binPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != body {
+			t.Fatalf("binary=%q, want downloaded %q", data, body)
+		}
+	})
 }
 
 // TestLiveInstallOxipng is the one live smoke test: on linux/arm64, with

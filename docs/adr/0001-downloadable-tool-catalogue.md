@@ -377,3 +377,39 @@ work consume one contract instead of re-deriving it from the code.
   unavailable or failed tool exits 2, even when the rest installed.
   Only a fully installed request exits 0. The installer never runs a
   shell or a package manager and never prompts.
+
+## Update contract (as built)
+
+Ticket #11 implemented `update` against the contract above, reusing its
+fetch/write halves, report shape and exit-code rules:
+
+- **Scope.** With no arguments `update` checks every tool in
+  `installed.json` (in catalogue order; unknown recorded keys last,
+  sorted). Explicitly named tools are checked individually. An unknown
+  tool name rejects the whole request before anything changes and exits
+  1.
+- **Statuses.** One JSON document (`tool_dir`, `ok`, `tools`) as for
+  `install`, with outcome statuses `current`, `updated`, `installed`,
+  `system-managed`, `unavailable` or `error`, each tool independent.
+  `current`/`updated`/`installed` exit 0; any `system-managed`,
+  `unavailable` or `error` outcome exits 2.
+- **Current check.** A recorded tool whose latest version equals its
+  record — the GitHub release tag, or the pinned libwebp version for
+  direct sources — and whose binary is present in the tool directory is
+  reported `current`; nothing is downloaded or rewritten. A recorded
+  binary missing from the tool directory is re-fetched instead.
+  pngquant is unversioned upstream, so its download is compared
+  byte-for-byte with the files on disk: identical is `current`,
+  differing is `updated`.
+- **Updating.** Outdated recorded tools are fetched first and only then
+  written (per-file atomic rename, then the record), so a failed
+  release lookup, download or extraction keeps the existing binary and
+  its version record unchanged. An explicitly named unrecorded
+  catalogue tool installs the latest release (`installed`); a recorded
+  tool is always managed in the tool directory, even when a system PATH
+  copy also exists (downloads never leave the tool directory).
+- **System-managed tools.** An unrecorded tool resolved from the system
+  `PATH` is reported `system-managed` with its resolved path and distro
+  upgrade guidance (the catalogue fallback where one is recorded, else
+  the generic package-manager upgrade command), makes no network
+  request, and is never overwritten, downloaded over or prompted for.

@@ -103,6 +103,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "install" {
 		os.Exit(runInstall(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "update" {
+		os.Exit(runUpdate(os.Args[2:]))
+	}
 	cfg := parseFlags()
 	if cfg.Lossless && cfg.Perceptual {
 		fmt.Fprintln(os.Stderr, "picrunch: -lossless and -perceptual cannot be combined: -lossless guarantees no lossy encoding step runs")
@@ -216,6 +219,11 @@ Usage:
   picrunch install [<tool>...]     download catalogue tools into the per-user tool directory
                                    (no arguments: every catalogue tool for this platform;
                                    unavailable tools report their distro install command)
+  picrunch update [<tool>...]      update recorded tools to their latest release
+                                   (no arguments: every tool in installed.json;
+                                   current tools are skipped untouched, tools
+                                   resolved from the system PATH are reported
+                                   system-managed and are never overwritten)
 
 Outputs by input type (default fast mode):
   .png       -> optimised .png (pngquant -> oxipng -> ect -3) + smallest quantised .webp
@@ -244,6 +252,10 @@ Install: release lookup uses the GitHub API; set GITHUB_TOKEN to raise rate
 limits. PICRUNCH_API_BASE overrides the GitHub API base (offline tests).
 Install target: $PICRUNCH_BIN_DIR when set, else the per-user tool directory.
 Successful installs are recorded in installed.json beside the tools.
+Update compares each recorded tool's version against its latest release:
+equal is reported current and left unwritten, newer is downloaded and
+replaced (a failed download keeps the existing binary and record), and an
+explicitly named tool with no record installs the latest release.
 
 Flags:
 `)
@@ -1588,7 +1600,7 @@ type installRecord struct {
 
 type installOutcome struct {
 	Tool     string `json:"tool"`
-	Status   string `json:"status"` // installed | unavailable | error
+	Status   string `json:"status"` // installed | current | updated | system-managed | unavailable | error
 	Version  string `json:"version,omitempty"`
 	Asset    string `json:"asset,omitempty"`
 	Path     string `json:"path,omitempty"`
@@ -1892,6 +1904,197 @@ func runInstall(args []string) int {
 	return 0
 }
 
+// runUpdate is the update subcommand: with no arguments it checks every
+// tool in the version records; with arguments it checks those tools (an
+// unrecorded catalogue tool installs the latest release, a tool resolved
+// from the system PATH is reported system-managed and left alone).
+func runUpdate(args []string) int {
+	dir := installTargetDir()
+	for _, a := range args {
+		if a == "-h" || a == "--help" {
+			fmt.Fprintln(os.Stderr, "usage: picrunch update [<tool>...]")
+			fmt.Fprintln(os.Stderr, "With no arguments, updates every tool recorded in installed.json.")
+			return 1
+		}
+	}
+	// An unknown tool name is a usage error: reject the whole request
+	// before updating anything.
+	anyUnknown := false
+	for _, name := range args {
+		if _, known := catalogue[name]; !known {
+			anyUnknown = true
+			break
+		}
+	}
+	if anyUnknown {
+		rep := installReport{ToolDir: dir, OK: false}
+		for _, name := range args {
+			msg := "not updated: request contains an unknown tool name"
+			if _, known := catalogue[name]; !known {
+				msg = fmt.Sprintf("unknown tool %q", name)
+			}
+			rep.Tools = append(rep.Tools, installOutcome{Tool: name, Status: "error", Error: msg})
+			fmt.Fprintf(os.Stderr, "picrunch update: %s: %s\n", name, msg)
+		}
+		emitInstallReport(rep)
+		return 1
+	}
+	records, err := loadInstallRecords(dir)
+	if err != nil {
+		rep := installReport{ToolDir: dir, OK: false}
+		for _, name := range args {
+			rep.Tools = append(rep.Tools, installOutcome{Tool: name, Status: "error", Error: err.Error()})
+			fmt.Fprintf(os.Stderr, "picrunch update: %s: %v\n", name, err)
+		}
+		emitInstallReport(rep)
+		return 1
+	}
+	requested := args
+	if len(requested) == 0 {
+		for _, name := range catalogueOrder {
+			if _, ok := records[name]; ok {
+				requested = append(requested, name)
+			}
+		}
+		var extra []string
+		for name := range records {
+			if _, known := catalogue[name]; !known {
+				extra = append(extra, name)
+			}
+		}
+		sort.Strings(extra)
+		requested = append(requested, extra...)
+	}
+	inst := &installer{
+		dir:      dir,
+		apiBase:  "https://api.github.com",
+		token:    os.Getenv(githubTokenEnv),
+		client:   &http.Client{Timeout: 5 * time.Minute},
+		records:  records,
+		releases: map[string]*githubRelease{},
+		archives: map[string][]byte{},
+	}
+	if apiBase := strings.TrimRight(os.Getenv(apiBaseEnv), "/"); apiBase != "" {
+		inst.apiBase = apiBase
+		inst.override = apiBase
+	}
+	rep := installReport{ToolDir: dir, OK: true}
+	anyPartial := false
+	for _, name := range requested {
+		o := inst.updateOne(name)
+		switch o.Status {
+		case "current", "updated", "installed":
+		case "system-managed":
+			anyPartial = true
+			rep.OK = false
+			fmt.Fprintf(os.Stderr, "picrunch update: %s: system-managed: %s\n", name, o.Fallback)
+		case "unavailable":
+			anyPartial = true
+			rep.OK = false
+			fmt.Fprintf(os.Stderr, "picrunch update: %s: unavailable: %s\n", name, o.Fallback)
+		default: // error
+			anyPartial = true
+			rep.OK = false
+			fmt.Fprintf(os.Stderr, "picrunch update: %s: %s\n", name, o.Error)
+		}
+		rep.Tools = append(rep.Tools, o)
+	}
+	emitInstallReport(rep)
+	if anyPartial {
+		return 2
+	}
+	return 0
+}
+
+func (inst *installer) updateOne(name string) installOutcome {
+	entry, known := catalogue[name]
+	if !known {
+		return installOutcome{Tool: name, Status: "error", Error: fmt.Sprintf("unknown tool %q", name)}
+	}
+	rec, recorded := inst.records[name]
+	src, hasSrc := entry.sources[runtime.GOOS+"/"+runtime.GOARCH]
+	if !recorded {
+		// Unrecorded: a tool resolved from the system PATH is the
+		// distro's to upgrade — never downloaded over or prompted for.
+		// Otherwise the latest release installs like `install`.
+		if p, source := lookTool(toolDirs(), name); source == "system-path" {
+			return installOutcome{Tool: name, Status: "system-managed", Path: p, Fallback: upgradeGuidance(name, entry)}
+		}
+		if !hasSrc {
+			return installOutcome{Tool: name, Status: "unavailable", Fallback: platformFallback(entry)}
+		}
+		return inst.installOne(name)
+	}
+	if !hasSrc {
+		return installOutcome{Tool: name, Status: "unavailable", Version: rec.Version, Fallback: platformFallback(entry)}
+	}
+	// Current check: the latest resolvable version equals the record and
+	// the recorded binary is present, so nothing is rewritten.
+	latest := src.ver
+	if src.repo != "" {
+		rel, err := inst.fetchRelease(src.repo)
+		if err != nil {
+			return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		}
+		latest = rel.TagName
+	}
+	binPath := filepath.Join(inst.dir, src.files[0])
+	_, statErr := os.Stat(binPath)
+	if latest != "" && rec.Version == latest && statErr == nil {
+		return installOutcome{Tool: name, Status: "current", Version: latest, Asset: rec.Asset, Path: binPath}
+	}
+	// Outdated (or the recorded binary is missing): fetch first, so a
+	// failed download leaves the existing binary and record untouched.
+	src, version, asset, files, term := inst.fetchToolFiles(name)
+	if term != nil {
+		return *term
+	}
+	// Unversioned direct sources (pngquant) have no latest version to
+	// compare: byte-identical downloads are current and stay unwritten.
+	if src.repo == "" && src.ver == "" && statErr == nil && filesMatchDisk(inst.dir, files) {
+		return installOutcome{Tool: name, Status: "current", Version: rec.Version, Asset: asset, Path: binPath}
+	}
+	prev := inst.records[name]
+	o := inst.writeToolFiles(name, src, version, asset, files)
+	if o.Status == "error" {
+		inst.records[name] = prev
+		return o
+	}
+	o.Status = "updated"
+	return o
+}
+
+// upgradeGuidance is the distro upgrade guidance for a system-managed
+// tool: the catalogue fallback where one is recorded, else the generic
+// package-manager command for this OS.
+func upgradeGuidance(name string, entry catalogueEntry) string {
+	if fb, ok := entry.fallback[runtime.GOOS]; ok {
+		return fb
+	}
+	if fb, ok := entry.fallback[""]; ok {
+		return fb
+	}
+	switch runtime.GOOS {
+	case "linux":
+		return "sudo apt install " + name
+	case "darwin":
+		return "brew upgrade " + name
+	case "windows":
+		return "scoop upgrade " + name
+	}
+	return "no prebuilt available for " + runtime.GOOS + "/" + runtime.GOARCH + "; see the upstream project for install instructions"
+}
+
+func filesMatchDisk(dir string, files map[string][]byte) bool {
+	for base, body := range files {
+		data, err := os.ReadFile(filepath.Join(dir, base))
+		if err != nil || !bytes.Equal(data, body) {
+			return false
+		}
+	}
+	return true
+}
+
 func emitInstallReport(rep installReport) {
 	if rep.Tools == nil {
 		rep.Tools = []installOutcome{}
@@ -1902,26 +2105,49 @@ func emitInstallReport(rep installReport) {
 }
 
 func (inst *installer) installOne(name string) installOutcome {
+	src, version, asset, files, term := inst.fetchToolFiles(name)
+	if term != nil {
+		return *term
+	}
+	return inst.writeToolFiles(name, src, version, asset, files)
+}
+
+// fetchToolFiles resolves and downloads the latest release's wanted files
+// without writing anything. A non-nil term is the finished outcome
+// (unavailable or error); on success upgrade paths can still bail out
+// (e.g. identical bytes) leaving the tool directory untouched.
+func (inst *installer) fetchToolFiles(name string) (installSource, string, string, map[string][]byte, *installOutcome) {
 	entry, known := catalogue[name]
 	if !known {
-		return installOutcome{Tool: name, Status: "error", Error: fmt.Sprintf("unknown tool %q", name)}
+		o := installOutcome{Tool: name, Status: "error", Error: fmt.Sprintf("unknown tool %q", name)}
+		return installSource{}, "", "", nil, &o
 	}
 	src, has := entry.sources[runtime.GOOS+"/"+runtime.GOARCH]
 	if !has {
-		return installOutcome{Tool: name, Status: "unavailable", Fallback: platformFallback(entry)}
+		o := installOutcome{Tool: name, Status: "unavailable", Fallback: platformFallback(entry)}
+		return src, "", "", nil, &o
 	}
 	version, asset, downloadURL, err := inst.sourceLocation(src)
 	if err != nil {
-		return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		o := installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		return src, "", "", nil, &o
 	}
 	data, err := inst.fetchArchive(downloadURL, src.repo != "")
 	if err != nil {
-		return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		o := installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		return src, version, asset, nil, &o
 	}
 	files, err := extractWanted(data, asset, src)
 	if err != nil {
-		return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		o := installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		return src, version, asset, nil, &o
 	}
+	return src, version, asset, files, nil
+}
+
+// writeToolFiles lands fetched files in the tool directory by atomic
+// rename, then records the install.
+func (inst *installer) writeToolFiles(name string, src installSource, version, asset string, files map[string][]byte) installOutcome {
 	if err := os.MkdirAll(inst.dir, 0o755); err != nil {
 		return installOutcome{Tool: name, Status: "error", Error: err.Error()}
 	}
