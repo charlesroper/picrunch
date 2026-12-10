@@ -969,14 +969,20 @@ func parseMetric(out string) (float64, bool) {
 func commitOrKeep(origSrc, candPath, destPath, format, pipe string, bytesIn int64, metric float64, inPlace bool) OutputItem {
 	candSize := fileSize(candPath)
 	if candPath == "" || candSize >= bytesIn {
+		// Bytes actually written: the source-size copy in separate-output
+		// mode, nothing in place (original left untouched).
+		written := int64(0)
 		if !inPlace && origSrc != destPath {
-			_ = copyFile(origSrc, destPath)
+			if err := copyFile(origSrc, destPath); err != nil {
+				return OutputItem{Target: destPath, Format: format, Pipeline: pipe, Status: "error: " + err.Error()}
+			}
+			written = bytesIn
 		}
 		return OutputItem{
 			Target:   destPath,
 			Format:   format,
 			Pipeline: pipe,
-			BytesOut: bytesIn,
+			BytesOut: written,
 			SavedPct: 0,
 			Metric:   metric,
 			Status:   "skipped",

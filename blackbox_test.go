@@ -846,27 +846,39 @@ func TestBlackBoxSameFormatSkipCopyAndInPlace(t *testing.T) {
 		})
 	}
 
-	t.Run("equal in-place", func(t *testing.T) {
-		h, src, orig := setup(t, srcSize)
-		sum := h.runOK("-in-place", src)
-		pngOut := findOutput(t, sum, "png")
-		if pngOut.Status != "skipped" {
-			t.Fatalf("png output = %+v, want skipped", pngOut)
-		}
-		got, err := os.ReadFile(src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, orig) {
-			t.Fatalf("in-place original mutated on skip (%d vs %d bytes)", len(got), len(orig))
-		}
-		webpOut := findOutput(t, sum, "webp")
-		if webpOut.Status != "optimised" || webpOut.BytesOut != 450 {
-			t.Fatalf("webp output = %+v, want optimised at 450 bytes", webpOut)
-		}
-		assertFileSize(t, webpOut.Target, 450)
-		assertTotalIsSum(t, sum)
-	})
+	for _, tc := range []struct {
+		name     string
+		candSize int64
+	}{
+		{"equal in-place", srcSize},
+		{"larger in-place", srcSize + 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, src, orig := setup(t, tc.candSize)
+			sum := h.runOK("-in-place", src)
+			pngOut := findOutput(t, sum, "png")
+			// Nothing is written for an in-place skip, so zero bytes count.
+			if pngOut.Status != "skipped" || pngOut.BytesOut != 0 {
+				t.Fatalf("png output = %+v, want skipped at 0 bytes", pngOut)
+			}
+			got, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, orig) {
+				t.Fatalf("in-place original mutated on skip (%d vs %d bytes)", len(got), len(orig))
+			}
+			webpOut := findOutput(t, sum, "webp")
+			if webpOut.Status != "optimised" || webpOut.BytesOut != 450 {
+				t.Fatalf("webp output = %+v, want optimised at 450 bytes", webpOut)
+			}
+			assertFileSize(t, webpOut.Target, 450)
+			if sum.BytesOut != 450 {
+				t.Fatalf("bytes_out_total=%d, want 450 (variant only; in-place skip writes nothing)", sum.BytesOut)
+			}
+			assertTotalIsSum(t, sum)
+		})
+	}
 }
 
 // TestBlackBoxGIFWebPVariantCommitRules: the GIF WebP Variant is written
@@ -941,6 +953,11 @@ func TestBlackBoxAVIFVariantCommitRules(t *testing.T) {
 		{"larger than source no webp", true, 0, srcSize + 100, "", 0, "skipped", 0},
 		{"smaller than source no webp", true, 0, srcSize / 5, "", 0, "optimised", srcSize / 5},
 		{"between source and webp", false, srcSize + srcSize/2, srcSize + 100, "skipped", 0, "skipped", 0},
+		// A WebP candidate counts once encoded, even when the WebP itself is
+		// skipped against the source: AVIF at or above it is larger-than-webp,
+		// AVIF below the source still commits.
+		{"webp and avif both over source", false, srcSize + 100, srcSize + 200, "skipped", 0, "skipped-larger-than-webp", 0},
+		{"avif under source webp over source", false, srcSize + 100, srcSize - 100, "skipped", 0, "optimised", srcSize - 100},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
