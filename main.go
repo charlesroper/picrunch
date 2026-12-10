@@ -46,6 +46,7 @@ type Tools struct {
 	Cjpeg         string
 	CjpegSuitable bool // set by probeCjpeg when a JPEG input needs the MozJPEG lane; false if missing/stock
 	Jpegtran      string
+	Cjxl          string
 	Vipsthumbnail string
 	Gifsicle      string
 	Gif2webp      string
@@ -101,6 +102,11 @@ func main() {
 	}
 
 	tools, missing, _ := discoverTools()
+	// cjxl is optional (lossless JPEG only), so it is not core-missing for
+	// doctor, but the manifest names it whenever it is absent.
+	if tools.Cjxl == "" {
+		missing = append(missing, "cjxl")
+	}
 	files, baseDir, err := collectFiles(cfg.InPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "picrunch: %v\n", err)
@@ -187,6 +193,7 @@ Outputs by input type (default fast mode):
   .png       -> optimised .png (pngquant -> oxipng -> ect -3) + smallest quantised .webp
                 (photographic PNGs where pngquant exits 99 route to lossless .png + photo .webp + .avif)
   .jpg/.jpeg -> optimised .jpg (cjpeg -> ect -3) + photo .webp + photo .avif (dropped if > webp)
+                (-lossless also writes a cjxl lossless .jxl Variant when smaller)
   .ico       -> pure-Go frame unpack/repack (optimises PNG frames; races BMP frames if icotool/magick present)
   .gif/.svg  -> gifsicle (+ gif2webp) / svgo
 
@@ -302,6 +309,7 @@ func discoverTools() (Tools, []string, map[string]ToolStatus) {
 		Avifdec:       look("avifdec"),
 		Cjpeg:         look("cjpeg"),
 		Jpegtran:      look("jpegtran"),
+		Cjxl:          look("cjxl"),
 		Vipsthumbnail: look("vipsthumbnail"),
 		Gifsicle:      look("gifsicle"),
 		Gif2webp:      look("gif2webp"),
@@ -715,6 +723,14 @@ func handleJPEG(origSrc, workSrc, destDir, stem, ext, tmpDir string, bytesIn int
 	if cfg.Lossless {
 		bestPath, pipe := losslessJPEG(workSrc, tmpDir, t)
 		outs = append(outs, commitOrKeep(origSrc, bestPath, jpgDest, "jpeg", pipe, bytesIn, 0, cfg.InPlace))
+		// Lossless JPEG XL transcode Variant, only when strictly smaller
+		// (commitNew enforces the rule against the source size).
+		if t.Cjxl != "" {
+			jxlOut := filepath.Join(tmpDir, "lossless.jxl")
+			if _, _, code, err := runCmd(t.Cjxl, "--lossless_jpeg=1", workSrc, jxlOut); err == nil && code == 0 && fileSize(jxlOut) < math.MaxInt64 {
+				outs = append(outs, commitNew(jxlOut, filepath.Join(destDir, stem+".jxl"), "jxl", "cjxl-lossless", bytesIn, 0))
+			}
+		}
 		return outs
 	}
 

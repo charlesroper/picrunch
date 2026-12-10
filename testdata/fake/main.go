@@ -155,6 +155,8 @@ func header(ext string, size int64) []byte {
 		binary.LittleEndian.PutUint32(b, 12)
 		copy(b[4:], "ftypavif")
 		return b
+	case ".jxl":
+		return []byte{0xff, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 	case ".svg":
 		return []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`)
 	case ".gif":
@@ -201,7 +203,7 @@ func outputPath(tool string, args []string) string {
 		return flagValue(args, "-o")
 	case "cjpeg", "jpegtran":
 		return flagValue(args, "-outfile")
-	case "avifenc", "avifdec", "magick", "ect":
+	case "avifenc", "avifdec", "magick", "ect", "cjxl":
 		return lastArg(args)
 	}
 	return ""

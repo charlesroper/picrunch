@@ -10,6 +10,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"image/jpeg"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1205,6 +1207,236 @@ func TestBlackBoxAVIFVariantCommitRules(t *testing.T) {
 			}
 			assertTotalIsSum(t, sum)
 		})
+	}
+}
+
+// TestBlackBoxLosslessJPEGXLVariant: in -lossless mode with cjxl present, a
+// strictly smaller JPEG XL lossless transcode is written as a .jxl Variant
+// whose pipeline identifies the cjxl lossless transcode.
+func TestBlackBoxLosslessJPEGXLVariant(t *testing.T) {
+	h := newHarness(t)
+	src := h.copyFixture("photo.jpg")
+	srcSize := fixtureSize(t, src)
+
+	jpegPhotoFakes(h, srcSize)
+	h.setFake("cjxl", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 3)}})
+
+	sum := h.runOK("-lossless", src)
+	jpgOut := findOutput(t, sum, "jpeg")
+	if jpgOut.Status != "optimised" || jpgOut.BytesOut != srcSize*2/5 || jpgOut.Pipeline != "ect-9" {
+		t.Fatalf("jpeg output = %+v, want optimised lossless ect-9 at %d bytes", jpgOut, srcSize*2/5)
+	}
+	jxlOut := findOutput(t, sum, "jxl")
+	if jxlOut.Status != "optimised" || jxlOut.BytesOut != srcSize/3 || jxlOut.Pipeline != "cjxl-lossless" {
+		t.Fatalf("jxl output = %+v, want optimised cjxl-lossless at %d bytes", jxlOut, srcSize/3)
+	}
+	assertFileSize(t, jxlOut.Target, srcSize/3)
+	if sum.BytesOut != srcSize*2/5+srcSize/3 {
+		t.Fatalf("bytes_out_total=%d, want %d", sum.BytesOut, srcSize*2/5+srcSize/3)
+	}
+	assertTotalIsSum(t, sum)
+}
+
+// TestBlackBoxLosslessJPEGXLWithoutCjxl: with cjxl absent, no Variant is
+// attempted, cjxl is named in missing_tools, and the lossless JPEG output
+// is still produced.
+func TestBlackBoxLosslessJPEGXLWithoutCjxl(t *testing.T) {
+	var names []string
+	for _, name := range allToolNames() {
+		if name != "cjxl" {
+			names = append(names, name)
+		}
+	}
+	h := newHarness(t, names...)
+	src := h.copyFixture("photo.jpg")
+	srcSize := fixtureSize(t, src)
+
+	jpegPhotoFakes(h, srcSize)
+
+	sum := h.runOK("-lossless", src)
+	jpgOut := findOutput(t, sum, "jpeg")
+	if jpgOut.Status != "optimised" || jpgOut.BytesOut != srcSize*2/5 {
+		t.Fatalf("jpeg output = %+v, want optimised lossless at %d bytes", jpgOut, srcSize*2/5)
+	}
+	for _, item := range sum.Items {
+		for _, o := range item.Outputs {
+			if o.Format == "jxl" {
+				t.Fatalf("unexpected jxl output %+v with no cjxl tool", o)
+			}
+		}
+	}
+	found := false
+	for _, m := range sum.MissingNote {
+		if m == "cjxl" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing_tools=%v, want cjxl listed", sum.MissingNote)
+	}
+	if sum.BytesOut != srcSize*2/5 {
+		t.Fatalf("bytes_out_total=%d, want %d (jpeg only)", sum.BytesOut, srcSize*2/5)
+	}
+	assertTotalIsSum(t, sum)
+}
+
+// TestBlackBoxLosslessJPEGXLCommitRules: the .jxl Variant is written only
+// when strictly smaller than the source JPEG; equal/larger are skipped
+// with zero bytes written and no file.
+func TestBlackBoxLosslessJPEGXLCommitRules(t *testing.T) {
+	srcSize := fixtureStatSize(t, "photo.jpg")
+	for _, tc := range []struct {
+		name    string
+		jxlSize int64
+	}{
+		{"equal", srcSize},
+		{"larger", srcSize + 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			src := h.copyFixture("photo.jpg")
+			jpegPhotoFakes(h, srcSize)
+			h.setFake("cjxl", fakeCfg{fakeResult: fakeResult{Size: int64p(tc.jxlSize)}})
+
+			sum := h.runOK("-lossless", src)
+			jxlOut := findOutput(t, sum, "jxl")
+			if jxlOut.Status != "skipped" || jxlOut.BytesOut != 0 {
+				t.Fatalf("jxl output = %+v, want skipped at 0 bytes", jxlOut)
+			}
+			assertAbsent(t, jxlOut.Target)
+			if sum.BytesOut != srcSize*2/5 {
+				t.Fatalf("bytes_out_total=%d, want %d (jpeg only)", sum.BytesOut, srcSize*2/5)
+			}
+			assertTotalIsSum(t, sum)
+		})
+	}
+}
+
+// TestBlackBoxJPEGXLOnlyInLosslessMode: default, -max and -perceptual runs
+// never attempt a JPEG XL Variant, even with cjxl present.
+func TestBlackBoxJPEGXLOnlyInLosslessMode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"default", nil},
+		{"max", []string{"-max"}},
+		{"perceptual", []string{"-perceptual"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			src := h.copyFixture("photo.jpg")
+			srcSize := fixtureSize(t, src)
+			jpegPhotoFakes(h, srcSize)
+			h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 5)}})
+			h.setFake("cjxl", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 3)}})
+			if tc.name == "perceptual" {
+				h.setFake("ssimulacra2", fakeCfg{fakeResult: fakeResult{Metric: floatp(90)}})
+			}
+
+			sum := h.runOK(append(tc.args, src)...)
+			for _, item := range sum.Items {
+				for _, o := range item.Outputs {
+					if o.Format == "jxl" {
+						t.Fatalf("unexpected jxl output %+v in %s mode", o, tc.name)
+					}
+				}
+			}
+			log, err := os.ReadFile(h.logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(log), "cjxl\t") {
+				t.Fatalf("cjxl invoked in %s mode:\n%s", tc.name, log)
+			}
+			assertTotalIsSum(t, sum)
+		})
+	}
+}
+
+// TestBlackBoxLosslessJPEGXLRealPixelMatch: with real cjxl/djxl on PATH
+// (linux/arm64 integration), the .jxl Variant decodes to the source JPEG's
+// pixels. Skipped when the real tools are unavailable; the fake seam above
+// covers the lane's manifest behaviour everywhere.
+func TestBlackBoxLosslessJPEGXLRealPixelMatch(t *testing.T) {
+	cjxl, err := exec.LookPath("cjxl")
+	if err != nil {
+		t.Skip("cjxl not on PATH")
+	}
+	djxl, err := exec.LookPath("djxl")
+	if err != nil {
+		t.Skip("djxl not on PATH")
+	}
+	pic, _ := ensureBuilt(t)
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := os.ReadFile(filepath.Join("testdata", "fixtures", "photo.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(work, "photo.jpg")
+	if err := os.WriteFile(src, fixture, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "PICRUNCH_") {
+			env = append(env, kv)
+		}
+	}
+	cmd := exec.Command(pic, "-lossless", src)
+	cmd.Dir = work
+	cmd.Env = env
+	stdout, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("picrunch -lossless with real cjxl (%s): %v\nstdout=%s", cjxl, err, stdout)
+	}
+	var sum Summary
+	if err := json.Unmarshal(stdout, &sum); err != nil {
+		t.Fatalf("manifest: %v\nstdout=%s", err, stdout)
+	}
+	jxlOut := findOutput(t, sum, "jxl")
+	if jxlOut.Status != "optimised" {
+		t.Fatalf("jxl output = %+v, want optimised with real cjxl", jxlOut)
+	}
+	decPNG := filepath.Join(work, "decoded.png")
+	if out, err := exec.Command(djxl, jxlOut.Target, decPNG).CombinedOutput(); err != nil {
+		t.Fatalf("djxl decode: %v\n%s", err, out)
+	}
+	srcImg, err := jpeg.Decode(bytes.NewReader(fixture))
+	if err != nil {
+		t.Fatalf("decode source JPEG: %v", err)
+	}
+	pf, err := os.Open(decPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pf.Close()
+	decImg, err := png.Decode(pf)
+	if err != nil {
+		t.Fatalf("decode djxl PNG: %v", err)
+	}
+	if srcImg.Bounds() != decImg.Bounds() {
+		t.Fatalf("bounds differ: jpeg %v vs jxl-decoded %v", srcImg.Bounds(), decImg.Bounds())
+	}
+	b := srcImg.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r1, g1, b1, _ := srcImg.At(x, y).RGBA()
+			r2, g2, b2, _ := decImg.At(x, y).RGBA()
+			// Lossless transcode: decoded pixels match (allow a few
+			// units of IDCT/colour rounding between the independent
+			// Go JPEG and djxl decoders).
+			for i, d := range []uint32{r1, g1, b1} {
+				e := []uint32{r2, g2, b2}[i]
+				if d > e+0x808 || e > d+0x808 {
+					t.Fatalf("pixel (%d,%d) channel %d differs: jpeg %#x vs jxl %#x", x, y, i, d, e)
+				}
+			}
+		}
 	}
 }
 
