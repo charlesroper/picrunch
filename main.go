@@ -103,8 +103,8 @@ func main() {
 
 	tools, missing, _ := discoverTools()
 	// cjxl is optional (lossless JPEG only), so it is not core-missing for
-	// doctor, but the manifest names it whenever it is absent.
-	if tools.Cjxl == "" {
+	// doctor, but a lossless manifest names it whenever it is absent.
+	if cfg.Lossless && tools.Cjxl == "" {
 		missing = append(missing, "cjxl")
 	}
 	files, baseDir, err := collectFiles(cfg.InPath)
@@ -193,7 +193,6 @@ Outputs by input type (default fast mode):
   .png       -> optimised .png (pngquant -> oxipng -> ect -3) + smallest quantised .webp
                 (photographic PNGs where pngquant exits 99 route to lossless .png + photo .webp + .avif)
   .jpg/.jpeg -> optimised .jpg (cjpeg -> ect -3) + photo .webp + photo .avif (dropped if > webp)
-                (-lossless also writes a cjxl lossless .jxl Variant when smaller)
   .ico       -> pure-Go frame unpack/repack (optimises PNG frames; races BMP frames if icotool/magick present)
   .gif/.svg  -> gifsicle (+ gif2webp) / svgo
 
@@ -201,7 +200,7 @@ Modes:
   default     fast perceptual presets, safe output to -out ./optimised
   -perceptual 4-step binary search on JPEG/WebP/AVIF via ssimulacra2 (-target 82) or dssim (-target 0.005)
   -max        thorough encoder presets (pngquant --speed 1, oxipng -o max -Z, ect -9, cwebp -z 9/-m 6, avifenc -s 4)
-  -lossless   strict lossless only (oxipng -o max -Z + ect -9 + lossless .webp; jpegtran vs ect -9)
+  -lossless   strict lossless only (oxipng -o max -Z + ect -9 + lossless .webp; jpegtran vs ect -9 + cjxl .jxl)
                 -lossless and -perceptual cannot be combined (usage error, exit 1); each combines with -max
 
 Doctor cjpeg suitability:

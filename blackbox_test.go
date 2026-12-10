@@ -293,6 +293,17 @@ func assertAbsent(t *testing.T, path string) {
 	}
 }
 
+func assertNoFormatOutput(t *testing.T, sum Summary, format string) {
+	t.Helper()
+	for _, item := range sum.Items {
+		for _, o := range item.Outputs {
+			if o.Format == format {
+				t.Fatalf("unexpected %s output %+v in manifest", format, o)
+			}
+		}
+	}
+}
+
 // assertTotalIsSum checks bytes_out_total equals the sum of the per-output
 // bytes_out values (uncommitted Variants report 0).
 func assertTotalIsSum(t *testing.T, sum Summary) {
@@ -1258,13 +1269,7 @@ func TestBlackBoxLosslessJPEGXLWithoutCjxl(t *testing.T) {
 	if jpgOut.Status != "optimised" || jpgOut.BytesOut != srcSize*2/5 {
 		t.Fatalf("jpeg output = %+v, want optimised lossless at %d bytes", jpgOut, srcSize*2/5)
 	}
-	for _, item := range sum.Items {
-		for _, o := range item.Outputs {
-			if o.Format == "jxl" {
-				t.Fatalf("unexpected jxl output %+v with no cjxl tool", o)
-			}
-		}
-	}
+	assertNoFormatOutput(t, sum, "jxl")
 	found := false
 	for _, m := range sum.MissingNote {
 		if m == "cjxl" {
@@ -1335,13 +1340,7 @@ func TestBlackBoxJPEGXLOnlyInLosslessMode(t *testing.T) {
 			}
 
 			sum := h.runOK(append(tc.args, src)...)
-			for _, item := range sum.Items {
-				for _, o := range item.Outputs {
-					if o.Format == "jxl" {
-						t.Fatalf("unexpected jxl output %+v in %s mode", o, tc.name)
-					}
-				}
-			}
+			assertNoFormatOutput(t, sum, "jxl")
 			log, err := os.ReadFile(h.logPath)
 			if err != nil {
 				t.Fatal(err)
@@ -1430,9 +1429,10 @@ func TestBlackBoxLosslessJPEGXLRealPixelMatch(t *testing.T) {
 			// Lossless transcode: decoded pixels match (allow a few
 			// units of IDCT/colour rounding between the independent
 			// Go JPEG and djxl decoders).
+			const tol = 0x808 // ≈8/255 in 16-bit RGBA() channel values
 			for i, d := range []uint32{r1, g1, b1} {
 				e := []uint32{r2, g2, b2}[i]
-				if d > e+0x808 || e > d+0x808 {
+				if d > e+tol || e > d+tol {
 					t.Fatalf("pixel (%d,%d) channel %d differs: jpeg %#x vs jxl %#x", x, y, i, d, e)
 				}
 			}
