@@ -4,9 +4,9 @@
 # checksum manifest (checksums.txt, sha256sum format).
 #
 # Usage: ./release.sh [version]
-#   version defaults to `git describe` for HEAD (an exact tag vX.Y.Z on a
-#   release commit). CI passes the version extracted from the committed
-#   binary's doctor output, so the stamp never has to be re-derived.
+#   version defaults to the exact git tag on HEAD (vX.Y.Z on the release
+#   commit; off-tag HEAD refuses). CI passes the version extracted from
+#   the committed binary's doctor output instead.
 #
 # Refuses to run on a dirty working tree (release output under
 # skills/picrunch is excluded, so rebuilding after a commit is fine) and
@@ -33,17 +33,21 @@ if [ -z "$pin" ] || [ "$local_go" != "$pin" ]; then
 fi
 export GOTOOLCHAIN=local
 
-version=${1:-$(git describe --tags --exact-match 2>/dev/null || git describe --tags)}
-case $version in
-v[0-9]*.[0-9]*.[0-9]*)
-	;;
-*)
-	echo "release.sh: version '$version' is not a vX.Y.Z tag (tag HEAD or pass one)" >&2
+version=${1:-$(git describe --tags --exact-match 2>/dev/null || true)}
+if [ -z "$version" ]; then
+	echo "release.sh: HEAD has no exact git tag; tag the release commit (e.g. git tag v0.1.0) or pass a version" >&2
 	exit 1
-	;;
-esac
+fi
+if ! printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+	echo "release.sh: version '$version' is not a vX.Y.Z SemVer tag" >&2
+	exit 1
+fi
 
 mkdir -p "$SKILL_DIR"
+# The five release outputs, named explicitly so the manifest below can
+# never sweep stray picrunch-* files into checksums.txt.
+files="picrunch-darwin-amd64 picrunch-darwin-arm64 picrunch-linux-amd64 picrunch-linux-arm64 picrunch-windows-amd64.exe"
+rm -f "$SKILL_DIR"/picrunch-*
 for target in linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64; do
 	goos=${target%/*}
 	goarch=${target#*/}
@@ -57,10 +61,10 @@ for target in linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64; d
 		-o "$out" .
 done
 
-# Deterministic manifest: one '<sha256>  <name>' line per binary, sorted.
+# Deterministic manifest: one '<sha256>  <name>' line per binary, in
+# sorted (alphabetical) order as listed in $files.
 (
 	cd "$SKILL_DIR"
-	files=$(ls picrunch-* | sort)
 	if command -v sha256sum >/dev/null 2>&1; then
 		sha256sum $files
 	else
