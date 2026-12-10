@@ -105,9 +105,9 @@ func setupReleaseRepo(t *testing.T) string {
 	return dir
 }
 
-func runRelease(t *testing.T, dir string) (string, int) {
+func runRelease(t *testing.T, dir string, args ...string) (string, int) {
 	t.Helper()
-	cmd := exec.Command("./release.sh")
+	cmd := exec.Command("./release.sh", args...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	code := 0
@@ -129,6 +129,13 @@ func sha256Hex(t *testing.T, path string) string {
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+func releaseFileName(name string) string {
+	if strings.HasPrefix(name, "picrunch-windows") {
+		return name + ".exe"
+	}
+	return name
 }
 
 // readManifest parses checksums.txt, returning name -> hash.
@@ -167,10 +174,7 @@ func TestReleaseScriptBuildsFiveTargets(t *testing.T) {
 	}
 	nativeName := "picrunch-" + runtime.GOOS + "-" + runtime.GOARCH
 	for name := range releaseBinaryNames {
-		file := name
-		if strings.HasPrefix(name, "picrunch-windows") {
-			file += ".exe"
-		}
+		file := releaseFileName(name)
 		path := filepath.Join(skillDir, file)
 		info, err := os.Stat(path)
 		if err != nil {
@@ -179,8 +183,7 @@ func TestReleaseScriptBuildsFiveTargets(t *testing.T) {
 		if info.Size() == 0 {
 			t.Fatalf("release binary %s is empty", file)
 		}
-		manifestName := file
-		if got, want := sha256Hex(t, path), hashes[manifestName]; got != want {
+		if got, want := sha256Hex(t, path), hashes[file]; got != want {
 			t.Fatalf("%s sha256=%s, manifest says %s", file, got, want)
 		}
 	}
@@ -208,10 +211,8 @@ func TestReleaseScriptBuildsFiveTargets(t *testing.T) {
 		}
 	}
 	// doctor on the native release binary reports the stamped tag.
+	// Windows hosts skip via pinnedToolchain, so no .exe suffix here.
 	native := filepath.Join(skillDir, nativeName)
-	if runtime.GOOS == "windows" {
-		native += ".exe"
-	}
 	out, err := exec.Command(native, "doctor").Output()
 	if err != nil {
 		t.Fatalf("native doctor: %v", err)
@@ -268,5 +269,34 @@ func TestReleaseBuildsAreReproducible(t *testing.T) {
 	}
 	if manifests[0] != manifests[1] {
 		t.Fatalf("rebuilds at different paths disagree:\nfirst:\n%ssecond:\n%s", manifests[0], manifests[1])
+	}
+}
+
+func TestReleaseScriptRequiresExactTag(t *testing.T) {
+	pinnedToolchain(t)
+	dir := setupReleaseRepo(t)
+	cmd := exec.Command("git", "tag", "-d", "v9.9.9")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git tag -d: %v\n%s", err, out)
+	}
+	out, code := runRelease(t, dir)
+	if code == 0 {
+		t.Fatalf("release.sh with no version arg and no tag exit=0, want refusal\n%s", out)
+	}
+	if !strings.Contains(out, "tag") {
+		t.Fatalf("refusal should mention the missing tag, got:\n%s", out)
+	}
+}
+
+func TestReleaseScriptRejectsNonSemVerVersion(t *testing.T) {
+	pinnedToolchain(t)
+	dir := setupReleaseRepo(t)
+	out, code := runRelease(t, dir, "v1.2")
+	if code == 0 {
+		t.Fatalf("release.sh v1.2 exit=0, want refusal\n%s", out)
+	}
+	if !strings.Contains(out, "SemVer") {
+		t.Fatalf("refusal should mention SemVer, got:\n%s", out)
 	}
 }
