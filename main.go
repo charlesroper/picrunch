@@ -810,7 +810,7 @@ func encodePhotoModern(workSrc, refPNG, destDir, stem, tmpDir string, bytesIn in
 					Target:   avifDest,
 					Format:   "avif",
 					Pipeline: pipe,
-					BytesOut: aSize,
+					BytesOut: 0,
 					Status:   "skipped-larger-than-webp",
 				})
 			}
@@ -836,7 +836,7 @@ func handleGIF(origSrc, workSrc, destDir, stem, tmpDir string, bytesIn int64, cf
 	}
 	if !cfg.Lossless && t.Gif2webp != "" {
 		out := filepath.Join(tmpDir, "anim.webp")
-		if _, _, code, err := runCmd(t.Gif2webp, "-mixed", "-quiet", workSrc, "-o", out); err == nil && code == 0 && fileSize(out) < bytesIn {
+		if _, _, code, err := runCmd(t.Gif2webp, "-mixed", "-quiet", workSrc, "-o", out); err == nil && code == 0 && fileSize(out) < math.MaxInt64 {
 			outs = append(outs, commitNew(out, filepath.Join(destDir, stem+".webp"), "webp", "gif2webp-mixed", bytesIn, 0))
 		}
 	}
@@ -998,6 +998,17 @@ func commitOrKeep(origSrc, candPath, destPath, format, pipe string, bytesIn int6
 
 func commitNew(candPath, destPath, format, pipe string, bytesIn int64, metric float64) OutputItem {
 	candSize := fileSize(candPath)
+	// Variants commit only when strictly smaller than the source.
+	if candSize >= bytesIn {
+		return OutputItem{
+			Target:   destPath,
+			Format:   format,
+			Pipeline: pipe,
+			BytesOut: 0,
+			Metric:   metric,
+			Status:   "skipped",
+		}
+	}
 	if err := atomicCommit(candPath, destPath); err != nil {
 		return OutputItem{Target: destPath, Format: format, Pipeline: pipe, Status: "error: " + err.Error()}
 	}

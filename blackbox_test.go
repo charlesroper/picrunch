@@ -7,6 +7,7 @@ package main
 // directory so no real system tool can leak in.
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -280,6 +281,28 @@ func assertFileSize(t *testing.T, path string, want int64) {
 	}
 	if st.Size() != want {
 		t.Fatalf("%s size=%d, want %d", path, st.Size(), want)
+	}
+}
+
+func assertAbsent(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("file %s exists (err=%v), want absent", path, err)
+	}
+}
+
+// assertTotalIsSum checks bytes_out_total equals the sum of the per-output
+// bytes_out values (uncommitted Variants report 0).
+func assertTotalIsSum(t *testing.T, sum Summary) {
+	t.Helper()
+	var total int64
+	for _, item := range sum.Items {
+		for _, o := range item.Outputs {
+			total += o.BytesOut
+		}
+	}
+	if sum.BytesOut != total {
+		t.Fatalf("bytes_out_total=%d, want sum of outputs %d", sum.BytesOut, total)
 	}
 }
 
@@ -653,5 +676,378 @@ func TestBlackBoxDryRunWritesNothing(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Name() != "flat.png" {
 		t.Fatalf("dry-run work dir entries=%v, want only flat.png", entries)
+	}
+}
+
+func fixtureStatSize(t *testing.T, name string) int64 {
+	t.Helper()
+	st, err := os.Stat(filepath.Join("testdata", "fixtures", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st.Size()
+}
+
+// TestBlackBoxPNGWebPVariantCommitRules: the quantised-PNG WebP Variant is
+// written only when strictly smaller than the source; equal/larger are
+// reported skipped with zero bytes written and no file.
+func TestBlackBoxPNGWebPVariantCommitRules(t *testing.T) {
+	srcSize := fixtureStatSize(t, "flat.png")
+	cases := []struct {
+		name       string
+		webpSize   int64
+		wantStatus string
+		wantBytes  int64
+	}{
+		{"smaller", 450, "optimised", 450},
+		{"equal", srcSize, "skipped", 0},
+		{"larger", srcSize + 100, "skipped", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			src := h.copyFixture("flat.png")
+			h.setFake("pngquant", fakeCfg{Sequence: []fakeResult{
+				{Size: int64p(400)},
+				{Size: int64p(300)},
+			}})
+			h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(250)}})
+			h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(200)}})
+			h.setFake("cwebp", fakeCfg{ByOutput: map[string]fakeResult{
+				"pq-lossless.webp": {Size: int64p(tc.webpSize)},
+				"near.webp":        {Size: int64p(tc.webpSize)},
+				"pure.webp":        {Size: int64p(tc.webpSize)},
+			}})
+
+			sum := h.runOK(src)
+			pngOut := findOutput(t, sum, "png")
+			if pngOut.Status != "optimised" || pngOut.BytesOut != 200 {
+				t.Fatalf("png output = %+v, want optimised at 200 bytes", pngOut)
+			}
+			webpOut := findOutput(t, sum, "webp")
+			if webpOut.Status != tc.wantStatus || webpOut.BytesOut != tc.wantBytes {
+				t.Fatalf("webp output = %+v, want %s at %d bytes", webpOut, tc.wantStatus, tc.wantBytes)
+			}
+			if tc.wantStatus == "optimised" {
+				assertFileSize(t, webpOut.Target, tc.webpSize)
+			} else {
+				assertAbsent(t, webpOut.Target)
+			}
+			if sum.BytesOut != 200+tc.wantBytes {
+				t.Fatalf("bytes_out_total=%d, want %d", sum.BytesOut, 200+tc.wantBytes)
+			}
+			assertTotalIsSum(t, sum)
+		})
+	}
+}
+
+// TestBlackBoxLosslessPNGWebPVariantCommitRules: the -lossless mode WebP
+// Variant follows the same strictly-smaller rule.
+func TestBlackBoxLosslessPNGWebPVariantCommitRules(t *testing.T) {
+	srcSize := fixtureStatSize(t, "flat.png")
+	cases := []struct {
+		name       string
+		webpSize   int64
+		wantStatus string
+		wantBytes  int64
+	}{
+		{"smaller", 450, "optimised", 450},
+		{"equal", srcSize, "skipped", 0},
+		{"larger", srcSize + 100, "skipped", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			src := h.copyFixture("flat.png")
+			h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(600)}})
+			h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(700)}})
+			h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(tc.webpSize)}})
+
+			sum := h.runOK("-lossless", src)
+			pngOut := findOutput(t, sum, "png")
+			if pngOut.Status != "optimised" || pngOut.BytesOut != 600 {
+				t.Fatalf("png output = %+v, want optimised at 600 bytes", pngOut)
+			}
+			webpOut := findOutput(t, sum, "webp")
+			if webpOut.Status != tc.wantStatus || webpOut.BytesOut != tc.wantBytes {
+				t.Fatalf("webp output = %+v, want %s at %d bytes", webpOut, tc.wantStatus, tc.wantBytes)
+			}
+			if tc.wantStatus == "optimised" {
+				assertFileSize(t, webpOut.Target, tc.webpSize)
+			} else {
+				assertAbsent(t, webpOut.Target)
+			}
+			if sum.BytesOut != 600+tc.wantBytes {
+				t.Fatalf("bytes_out_total=%d, want %d", sum.BytesOut, 600+tc.wantBytes)
+			}
+			assertTotalIsSum(t, sum)
+		})
+	}
+}
+
+// TestBlackBoxSameFormatSkipCopyAndInPlace: a same-format candidate equal
+// to or larger than the source is skipped; separate-output mode copies the
+// original at source size (counted in the total), in-place mode leaves the
+// original untouched. The smaller WebP Variant still commits either way.
+func TestBlackBoxSameFormatSkipCopyAndInPlace(t *testing.T) {
+	srcSize := fixtureStatSize(t, "flat.png")
+
+	setup := func(t *testing.T, candSize int64) (*harness, string, []byte) {
+		t.Helper()
+		h := newHarness(t)
+		src := h.copyFixture("flat.png")
+		orig, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.setFake("pngquant", fakeCfg{Sequence: []fakeResult{
+			{Size: int64p(candSize)},
+			{Size: int64p(candSize)},
+		}})
+		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(candSize)}})
+		h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(candSize + 100)}})
+		h.setFake("cwebp", fakeCfg{ByOutput: map[string]fakeResult{
+			"pq-lossless.webp": {Size: int64p(450)},
+			"near.webp":        {Size: int64p(450)},
+			"pure.webp":        {Size: int64p(450)},
+		}})
+		return h, src, orig
+	}
+
+	for _, tc := range []struct {
+		name     string
+		candSize int64
+	}{
+		{"equal separate", srcSize},
+		{"larger separate", srcSize + 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, src, orig := setup(t, tc.candSize)
+			sum := h.runOK(src)
+			pngOut := findOutput(t, sum, "png")
+			if pngOut.Status != "skipped" || pngOut.BytesOut != srcSize {
+				t.Fatalf("png output = %+v, want skipped at source size %d", pngOut, srcSize)
+			}
+			got, err := os.ReadFile(pngOut.Target)
+			if err != nil {
+				t.Fatalf("skipped copy missing: %v", err)
+			}
+			if !bytes.Equal(got, orig) {
+				t.Fatalf("skipped copy contents differ from source (%d vs %d bytes)", len(got), len(orig))
+			}
+			webpOut := findOutput(t, sum, "webp")
+			if webpOut.Status != "optimised" || webpOut.BytesOut != 450 {
+				t.Fatalf("webp output = %+v, want optimised at 450 bytes", webpOut)
+			}
+			if sum.BytesOut != srcSize+450 {
+				t.Fatalf("bytes_out_total=%d, want %d (skipped copy + variant)", sum.BytesOut, srcSize+450)
+			}
+			assertTotalIsSum(t, sum)
+		})
+	}
+
+	t.Run("equal in-place", func(t *testing.T) {
+		h, src, orig := setup(t, srcSize)
+		sum := h.runOK("-in-place", src)
+		pngOut := findOutput(t, sum, "png")
+		if pngOut.Status != "skipped" {
+			t.Fatalf("png output = %+v, want skipped", pngOut)
+		}
+		got, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, orig) {
+			t.Fatalf("in-place original mutated on skip (%d vs %d bytes)", len(got), len(orig))
+		}
+		webpOut := findOutput(t, sum, "webp")
+		if webpOut.Status != "optimised" || webpOut.BytesOut != 450 {
+			t.Fatalf("webp output = %+v, want optimised at 450 bytes", webpOut)
+		}
+		assertFileSize(t, webpOut.Target, 450)
+		assertTotalIsSum(t, sum)
+	})
+}
+
+// TestBlackBoxGIFWebPVariantCommitRules: the GIF WebP Variant is written
+// only when strictly smaller than the source; equal/larger are reported
+// skipped (not silently omitted) with zero bytes written and no file.
+func TestBlackBoxGIFWebPVariantCommitRules(t *testing.T) {
+	cases := []struct {
+		name       string
+		webpSize   int64
+		wantStatus string
+		wantBytes  int64
+	}{
+		{"smaller", 300, "optimised", 300},
+		{"equal", 1000, "skipped", 0},
+		{"larger", 1100, "skipped", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			src := filepath.Join(h.work, "anim.gif")
+			data := make([]byte, 1000)
+			copy(data, "GIF89a")
+			if err := os.WriteFile(src, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			h.setFake("gifsicle", fakeCfg{fakeResult: fakeResult{Size: int64p(400)}})
+			h.setFake("gif2webp", fakeCfg{fakeResult: fakeResult{Size: int64p(tc.webpSize)}})
+
+			sum := h.runOK(src)
+			gifOut := findOutput(t, sum, "gif")
+			if gifOut.Status != "optimised" || gifOut.BytesOut != 400 {
+				t.Fatalf("gif output = %+v, want optimised at 400 bytes", gifOut)
+			}
+			webpOut := findOutput(t, sum, "webp")
+			if webpOut.Status != tc.wantStatus || webpOut.BytesOut != tc.wantBytes {
+				t.Fatalf("webp output = %+v, want %s at %d bytes", webpOut, tc.wantStatus, tc.wantBytes)
+			}
+			if tc.wantStatus == "optimised" {
+				assertFileSize(t, webpOut.Target, tc.webpSize)
+			} else {
+				assertAbsent(t, webpOut.Target)
+			}
+			if sum.BytesOut != 400+tc.wantBytes {
+				t.Fatalf("bytes_out_total=%d, want %d", sum.BytesOut, 400+tc.wantBytes)
+			}
+			assertTotalIsSum(t, sum)
+		})
+	}
+}
+
+// TestBlackBoxAVIFVariantCommitRules: AVIF commits only when strictly
+// smaller than both the source and any WebP candidate; skipped-larger-
+// than-webp is reported only when a WebP candidate exists, otherwise AVIF
+// is judged against the source alone. Skipped AVIFs write zero bytes.
+func TestBlackBoxAVIFVariantCommitRules(t *testing.T) {
+	srcSize := fixtureStatSize(t, "photo.jpg")
+	jpgBytes := srcSize * 2 / 5
+	cases := []struct {
+		name           string
+		noWebp         bool
+		webpSize       int64
+		avifSize       int64
+		wantWebpStatus string
+		wantWebpBytes  int64
+		wantAvifStatus string
+		wantAvifBytes  int64
+	}{
+		{"smaller than webp", false, srcSize * 3 / 10, srcSize / 5, "optimised", srcSize * 3 / 10, "optimised", srcSize / 5},
+		{"equal to webp", false, srcSize * 3 / 10, srcSize * 3 / 10, "optimised", srcSize * 3 / 10, "skipped-larger-than-webp", 0},
+		{"larger than webp smaller than source", false, srcSize * 3 / 10, srcSize * 7 / 20, "optimised", srcSize * 3 / 10, "skipped-larger-than-webp", 0},
+		{"equal to source no webp", true, 0, srcSize, "", 0, "skipped", 0},
+		{"larger than source no webp", true, 0, srcSize + 100, "", 0, "skipped", 0},
+		{"smaller than source no webp", true, 0, srcSize / 5, "", 0, "optimised", srcSize / 5},
+		{"between source and webp", false, srcSize + srcSize/2, srcSize + 100, "skipped", 0, "skipped", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var names []string
+			for _, name := range allToolNames() {
+				if tc.noWebp && name == "cwebp" {
+					continue
+				}
+				names = append(names, name)
+			}
+			h := newHarness(t, names...)
+			src := h.copyFixture("photo.jpg")
+			jpegPhotoFakes(h, srcSize)
+			if !tc.noWebp {
+				h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(tc.webpSize)}})
+			}
+			h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(tc.avifSize)}})
+
+			sum := h.runOK(src)
+			jpgOut := findOutput(t, sum, "jpeg")
+			if jpgOut.Status != "optimised" || jpgOut.BytesOut != jpgBytes {
+				t.Fatalf("jpeg output = %+v, want optimised at %d bytes", jpgOut, jpgBytes)
+			}
+			if tc.noWebp {
+				for _, item := range sum.Items {
+					for _, o := range item.Outputs {
+						if o.Format == "webp" {
+							t.Fatalf("unexpected webp output %+v with no cwebp tool", o)
+						}
+					}
+				}
+			} else {
+				webpOut := findOutput(t, sum, "webp")
+				if webpOut.Status != tc.wantWebpStatus || webpOut.BytesOut != tc.wantWebpBytes {
+					t.Fatalf("webp output = %+v, want %s at %d bytes", webpOut, tc.wantWebpStatus, tc.wantWebpBytes)
+				}
+				if tc.wantWebpStatus == "optimised" {
+					assertFileSize(t, webpOut.Target, tc.webpSize)
+				} else {
+					assertAbsent(t, webpOut.Target)
+				}
+			}
+			avifOut := findOutput(t, sum, "avif")
+			if avifOut.Status != tc.wantAvifStatus || avifOut.BytesOut != tc.wantAvifBytes {
+				t.Fatalf("avif output = %+v, want %s at %d bytes", avifOut, tc.wantAvifStatus, tc.wantAvifBytes)
+			}
+			if tc.wantAvifStatus == "optimised" {
+				assertFileSize(t, avifOut.Target, tc.avifSize)
+			} else {
+				assertAbsent(t, avifOut.Target)
+			}
+			wantTotal := jpgBytes + tc.wantWebpBytes + tc.wantAvifBytes
+			if sum.BytesOut != wantTotal {
+				t.Fatalf("bytes_out_total=%d, want %d", sum.BytesOut, wantTotal)
+			}
+			assertTotalIsSum(t, sum)
+		})
+	}
+}
+
+// TestBlackBoxPhotographicWebPVariantCommitRules: same rule on the
+// photographic-PNG track, isolated from the AVIF lane (no avifenc fake).
+func TestBlackBoxPhotographicWebPVariantCommitRules(t *testing.T) {
+	srcSize := fixtureStatSize(t, "photographic.png")
+	var names []string
+	for _, name := range allToolNames() {
+		if name != "avifenc" {
+			names = append(names, name)
+		}
+	}
+	cases := []struct {
+		name       string
+		webpSize   int64
+		wantStatus string
+		wantBytes  int64
+	}{
+		{"smaller", 500, "optimised", 500},
+		{"equal", srcSize, "skipped", 0},
+		{"larger", srcSize + 100, "skipped", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, names...)
+			src := h.copyFixture("photographic.png")
+			h.setFake("pngquant", fakeCfg{Sequence: []fakeResult{{Exit: intp(99)}}})
+			h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+			h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(200)}})
+			h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(tc.webpSize)}})
+
+			sum := h.runOK(src)
+			pngOut := findOutput(t, sum, "png")
+			if pngOut.Status != "optimised" || pngOut.BytesOut != 200 {
+				t.Fatalf("png output = %+v, want optimised at 200 bytes", pngOut)
+			}
+			webpOut := findOutput(t, sum, "webp")
+			if webpOut.Status != tc.wantStatus || webpOut.BytesOut != tc.wantBytes {
+				t.Fatalf("webp output = %+v, want %s at %d bytes", webpOut, tc.wantStatus, tc.wantBytes)
+			}
+			if tc.wantStatus == "optimised" {
+				assertFileSize(t, webpOut.Target, tc.webpSize)
+			} else {
+				assertAbsent(t, webpOut.Target)
+			}
+			if sum.BytesOut != 200+tc.wantBytes {
+				t.Fatalf("bytes_out_total=%d, want %d", sum.BytesOut, 200+tc.wantBytes)
+			}
+			assertTotalIsSum(t, sum)
+		})
 	}
 }
