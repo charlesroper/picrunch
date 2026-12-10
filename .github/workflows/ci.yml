@@ -7,11 +7,19 @@ on:
 
 jobs:
   check:
+    strategy:
+      fail-fast: false
+      # 1.22 is the minimum declared in go.mod (keep in sync if that
+      # changes); stable is the current toolchain developers build with.
+      # Neither build nor vet stops newer-Go stdlib APIs compiling under
+      # an older go directive, so both ends need a CI leg.
+      matrix:
+        go-version: ["1.22", "stable"]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version: ${{ matrix.go-version }}
       - name: Run make check
         run: make check
