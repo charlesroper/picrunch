@@ -12,6 +12,18 @@ _Avoid_: optimised file, compressed copy
 A new-format output derived from a source image, committed only when strictly smaller than the source. An AVIF **Variant** is skipped when it is not smaller than the WebP **Variant** from the same source.
 _Avoid_: fan-out output, derivative, converted copy
 
+**Lane**:
+A pipeline path that turns a source image into an **Optimised output** or a **Variant**. Lanes producing the same output race, and the smallest result is committed subject to the commit rules.
+_Avoid_: track, route
+
+**Manifest**:
+The structured JSON report of a run, listing each source's outputs, their statuses and byte counts, and the run totals.
+_Avoid_: output file, log
+
+**Mode**:
+The operating preset of a run — fast, lossless, max, perceptual, or perceptual combined with max — selecting which **Lanes** run and their encoder settings.
+_Avoid_: configuration, settings
+
 **Photographic PNG**:
 A PNG whose continuous-tone content cannot be palette-quantised while staying within the quality band required for graphic images. Detected operationally by the quantiser refusing the image.
 _Avoid_: photo-like, PNG photo
