@@ -4,6 +4,9 @@ bin/
 # Compiled picrunch binaries
 picrunch
 picrunch.exe
+# Committed release binaries in the skill folder (dir negation only;
+# the bare patterns above would otherwise swallow the folder itself)
+!skills/picrunch/
 
 # Default output folder
 optimised/
