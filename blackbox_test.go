@@ -1977,3 +1977,105 @@ func TestBlackBoxPhotographicWebPVariantCommitRules(t *testing.T) {
 		})
 	}
 }
+
+// TestBlackBoxOutputCollisionPreflight: photo.png and photo.jpg in one
+// directory both target photo.webp. Both are reported as per-file errors
+// with no writes for either, the unrelated multi.ico succeeds, and the
+// exit code is 2.
+func TestBlackBoxOutputCollisionPreflight(t *testing.T) {
+	h := newHarness(t)
+	writeWork := func(dst, fixture string) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join("testdata", "fixtures", fixture))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(h.work, dst)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(h.work, dst), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeWork("photo.png", "flat.png")
+	writeWork("photo.jpg", "photo.jpg")
+	writeWork("multi.ico", "multi.ico")
+	srcSizes := map[string]int64{}
+	for _, name := range []string{"photo.png", "photo.jpg", "multi.ico"} {
+		srcSizes[name] = fixtureSize(t, filepath.Join(h.work, name))
+	}
+
+	stdout, stderr, code := h.run(".")
+	if code != 2 {
+		t.Fatalf("exit=%d, want 2 (stdout=%s stderr=%q)", code, stdout, stderr)
+	}
+	var sum Summary
+	if err := json.Unmarshal(stdout, &sum); err != nil {
+		t.Fatalf("manifest: %v\nstdout=%s", err, stdout)
+	}
+	if sum.OK || sum.Files != 3 {
+		t.Fatalf("summary ok=%v files=%d, want ok=false files=3: %+v", sum.OK, sum.Files, sum)
+	}
+	byBase := map[string]FileResult{}
+	for _, item := range sum.Items {
+		byBase[filepath.Base(item.Source)] = item
+	}
+	for _, name := range []string{"photo.png", "photo.jpg"} {
+		item := byBase[name]
+		if item.Error == "" || !strings.Contains(item.Error, "collision") || !strings.Contains(item.Error, "photo.webp") {
+			t.Fatalf("%s error=%q, want a collision error naming photo.webp", name, item.Error)
+		}
+		if len(item.Outputs) != 0 {
+			t.Fatalf("%s outputs=%+v, want none for a colliding source", name, item.Outputs)
+		}
+	}
+	if item := byBase["multi.ico"]; item.Error != "" {
+		t.Fatalf("multi.ico error=%q, want success for the remaining file", item.Error)
+	} else if len(item.Outputs) != 1 || item.Outputs[0].Status != "optimised" {
+		t.Fatalf("multi.ico outputs=%+v, want one optimised output", item.Outputs)
+	}
+	for _, name := range []string{"photo.png", "photo.jpg", "photo.webp", "photo.avif"} {
+		assertAbsent(t, filepath.Join(h.work, "optimised", name))
+	}
+	assertFileSize(t, filepath.Join(h.work, "optimised", "multi.ico"), byBase["multi.ico"].Outputs[0].BytesOut)
+	for name, want := range srcSizes {
+		if got := fixtureSize(t, filepath.Join(h.work, name)); got != want {
+			t.Fatalf("source %s mutated: %d -> %d bytes", name, want, got)
+		}
+	}
+	assertTotalIsSum(t, sum)
+}
+
+// TestBlackBoxSameStemDifferentDirsNoCollision: same-stem sources in
+// different subdirectories target different outputs, so neither is a
+// collision.
+func TestBlackBoxSameStemDifferentDirsNoCollision(t *testing.T) {
+	h := newHarness(t)
+	writeWork := func(dst, fixture string) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join("testdata", "fixtures", fixture))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(h.work, dst)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeWork(filepath.Join("a", "photo.png"), "flat.png")
+	writeWork(filepath.Join("b", "photo.jpg"), "photo.jpg")
+
+	sum := h.runOK(".")
+	if !sum.OK || sum.Files != 2 {
+		t.Fatalf("summary ok=%v files=%d, want ok=true files=2: %+v", sum.OK, sum.Files, sum)
+	}
+	for _, item := range sum.Items {
+		if item.Error != "" {
+			t.Fatalf("%s error=%q, want no collision across subdirectories", item.Source, item.Error)
+		}
+	}
+	assertFileSize(t, filepath.Join(h.work, "optimised", "a", "photo.webp"), findOutput(t, sum, "webp").BytesOut)
+}

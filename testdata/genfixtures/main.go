@@ -83,6 +83,21 @@ func photoImage(w, h int, noise int, seed int64) *image.RGBA {
 	}
 	return img
 }
+
+// noiseImage is full-range per-pixel noise: no 256-colour palette can
+// hold it within pngquant's quality band, so real pngquant refuses it
+// with exit 99 (the Photographic PNG route) at both speeds.
+func noiseImage(w, h int, seed int64) *image.RGBA {
+	r := rand.New(rand.NewSource(seed))
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{uint8(r.Intn(256)), uint8(r.Intn(256)), uint8(r.Intn(256)), 255})
+		}
+	}
+	return img
+}
+
 func clamp(v int64) int64 {
 	if v < 0 {
 		return 0
@@ -150,7 +165,7 @@ func main() {
 	flat := flatPNG(32, 900)
 	must("flat", os.WriteFile(filepath.Join(dir, "flat.png"), flat, 0o644))
 	var pb bytes.Buffer
-	must("photo png", png.Encode(&pb, photoImage(64, 64, 40, 1)))
+	must("photo png", png.Encode(&pb, noiseImage(64, 64, 1)))
 	must("photographic", os.WriteFile(filepath.Join(dir, "photographic.png"), pb.Bytes(), 0o644))
 	var jb bytes.Buffer
 	must("jpeg", jpeg.Encode(&jb, photoImage(96, 72, 12, 2), &jpeg.Options{Quality: 88}))

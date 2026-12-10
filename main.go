@@ -136,10 +136,18 @@ func main() {
 
 	workers, encThreads := calcParallelism(len(files), runtime.NumCPU(), cfg.Jobs)
 	results := make([]FileResult, len(files))
+	collisions := collisionErrors(files, baseDir, cfg, tools)
+	process := func(i int, f string) {
+		if msg, hit := collisions[i]; hit {
+			results[i] = FileResult{Source: f, BytesIn: fileSizeOrZero(f), Outputs: []OutputItem{}, Error: msg}
+			return
+		}
+		results[i] = processFile(f, baseDir, cfg, tools, encThreads)
+	}
 
 	if workers == 1 {
 		for i, f := range files {
-			results[i] = processFile(f, baseDir, cfg, tools, encThreads)
+			process(i, f)
 		}
 	} else {
 		var wg sync.WaitGroup
@@ -150,7 +158,7 @@ func main() {
 			go func(idx int, path string) {
 				defer wg.Done()
 				defer func() { <-sem }()
-				results[idx] = processFile(path, baseDir, cfg, tools, encThreads)
+				process(idx, path)
 			}(i, f)
 		}
 		wg.Wait()
@@ -498,10 +506,98 @@ func destDirFor(src, baseDir string, cfg Config) (string, error) {
 	return filepath.Join(outRoot, rel), nil
 }
 
+// plannedTargets lists every output a source may write, by extension,
+// mode and available tools, before any encoder runs. PNG includes the
+// AVIF Variant: whether the quantiser refuses the image (exit 99) is
+// only known after pngquant runs, so preflight must assume it may.
+func plannedTargets(src, baseDir string, cfg Config, t Tools) []string {
+	destDir, err := destDirFor(src, baseDir, cfg)
+	if err != nil {
+		return nil
+	}
+	ext := strings.ToLower(filepath.Ext(src))
+	stem := strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
+	join := func(name string) string { return filepath.Join(destDir, name) }
+	var targets []string
+	switch ext {
+	case ".png":
+		targets = append(targets, join(stem+".png"))
+		if t.Cwebp != "" {
+			targets = append(targets, join(stem+".webp"))
+		}
+		if !cfg.Lossless && t.Avifenc != "" {
+			targets = append(targets, join(stem+".avif"))
+		}
+	case ".jpg", ".jpeg":
+		targets = append(targets, join(stem+ext))
+		if cfg.Lossless {
+			if t.Cjxl != "" {
+				targets = append(targets, join(stem+".jxl"))
+			}
+		} else {
+			if t.Cwebp != "" {
+				targets = append(targets, join(stem+".webp"))
+			}
+			if t.Avifenc != "" {
+				targets = append(targets, join(stem+".avif"))
+			}
+		}
+	case ".gif":
+		if t.Gifsicle != "" {
+			targets = append(targets, join(stem+".gif"))
+		}
+		if !cfg.Lossless && t.Gif2webp != "" {
+			targets = append(targets, join(stem+".webp"))
+		}
+	case ".svg":
+		if t.Svgo != "" {
+			targets = append(targets, join(stem+".svg"))
+		}
+	case ".ico":
+		targets = append(targets, join(stem+".ico"))
+	}
+	return targets
+}
+
+// collisionErrors maps each file index whose planned outputs clash with
+// a different source to its per-file error. Target keys are lowercased
+// so same-stem sources cannot overwrite each other on case-insensitive
+// filesystems either.
+func collisionErrors(files []string, baseDir string, cfg Config, t Tools) map[int]string {
+	planned := make([][]string, len(files))
+	byTarget := map[string][]int{}
+	for i, f := range files {
+		planned[i] = plannedTargets(f, baseDir, cfg, t)
+		for _, tgt := range planned[i] {
+			key := strings.ToLower(filepath.Clean(tgt))
+			byTarget[key] = append(byTarget[key], i)
+		}
+	}
+	errs := map[int]string{}
+	for i := range files {
+		for _, tgt := range planned[i] {
+			idxs := byTarget[strings.ToLower(filepath.Clean(tgt))]
+			if len(idxs) < 2 {
+				continue
+			}
+			var others []string
+			for _, j := range idxs {
+				if j != i {
+					others = append(others, files[j])
+				}
+			}
+			errs[i] = fmt.Sprintf("output collision: %s also targeted by %s", tgt, strings.Join(others, ", "))
+			break
+		}
+	}
+	return errs
+}
+
 func processFile(src, baseDir string, cfg Config, tools Tools, encThreads int) FileResult {
 	res := FileResult{
 		Source:  src,
 		BytesIn: fileSizeOrZero(src),
+		Outputs: []OutputItem{},
 	}
 	ext := strings.ToLower(filepath.Ext(src))
 	stem := strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
@@ -552,6 +648,9 @@ func processFile(src, baseDir string, cfg Config, tools Tools, encThreads int) F
 		res.Outputs = handleSVG(src, destDir, stem, tmpDir, res.BytesIn, cfg, tools)
 	case ".ico":
 		res.Outputs = handleICO(src, destDir, stem, tmpDir, res.BytesIn, cfg, tools, encThreads)
+	}
+	if res.Outputs == nil {
+		res.Outputs = []OutputItem{}
 	}
 	return res
 }
