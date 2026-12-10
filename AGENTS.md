@@ -22,7 +22,7 @@ Tool inventory (every encoder binary picrunch resolves): `discoverTools()` in `m
 
 - Commit rules (strictly-smaller, manifest bytes): `commitNew()` / `commitOrKeep()` in `main.go`; AVIF-vs-WebP: `encodePhotoModern()`.
 - Handlers per format: `handlePNG`, `handleJPEG`, `handleGIF`, `handleSVG`, `handleICO` in `main.go`.
-- Tests: black-box harness in `blackbox_test.go` with fake tools in `testdata/fake/`; it rebuilds binaries per `go test` invocation, so batch targeted runs in one `-run 'A|B'`. Real-encoder integration (system PATH, skips when a tool is absent): `realencoder_test.go`. Installer tests (fake release server via `PICRUNCH_API_BASE`, live oxipng gated on `PICRUNCH_LIVE_INSTALL=1`): `install_test.go`.
+- Tests: black-box harness in `blackbox_test.go` with fake tools in `testdata/fake/`; binary builds are content-hash cached across `go test` invocations (`blackboxCacheDir`), so batch targeted runs in one `-run 'A|B'` for the remaining compile cost. Real-encoder integration (system PATH, skips when a tool is absent): `realencoder_test.go`. Installer tests (fake release server via `PICRUNCH_API_BASE`, live oxipng gated on `PICRUNCH_LIVE_INSTALL=1`): `install_test.go`.
 - Installer/updater: `runInstall()` / `runUpdate()` / frozen `catalogue` in `main.go`; user tool dir tier in `toolDirs()`; contract (env, records, exit codes, format-cell decision) in ADR 0001, "Installer contract (as built)" and "Update contract (as built)".
 - Output collisions: `plannedTargets()` / `collisionErrors()` preflight in `main.go` (before processing, also under `-dry-run`).
 - Checks: `make check` (gofmt, glossary-term guard, vet, tests) before committing. When adding or removing files, sync the Codebase pointers above in the same commit.

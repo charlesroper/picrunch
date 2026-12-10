@@ -8,6 +8,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"image/jpeg"
@@ -58,9 +60,71 @@ func exeName(name string) string {
 	return name
 }
 
+// blackboxCacheDir returns a cache directory keyed by the hash of every
+// source the two black-box binaries are built from, so repeat `go test`
+// invocations reuse the previous build instead of recompiling. Any source
+// change yields a different directory; stale entries are left for the OS
+// temp cleaner (TestMain only removes the per-run build directory).
+func blackboxCacheDir() (string, bool) {
+	h := sha256.New()
+	files := []string{"main.go", "go.mod"}
+	fakeFiles, _ := filepath.Glob(filepath.Join("testdata", "fake", "*.go"))
+	sort.Strings(fakeFiles)
+	files = append(files, fakeFiles...)
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			return "", false
+		}
+		_, _ = fmt.Fprintf(h, "%s\x00", filepath.ToSlash(f))
+		_, _ = h.Write(data)
+		_, _ = h.Write([]byte{0})
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	return filepath.Join(os.TempDir(), "picrunch-blackbox-"+sum[:16]), true
+}
+
+func isRegularFile(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.Mode().IsRegular()
+}
+
+// publishBlackboxCache copies the just-built binaries into the cache
+// directory, each via a pid-unique temp file and rename. Best-effort:
+// concurrent publishers write identical content, and any failure just
+// leaves the next run to rebuild.
+func publishBlackboxCache(cacheDir string) {
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return
+	}
+	for _, b := range []struct{ src, name string }{
+		{builtPicrunch, exeName("picrunch")},
+		{builtFake, exeName("fake")},
+	} {
+		data, err := os.ReadFile(b.src)
+		if err != nil {
+			return
+		}
+		tmp := filepath.Join(cacheDir, fmt.Sprintf(".tmp-%d-%s", os.Getpid(), b.name))
+		if err := os.WriteFile(tmp, data, 0o755); err != nil {
+			return
+		}
+		_ = os.Rename(tmp, filepath.Join(cacheDir, b.name))
+	}
+}
+
 func ensureBuilt(t *testing.T) (picrunch, fake string) {
 	t.Helper()
 	buildOnce.Do(func() {
+		cacheDir, cacheOK := blackboxCacheDir()
+		if cacheOK {
+			pic := filepath.Join(cacheDir, exeName("picrunch"))
+			fake := filepath.Join(cacheDir, exeName("fake"))
+			if isRegularFile(pic) && isRegularFile(fake) {
+				builtPicrunch, builtFake = pic, fake
+				return
+			}
+		}
 		dir, err := os.MkdirTemp("", "picrunch-blackbox-*")
 		if err != nil {
 			buildErr = err
@@ -78,6 +142,9 @@ func ensureBuilt(t *testing.T) (picrunch, fake string) {
 				buildErr = fmt.Errorf("go build %s: %v: %s", b.pkg, err, out)
 				return
 			}
+		}
+		if cacheOK {
+			publishBlackboxCache(cacheDir)
 		}
 	})
 	if buildErr != nil {
