@@ -452,6 +452,12 @@ func TestBlackBoxPhotographicPNG(t *testing.T) {
 	assertFileSize(t, avifOut.Target, 300)
 }
 
+// stockCjpeg configures the cjpeg fake to reject every invocation, as
+// stock libjpeg cjpeg rejects JPEG input.
+func stockCjpeg(h *harness) {
+	h.setFake("cjpeg", fakeCfg{fakeResult: fakeResult{Exit: intp(1)}})
+}
+
 // jpegPhotoFakes presets the JPEG lanes as fixed proportions of the source
 // size: cjpeg 50%, then ect rewriting its copy to 40%, WebP at 30%.
 func jpegPhotoFakes(h *harness, srcSize int64) {
@@ -682,7 +688,7 @@ func TestBlackBoxDoctorReportsCjpegSuitability(t *testing.T) {
 
 	// Fake cjpeg rejecting every invocation stands in for stock libjpeg
 	// cjpeg, which cannot accept JPEG input.
-	h.setFake("cjpeg", fakeCfg{fakeResult: fakeResult{Exit: intp(1)}})
+	stockCjpeg(h)
 	if got := doctorCjpeg(t, h); got != "stock" {
 		t.Fatalf("cjpeg_suitability=%q, want stock", got)
 	}
@@ -700,7 +706,7 @@ func TestBlackBoxJPEGStockCjpegFallsBackToLosslessRace(t *testing.T) {
 	srcSize := fixtureSize(t, src)
 
 	// Stock cjpeg: rejects the JPEG probe and every encode attempt.
-	h.setFake("cjpeg", fakeCfg{fakeResult: fakeResult{Exit: intp(1)}})
+	stockCjpeg(h)
 	// Lossless race: jpegtran at 1000 bytes vs ect-9 rewrite at 800 bytes.
 	h.setFake("jpegtran", fakeCfg{fakeResult: fakeResult{Size: int64p(1000)}})
 	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(800)}})
@@ -784,6 +790,48 @@ func TestBlackBoxLosslessMaxAndPerceptualMaxModes(t *testing.T) {
 	jpgOut2 := findOutput(t, sum2, "jpeg")
 	if !strings.Contains(jpgOut2.Pipeline, "mozjpeg") {
 		t.Fatalf("jpeg pipeline %q, want perceptual mozjpeg lane", jpgOut2.Pipeline)
+	}
+}
+
+func TestBlackBoxLosslessAndDryRunJPEGSkipCjpegProbe(t *testing.T) {
+	cjpegCalls := func(t *testing.T, h *harness) []string {
+		t.Helper()
+		b, err := os.ReadFile(h.logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls []string
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(line, "cjpeg\t") {
+				calls = append(calls, line)
+			}
+		}
+		return calls
+	}
+
+	// -lossless guarantees no lossy encoding step runs anywhere (spec
+	// story 35), so the cjpeg probe must not run either.
+	h := newHarness(t)
+	src := h.copyFixture("photo.jpg")
+	srcSize := fixtureSize(t, src)
+	jpegPhotoFakes(h, srcSize)
+	sum := h.runOK("-lossless", src)
+	if sum.Mode != "lossless" {
+		t.Fatalf("mode=%q, want lossless", sum.Mode)
+	}
+	if jpgOut := findOutput(t, sum, "jpeg"); jpgOut.Pipeline != "ect-9" {
+		t.Fatalf("jpeg pipeline %q, want lossless ect-9", jpgOut.Pipeline)
+	}
+	if calls := cjpegCalls(t, h); len(calls) != 0 {
+		t.Fatalf("cjpeg invoked under -lossless: %v, want no probe or encode", calls)
+	}
+
+	// -dry-run reports planned outputs without encoding at all.
+	h2 := newHarness(t)
+	src2 := h2.copyFixture("photo.jpg")
+	h2.runOK("-dry-run", src2)
+	if calls := cjpegCalls(t, h2); len(calls) != 0 {
+		t.Fatalf("cjpeg invoked under -dry-run: %v, want no probe or encode", calls)
 	}
 }
 

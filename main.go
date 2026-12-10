@@ -111,11 +111,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Probe cjpeg once per run, only when a JPEG input needs the MozJPEG lane.
-	if tools.Cjpeg != "" {
+	// Probe cjpeg once per run, only when a JPEG input needs the MozJPEG
+	// lane: never under -lossless (no lossy step runs) or -dry-run
+	// (nothing encodes).
+	if !cfg.Lossless && !cfg.DryRun {
 		for _, f := range files {
 			if ext := strings.ToLower(filepath.Ext(f)); ext == ".jpg" || ext == ".jpeg" {
-				tools.CjpegSuitable = probeCjpeg(tools.Cjpeg)
+				tools.CjpegSuitable = cjpegSuitability(tools.Cjpeg) == "suitable"
 				break
 			}
 		}
@@ -196,9 +198,10 @@ Modes:
                 -lossless and -perceptual cannot be combined (usage error, exit 1); each combines with -max
 
 Doctor cjpeg suitability:
-  doctor reports cjpeg_suitability: suitable when the resolved cjpeg is MozJPEG and accepts JPEG input
-  (detected by probing cjpeg with a tiny JPEG encode), stock for stock libjpeg cjpeg, missing when none
-  is resolved. With a stock (or missing) cjpeg the JPEG lane falls back to the lossless jpegtran/ect race.
+  doctor reports cjpeg_suitability: suitable when the resolved cjpeg accepts JPEG input (the MozJPEG
+  contract), detected by probing cjpeg with a tiny JPEG encode; stock when the probe fails (stock libjpeg
+  cjpeg rejects JPEG input), missing when none is resolved. With a stock (or missing) cjpeg the JPEG lane
+  falls back to the lossless jpegtran/ect race.
 
 Tool lookup order: $PICRUNCH_BIN_DIR, then <picrunch-dir>/bin/, then system PATH.
 Exit codes: 0 = ok, 1 = usage/fatal error, 2 = partial failure.
@@ -317,11 +320,18 @@ func discoverTools() (Tools, []string, map[string]ToolStatus) {
 	return t, missing, status
 }
 
+// cjpegArgs is the MozJPEG lane's argument shape, shared by the probe, the
+// quality-80 path, and the perceptual search so they cannot drift apart.
+func cjpegArgs(quality, out, in string) []string {
+	return []string{"-quality", quality, "-progressive", "-outfile", out, in}
+}
+
 // probeCjpeg reports whether the cjpeg at path is suitable for the lossy
 // JPEG lane. Detection method (also documented in -h): encode a tiny JPEG
-// with the same arguments the lane uses. MozJPEG cjpeg accepts JPEG input
-// and succeeds; stock libjpeg cjpeg only accepts PPM/BMP/GIF/Targa input
-// and rejects JPEG, so a failed probe means stock.
+// with the lane's own arguments. A MozJPEG cjpeg accepting JPEG input
+// succeeds; stock libjpeg cjpeg only accepts PPM/BMP/GIF/Targa input and
+// rejects JPEG. Any probe failure (including a binary that cannot run)
+// reports stock: the lane cannot use such a cjpeg either way.
 func probeCjpeg(path string) bool {
 	dir, err := os.MkdirTemp("", "picrunch-cjpeg-probe-*")
 	if err != nil {
@@ -343,7 +353,7 @@ func probeCjpeg(path string) bool {
 		return false
 	}
 	out := filepath.Join(dir, "probe-out.jpg")
-	_, _, code, err := runCmd(path, "-quality", "80", "-progressive", "-outfile", out, src)
+	_, _, code, err := runCmd(path, cjpegArgs("80", out, src)...)
 	return err == nil && code == 0 && fileSize(out) != math.MaxInt64
 }
 
@@ -722,7 +732,7 @@ func handleJPEG(origSrc, workSrc, destDir, stem, ext, tmpDir string, bytesIn int
 		if cfg.Perceptual && refPNG != "" {
 			p, q, score, ok := searchPerceptual(55, 92, 4, cfg, t, refPNG, func(q int) (string, string) {
 				out := filepath.Join(tmpDir, fmt.Sprintf("jpg-q%d.jpg", q))
-				if _, _, code, err := runCmd(t.Cjpeg, "-quality", strconv.Itoa(q), "-progressive", "-outfile", out, workSrc); err != nil || code != 0 {
+				if _, _, code, err := runCmd(t.Cjpeg, cjpegArgs(strconv.Itoa(q), out, workSrc)...); err != nil || code != 0 {
 					return "", ""
 				}
 				dec := decodeToPNG(out, filepath.Join(tmpDir, fmt.Sprintf("jpg-q%d.png", q)), t)
@@ -734,7 +744,7 @@ func handleJPEG(origSrc, workSrc, destDir, stem, ext, tmpDir string, bytesIn int
 		}
 		if bestJPG == "" {
 			out := filepath.Join(tmpDir, "moz.jpg")
-			if _, _, code, err := runCmd(t.Cjpeg, "-quality", "80", "-progressive", "-outfile", out, workSrc); err == nil && code == 0 {
+			if _, _, code, err := runCmd(t.Cjpeg, cjpegArgs("80", out, workSrc)...); err == nil && code == 0 {
 				bestJPG, jpgPipe = out, "mozjpeg-q80"
 			}
 		}
