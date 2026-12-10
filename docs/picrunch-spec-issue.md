@@ -110,3 +110,7 @@ External encoder tools are not bundled with the skill. They are downloaded on re
 - The ect caveats from the hand-off spec carry forward: conservative flags only, never the very slow filter modes, and SIGTERM rather than SIGINT for timeouts under PRoot.
 - Windows-specific `vipsthumbnail` absolute-path behaviour is unverified in v1 by design; if it later proves broken, switching the resize/decode backend is a follow-up decision.
 - The hand-off specification that originated this work is an input to this spec; where this spec's decisions differ (tool directory location, catalogue criterion, JPEG XL variant, manifest totals semantics, checksum provenance), this spec wins.
+
+---
+
+_Catalogue reference (added after this snapshot, ticket #3): the frozen downloadable-tool mapping is `docs/adr/0001-downloadable-tool-catalogue.md`. This footer is a local addition; issue #1 remains authoritative over this snapshot._
