@@ -86,7 +86,7 @@ func photoImage(w, h int, noise int, seed int64) *image.RGBA {
 
 // noiseImage is full-range per-pixel noise: no 256-colour palette can
 // hold it within pngquant's quality band, so real pngquant refuses it
-// with exit 99 (the Photographic PNG route) at both speeds.
+// with exit 99 (the Photographic PNG track) at both speeds.
 func noiseImage(w, h int, seed int64) *image.RGBA {
 	r := rand.New(rand.NewSource(seed))
 	img := image.NewRGBA(image.Rect(0, 0, w, h))

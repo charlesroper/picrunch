@@ -7,6 +7,7 @@ package main
 // suite in blackbox_test.go covers the same lanes everywhere.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -74,7 +75,7 @@ func runReal(t *testing.T, work string, args ...string) (Summary, int, string) {
 			t.Fatalf("run %v: %v", args, err)
 		}
 	}
-	if len(bytesTrimSpace(stdout)) == 0 {
+	if len(bytes.TrimSpace(stdout)) == 0 {
 		t.Fatalf("run %v: empty stdout (stderr=%q)", args, stderr.String())
 	}
 	var sum Summary
@@ -82,10 +83,6 @@ func runReal(t *testing.T, work string, args ...string) (Summary, int, string) {
 		t.Fatalf("run %v: manifest is not valid JSON: %v\nstdout=%s stderr=%q", args, err, stdout, stderr.String())
 	}
 	return sum, code, stderr.String()
-}
-
-func bytesTrimSpace(b []byte) []byte {
-	return []byte(strings.TrimSpace(string(b)))
 }
 
 func copyRealFixtures(t *testing.T, work string) {
@@ -178,6 +175,11 @@ func decodeAsClaimed(t *testing.T, path, format string) {
 			t.Fatalf("%s decoded with empty bounds %v", path, img.Bounds())
 		}
 	case "svg":
+		if magick, err := exec.LookPath("magick"); err == nil {
+			if combined, err := exec.Command(magick, "identify", path).CombinedOutput(); err != nil {
+				t.Fatalf("magick cannot decode SVG %s: %v\n%s", path, err, combined)
+			}
+		}
 		f, err := os.Open(path)
 		if err != nil {
 			t.Fatalf("open %s: %v", path, err)
@@ -215,6 +217,11 @@ func decodeAsClaimed(t *testing.T, path, format string) {
 			t.Fatalf("%s decoded by %s is not a valid PNG: %v", path, decTool.tool, err)
 		}
 	case "ico":
+		if magick, err := exec.LookPath("magick"); err == nil {
+			if combined, err := exec.Command(magick, "identify", path).CombinedOutput(); err != nil {
+				t.Fatalf("magick cannot decode ICO %s: %v\n%s", path, err, combined)
+			}
+		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
@@ -240,7 +247,7 @@ func decodeAsClaimed(t *testing.T, path, format string) {
 // file: every frame size preserved, a frame payload replaced only
 // when strictly smaller, and the repack committed only when strictly
 // smaller overall (or reported skipped).
-func assertICOReal(t *testing.T, srcFrames []icoFrame, srcSize int64, out OutputItem, inPlace bool) {
+func assertICOReal(t *testing.T, srcFrames []icoFrame, srcSize int64, out OutputItem) {
 	t.Helper()
 	raw, err := os.ReadFile(out.Target)
 	if err != nil {
@@ -264,11 +271,10 @@ func assertICOReal(t *testing.T, srcFrames []icoFrame, srcSize int64, out Output
 			t.Fatalf("frame %d size=%dx%d, want %dx%d from source", i, frames[i].Width, frames[i].Height, srcFrames[i].Width, srcFrames[i].Height)
 		}
 		replaced := string(frames[i].Payload) != string(srcFrames[i].Payload)
+		// Covers BMP→PNG replacement too: a replaced payload differs
+		// from the source, so it must be strictly smaller.
 		if replaced && len(frames[i].Payload) >= len(srcFrames[i].Payload) {
 			t.Fatalf("frame %d replaced with %d bytes, not strictly smaller than source payload %d", i, len(frames[i].Payload), len(srcFrames[i].Payload))
-		}
-		if !isPNGPayload(srcFrames[i].Payload) && isPNGPayload(frames[i].Payload) && len(frames[i].Payload) >= len(srcFrames[i].Payload) {
-			t.Fatalf("BMP frame %d replaced by PNG of %d bytes, not strictly smaller than BMP payload %d", i, len(frames[i].Payload), len(srcFrames[i].Payload))
 		}
 	}
 }
@@ -280,7 +286,7 @@ func assertICOReal(t *testing.T, srcFrames []icoFrame, srcSize int64, out Output
 // its claimed format under an independent decoder. -dry-run leaves the
 // whole tree byte-identical.
 func TestRealEncodersAllFixturesAllModes(t *testing.T) {
-	for _, tool := range []string{"pngquant", "oxipng", "ect", "cwebp", "avifenc", "jpegtran", "cjxl"} {
+	for _, tool := range []string{"pngquant", "oxipng", "ect", "cwebp", "dwebp", "avifenc", "avifdec", "jpegtran", "cjxl", "djxl"} {
 		requireRealTool(t, tool)
 	}
 	_, svgoErr := exec.LookPath("svgo")
@@ -385,7 +391,7 @@ func TestRealEncodersAllFixturesAllModes(t *testing.T) {
 				}
 			}
 
-			// The Photographic PNG takes the photo route (AVIF item
+			// The Photographic PNG takes the photo track (AVIF item
 			// present) in every non-lossless mode; lossless has none.
 			photoFormats := map[string]bool{}
 			for _, out := range byBase["photographic.png"].Outputs {
@@ -396,14 +402,26 @@ func TestRealEncodersAllFixturesAllModes(t *testing.T) {
 					t.Fatalf("lossless photographic PNG produced an AVIF item: %+v", byBase["photographic.png"].Outputs)
 				}
 			} else if !photoFormats["avif"] {
-				t.Fatalf("photographic PNG did not take the exit-99 photo route (no AVIF item): %+v", byBase["photographic.png"].Outputs)
+				t.Fatalf("photographic PNG did not take the exit-99 photo track (no AVIF item): %+v", byBase["photographic.png"].Outputs)
+			}
+
+			if m.name == "lossless" {
+				foundJXL := false
+				for _, out := range byBase["photo.jpg"].Outputs {
+					if out.Format == "jxl" {
+						foundJXL = true
+					}
+				}
+				if !foundJXL {
+					t.Fatalf("lossless photo.jpg produced no JPEG XL item: %+v", byBase["photo.jpg"].Outputs)
+				}
 			}
 
 			icoOuts := byBase["multi.ico"].Outputs
 			if len(icoOuts) != 1 {
 				t.Fatalf("ICO outputs=%+v, want exactly one", icoOuts)
 			}
-			assertICOReal(t, srcICOFrames, int64(len(srcICOBytes)), icoOuts[0], m.name == "in-place")
+			assertICOReal(t, srcICOFrames, int64(len(srcICOBytes)), icoOuts[0])
 
 			if hasSvgo {
 				svgItem := byBase["image.svg"]
@@ -417,7 +435,7 @@ func TestRealEncodersAllFixturesAllModes(t *testing.T) {
 
 // TestRealPhotographicPNGQuantiserExit99: with real pngquant at the
 // lane's own arguments, the Photographic PNG fixture is refused with
-// exit 99 (the photographic route), while the flat PNG quantises.
+// exit 99 (the photographic track), while the flat PNG quantises.
 func TestRealPhotographicPNGQuantiserExit99(t *testing.T) {
 	pq := requireRealTool(t, "pngquant")
 	for _, tc := range []struct {

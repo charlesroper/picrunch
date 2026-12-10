@@ -22,5 +22,6 @@ Tool inventory (every encoder binary picrunch resolves): `discoverTools()` in `m
 
 - Commit rules (strictly-smaller, manifest bytes): `commitNew()` / `commitOrKeep()` in `main.go`; AVIF-vs-WebP: `encodePhotoModern()`.
 - Handlers per format: `handlePNG`, `handleJPEG`, `handleGIF`, `handleSVG`, `handleICO` in `main.go`.
-- Tests: black-box harness in `blackbox_test.go` with fake tools in `testdata/fake/`; it rebuilds binaries per `go test` invocation, so batch targeted runs in one `-run 'A|B'`.
+- Tests: black-box harness in `blackbox_test.go` with fake tools in `testdata/fake/`; it rebuilds binaries per `go test` invocation, so batch targeted runs in one `-run 'A|B'`. Real-encoder integration (system PATH, skips when a tool is absent): `realencoder_test.go`.
+- Output collisions: `plannedTargets()` / `collisionErrors()` preflight in `main.go` (before processing, also under `-dry-run`).
 - Checks: `make check` (gofmt, vet, tests) before committing.

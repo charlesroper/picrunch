@@ -525,7 +525,7 @@ func plannedTargets(src, baseDir string, cfg Config, t Tools) []string {
 		if t.Cwebp != "" {
 			targets = append(targets, join(stem+".webp"))
 		}
-		if !cfg.Lossless && t.Avifenc != "" {
+		if !cfg.Lossless && t.Pngquant != "" && t.Avifenc != "" {
 			targets = append(targets, join(stem+".avif"))
 		}
 	case ".jpg", ".jpeg":
@@ -562,7 +562,8 @@ func plannedTargets(src, baseDir string, cfg Config, t Tools) []string {
 // collisionErrors maps each file index whose planned outputs clash with
 // a different source to its per-file error. Target keys are lowercased
 // so same-stem sources cannot overwrite each other on case-insensitive
-// filesystems either.
+// filesystems either. Preflight also applies under -dry-run: nothing is
+// written either way, and would-be collisions are reported up front.
 func collisionErrors(files []string, baseDir string, cfg Config, t Tools) map[int]string {
 	planned := make([][]string, len(files))
 	byTarget := map[string][]int{}

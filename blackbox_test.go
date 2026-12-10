@@ -202,11 +202,20 @@ func (h *harness) setFake(tool string, cfg fakeCfg) {
 
 func (h *harness) copyFixture(name string) string {
 	h.t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "fixtures", name))
+	return h.copyFixtureTo(name, name)
+}
+
+// copyFixtureTo writes fixture bytes to work/dst, creating subdirs.
+func (h *harness) copyFixtureTo(dst, fixture string) string {
+	h.t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "fixtures", fixture))
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	p := filepath.Join(h.work, name)
+	p := filepath.Join(h.work, dst)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
 	if err := os.WriteFile(p, b, 0o644); err != nil {
 		h.t.Fatal(err)
 	}
@@ -1984,22 +1993,9 @@ func TestBlackBoxPhotographicWebPVariantCommitRules(t *testing.T) {
 // exit code is 2.
 func TestBlackBoxOutputCollisionPreflight(t *testing.T) {
 	h := newHarness(t)
-	writeWork := func(dst, fixture string) {
-		t.Helper()
-		b, err := os.ReadFile(filepath.Join("testdata", "fixtures", fixture))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(h.work, dst)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(h.work, dst), b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeWork("photo.png", "flat.png")
-	writeWork("photo.jpg", "photo.jpg")
-	writeWork("multi.ico", "multi.ico")
+	h.copyFixtureTo("photo.png", "flat.png")
+	h.copyFixtureTo("photo.jpg", "photo.jpg")
+	h.copyFixtureTo("multi.ico", "multi.ico")
 	srcSizes := map[string]int64{}
 	for _, name := range []string{"photo.png", "photo.jpg", "multi.ico"} {
 		srcSizes[name] = fixtureSize(t, filepath.Join(h.work, name))
@@ -2051,22 +2047,8 @@ func TestBlackBoxOutputCollisionPreflight(t *testing.T) {
 // collision.
 func TestBlackBoxSameStemDifferentDirsNoCollision(t *testing.T) {
 	h := newHarness(t)
-	writeWork := func(dst, fixture string) {
-		t.Helper()
-		b, err := os.ReadFile(filepath.Join("testdata", "fixtures", fixture))
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := filepath.Join(h.work, dst)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeWork(filepath.Join("a", "photo.png"), "flat.png")
-	writeWork(filepath.Join("b", "photo.jpg"), "photo.jpg")
+	h.copyFixtureTo(filepath.Join("a", "photo.png"), "flat.png")
+	h.copyFixtureTo(filepath.Join("b", "photo.jpg"), "photo.jpg")
 
 	sum := h.runOK(".")
 	if !sum.OK || sum.Files != 2 {
@@ -2078,4 +2060,77 @@ func TestBlackBoxSameStemDifferentDirsNoCollision(t *testing.T) {
 		}
 	}
 	assertFileSize(t, filepath.Join(h.work, "optimised", "a", "photo.webp"), findOutput(t, sum, "webp").BytesOut)
+}
+
+// TestBlackBoxOutputCollisionModes: preflight is mode-aware — in-place
+// and lossless collisions (photo.jpg/photo.jpeg share photo.jxl) are
+// per-file errors with no writes, -dry-run reports would-be collisions
+// while writing nothing, and target keys are case-insensitive so
+// Photo.png/photo.jpg cannot overwrite each other on any filesystem.
+func TestBlackBoxOutputCollisionModes(t *testing.T) {
+	cases := []struct {
+		name   string
+		args   []string
+		files  [][2]string // dst, fixture
+		wantIn string      // substring every colliding error must name
+		absent []string    // paths under work that must not exist
+	}{
+		{
+			name:   "in-place",
+			args:   []string{"-in-place"},
+			files:  [][2]string{{"photo.png", "flat.png"}, {"photo.jpg", "photo.jpg"}},
+			wantIn: "photo.webp",
+			absent: []string{"photo.webp", "photo.avif", "optimised"},
+		},
+		{
+			name:   "lossless-jxl",
+			args:   []string{"-lossless"},
+			files:  [][2]string{{"photo.jpg", "photo.jpg"}, {"photo.jpeg", "photo.jpg"}},
+			wantIn: "photo.jxl",
+			absent: []string{"optimised/photo.jxl", "optimised/photo.jpg", "optimised/photo.jpeg"},
+		},
+		{
+			name:   "dry-run",
+			args:   []string{"-dry-run"},
+			files:  [][2]string{{"photo.png", "flat.png"}, {"photo.jpg", "photo.jpg"}},
+			wantIn: "photo.webp",
+			absent: []string{"optimised", "photo.webp"},
+		},
+		{
+			name:   "case-insensitive",
+			files:  [][2]string{{"Photo.png", "flat.png"}, {"photo.jpg", "photo.jpg"}},
+			wantIn: ".webp",
+			absent: []string{"optimised/Photo.webp", "optimised/photo.webp", "optimised/photo.png", "optimised/photo.jpg"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			for _, f := range tc.files {
+				h.copyFixtureTo(f[0], f[1])
+			}
+			stdout, stderr, code := h.run(append(append([]string{}, tc.args...), ".")...)
+			if code != 2 {
+				t.Fatalf("exit=%d, want 2 (stdout=%s stderr=%q)", code, stdout, stderr)
+			}
+			var sum Summary
+			if err := json.Unmarshal(stdout, &sum); err != nil {
+				t.Fatalf("manifest: %v\nstdout=%s", err, stdout)
+			}
+			if sum.OK || sum.Files != len(tc.files) {
+				t.Fatalf("summary ok=%v files=%d, want ok=false files=%d: %+v", sum.OK, sum.Files, len(tc.files), sum)
+			}
+			for _, item := range sum.Items {
+				if !strings.Contains(item.Error, "collision") || !strings.Contains(item.Error, tc.wantIn) {
+					t.Fatalf("%s error=%q, want a collision naming %s", item.Source, item.Error, tc.wantIn)
+				}
+				if len(item.Outputs) != 0 {
+					t.Fatalf("%s outputs=%+v, want none for a colliding source", item.Source, item.Outputs)
+				}
+			}
+			for _, rel := range tc.absent {
+				assertAbsent(t, filepath.Join(h.work, rel))
+			}
+		})
+	}
 }
