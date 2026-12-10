@@ -572,6 +572,68 @@ func TestInstallNoArgumentsWholeCatalogue(t *testing.T) {
 	}
 }
 
+// TestExtractWantedCompanionsDuplicatesAndZipEscape covers the parts of
+// extraction the black-box tests cannot reach on this platform:
+// companion libraries under a bin/ tree (catalogued for Windows only),
+// duplicate installed basenames, and zip path escape.
+func TestExtractWantedCompanionsDuplicatesAndZipEscape(t *testing.T) {
+	src := installSource{files: []string{"vipsthumbnail.exe"}, binDir: "bin"}
+	data := makeArchive(t, []archiveEntry{
+		{"vips/bin/vipsthumbnail.exe", "exe"},
+		{"vips/bin/libvips.dll", "lib"},
+		{"vips/bin/nested/libextra.dll", "extra"},
+		{"vips/other/junk.txt", "junk"},
+		{"vips/lib/libother.dll", "other"},
+	})
+	got, err := extractWanted(data, "vips.zip", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"vipsthumbnail.exe", "libvips.dll", "libextra.dll"} {
+		if _, ok := got[want]; !ok {
+			t.Fatalf("extracted %v missing companion %s", keysOf(got), want)
+		}
+	}
+	for _, unwanted := range []string{"junk.txt", "libother.dll"} {
+		if _, ok := got[unwanted]; ok {
+			t.Fatalf("extracted %v includes unwanted %s", keysOf(got), unwanted)
+		}
+	}
+
+	dup := makeArchive(t, []archiveEntry{
+		{"vips/bin/vipsthumbnail.exe", "exe"},
+		{"a/bin/libvips.dll", "one"},
+		{"b/bin/libvips.dll", "two"},
+	})
+	if _, err := extractWanted(dup, "vips.zip", src); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("duplicate basenames err=%v, want duplicate rejection", err)
+	}
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("../evil.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("evil")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extractWanted(buf.Bytes(), "evil.zip", src); err == nil || !strings.Contains(err.Error(), "escapes") {
+		t.Fatalf("zip escape err=%v, want escape rejection", err)
+	}
+}
+
+func keysOf(m map[string][]byte) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
 // TestLiveInstallOxipng is the one live smoke test: on linux/arm64, with
 // PICRUNCH_LIVE_INSTALL=1, install oxipng from the real upstream release.
 func TestLiveInstallOxipng(t *testing.T) {

@@ -2077,7 +2077,7 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 	isGzip := bytes.HasPrefix(data, []byte("\x1f\x8b"))
 	isBzip2 := bytes.HasPrefix(data, []byte("BZh"))
 	switch {
-	case isZip || strings.HasSuffix(asset, ".zip"):
+	case isZip:
 		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 		if err != nil {
 			return nil, fmt.Errorf("read archive %s: %v", asset, err)
@@ -2106,7 +2106,7 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 				return nil, err
 			}
 		}
-	case isGzip || strings.HasSuffix(asset, ".tar.gz") || strings.HasSuffix(asset, ".tgz"):
+	case isGzip:
 		gr, err := gzip.NewReader(bytes.NewReader(data))
 		if err != nil {
 			return nil, fmt.Errorf("read archive %s: %v", asset, err)
@@ -2115,7 +2115,7 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 		if err := readTarEntries(gr, collect); err != nil {
 			return nil, err
 		}
-	case isBzip2 || strings.HasSuffix(asset, ".tar.bz2"):
+	case isBzip2:
 		if err := readTarEntries(bzip2.NewReader(bytes.NewReader(data)), collect); err != nil {
 			return nil, err
 		}
