@@ -1,0 +1,300 @@
+# ADR 0001: Frozen downloadable-tool catalogue mapping
+
+- Status: Accepted — frozen 2026-12-10
+- Parent spec: #1 (`docs/picrunch-spec-issue.md`)
+- Ticket: #3 Catalogue research: freeze the downloadable-tool mapping
+
+## Context
+
+Spec #1 defines catalogue membership by criterion, not by a fixed list: a tool
+is downloadable on a platform when its upstream publishes an official prebuilt
+for that OS/architecture. The installer tickets (#10, #11) must consume a
+frozen mapping instead of researching mid-implementation.
+
+Platforms (spec #1): `linux/amd64`, `linux/arm64`, `windows/amd64`,
+`darwin/amd64`, `darwin/arm64`.
+
+Discussed tools are the 18 binaries picrunch resolves — the 17 in
+`discoverTools` (`main.go`) plus `cjxl` (spec story 20, ticket #7) — from 14
+upstreams. `djpeg` is excluded: spec #1 puts the `djpeg` transcode pipe out
+of scope.
+
+Method, all checked 2026-12-10 against primary sources: GitHub API
+`releases/latest` asset lists (or tags/crates where a repo has no releases),
+official download pages (pngquant.org, Google WebP download page + Google
+Storage, libvips.org install page, lcdf.org, Savannah, npm registry), and
+downloaded archive listings with `file`/`readelf` architecture checks. Every
+archive named below was downloaded and inspected on that date, except where
+noted. Versions are the latest upstream releases at freeze time; asset names
+freeze the *pattern* (version segment resolved from the latest release at
+install time), with the freeze-date version shown as the exemplar.
+
+Distro fallbacks were verified the same day: Debian trixie (`apt-cache`,
+`dpkg -c` on downloaded `.deb`s), Homebrew (`formulae.brew.sh` API +
+homebrew-core formulae), winget (`microsoft/winget-pkgs` publisher tree
+scan; IDs below confirmed by manifest paths), and Scoop (`ScoopInstaller/Main`
+and `/Extras` bucket trees scanned by manifest name; `bin` lists inspected
+for the manifests cited). Scoop installs below refer to the Main bucket,
+which is available by default (`scoop install <name>`).
+
+## Decision
+
+### Summary matrix
+
+`✓` = official prebuilt exists (asset in the tool section). `—` = none;
+fallback route in the tool section. Go-stdlib extraction applies on top —
+see Consequences.
+
+| Binary | linux/amd64 | linux/arm64 | windows/amd64 | darwin/amd64 | darwin/arm64 |
+|---|---|---|---|---|---|
+| pngquant | ✓ | — | ✓ | ✓ | ✓ |
+| oxipng | ✓ | ✓ | ✓ | ✓ | ✓ |
+| ect | — | — | ✓ | ✓ | ✓ |
+| cwebp | ✓ | ✓ | ✓ | ✓ | ✓ |
+| dwebp | ✓ | ✓ | ✓ | ✓ | ✓ |
+| gif2webp | ✓ | ✓ | ✓ | ✓ | ✓ |
+| avifenc | ✓ | — | ✓ | — | ✓ |
+| avifdec | ✓ | — | ✓ | — | ✓ |
+| cjpeg (MozJPEG) | — | — | — | — | — |
+| jpegtran | — | — | — | — | — |
+| vipsthumbnail | — | — | ✓ | — | — |
+| gifsicle | — | — | — | — | — |
+| svgo | — | — | — | — | — |
+| ssimulacra2 | ✓ | ✓ | ✓ | — | — |
+| dssim | ✓ (.deb) | — | ✓ | ✓ | ✓ |
+| icotool | — | — | — | — | — |
+| magick | ✓ | ✓ | ✓ | — | ✓ |
+| cjxl | ✓ | ✓ | ✓ | — | — |
+
+### pngquant — upstream `kornelski/pngquant`, v3.0.3 at freeze
+
+Repo has no GitHub releases (tags + crates.io track 3.0.3); official
+binaries are the unversioned downloads on https://pngquant.org/ (verified
+3.0.3 in the linux binary). No GitHub-API release lookup is possible.
+
+| Platform | Asset | Archive | Binary inside | Companions |
+|---|---|---|---|---|
+| linux/amd64 | `pngquant-linux.tar.bz2` | tar.bz2 | `pngquant` at root, ELF x86-64 static-pie | none |
+| windows/amd64 | `pngquant-windows.zip` | zip | `pngquant/pngquant.exe`, PE x86-64 | none |
+| darwin/amd64, darwin/arm64 | `pngquant.tar.bz2` (one asset for both) | tar.bz2 | `pngquant` at root, Mach-O universal [x86_64, arm64] | none |
+
+Absent: linux/arm64. Fallback: `sudo apt install pngquant` (Debian trixie
+2.18.0 — older than the 3.0.3 binaries).
+
+### oxipng — upstream `oxipng/oxipng`, v10.2.1
+
+| Platform | Asset | Archive | Binary inside | Companions |
+|---|---|---|---|---|
+| linux/amd64 | `oxipng-10.2.1-x86_64-unknown-linux-gnu.tar.gz` | tar.gz | `oxipng-10.2.1-x86_64-unknown-linux-gnu/oxipng`, ELF x86-64 | none (libc only) |
+| linux/arm64 | `oxipng-10.2.1-aarch64-unknown-linux-gnu.tar.gz` | tar.gz | `…/oxipng`, ELF aarch64 | none (libc only) |
+| windows/amd64 | `oxipng-10.2.1-x86_64-pc-windows-msvc.zip` | zip | `oxipng-10.2.1-x86_64-pc-windows-msvc/oxipng.exe`, PE x86-64 | none |
+| darwin/amd64 | `oxipng-10.2.1-x86_64-apple-darwin.tar.gz` | tar.gz | `…/oxipng`, Mach-O x86_64 | none |
+| darwin/arm64 | `oxipng-10.2.1-aarch64-apple-darwin.tar.gz` | tar.gz | `…/oxipng`, Mach-O arm64 | none |
+
+Also published per linux arch: `-unknown-linux-musl` tarballs (static) and
+amd64/arm64 `.deb`s. Frozen choice above is the glibc build; musl is the
+recorded alternate for musl-libc systems. No absent cells; Debian trixie
+also packages oxipng 10.2.1-1.
+
+### ect — upstream `fhanau/Efficient-Compression-Tool`, v0.9.5 (2024-01-08, still latest)
+
+| Platform | Asset | Archive | Binary inside | Companions |
+|---|---|---|---|---|
+| darwin/amd64 | `ect-0.9.5-mac-x86-64.zip` | zip | `ect` at root, Mach-O x86_64 | none |
+| darwin/arm64 | `ect-0.9.5-mac-arm64.zip` | zip | `ect` at root, Mach-O arm64 | none |
+| windows/amd64 | `ect-0.9.5-win64.zip` | zip | `ect.exe` at root, PE x86-64 | none |
+
+Absent: linux/amd64 and linux/arm64 (no Linux asset at any arch — spec #1
+named only linux/arm64; evidence extends this to linux/amd64). Fallback for
+both: source-build instructions from the upstream README — `git clone
+--recursive https://github.com/fhanau/Efficient-Compression-Tool.git`, then
+`mkdir build && cd build && cmake ../src && make` (requires `nasm`).
+
+### cwebp / dwebp / gif2webp — upstream libwebp v1.6.0
+
+`webmproject/libwebp` on GitHub is a mirror with no releases. Official
+prebuilts live on Google Storage
+(`storage.googleapis.com/downloads.webmproject.org/releases/webp/`, linked
+from developers.google.com/speed/webp/download); direct URL patterns are
+frozen, GitHub-API lookup does not apply.
+
+| Platform | Asset | Archive | Binaries inside | Companions |
+|---|---|---|---|---|
+| linux/amd64 | `libwebp-1.6.0-linux-x86-64.tar.gz` | tar.gz | `libwebp-1.6.0-linux-x86-64/bin/{cwebp,dwebp,gif2webp}`, ELF x86-64 static-pie | none needed |
+| linux/arm64 | `libwebp-1.6.0-linux-aarch64.tar.gz` | tar.gz | `…/bin/{cwebp,dwebp,gif2webp}`, ELF aarch64 static-pie | none needed |
+| darwin/amd64 | `libwebp-1.6.0-mac-x86-64.tar.gz` | tar.gz | `…/bin/{cwebp,dwebp,gif2webp}`, Mach-O x86_64 | none |
+| darwin/arm64 | `libwebp-1.6.0-mac-arm64.tar.gz` | tar.gz | `…/bin/{cwebp,dwebp,gif2webp}`, Mach-O arm64 | none |
+| windows/amd64 | `libwebp-1.6.0-windows-x64.zip` | zip | `libwebp-1.6.0-windows-x64/bin/{cwebp,dwebp,gif2webp}.exe`, PE x86-64 | `bin/freeglut.dll` is enclosed for the `vwebp` viewer only; the three encoders need no companion DLL |
+
+No absent cells.
+
+### avifenc / avifdec — upstream `AOMediaCodec/libavif`, v1.4.2
+
+Each OS zip holds exactly three root-level executables (`avifenc`,
+`avifdec`, `avifgainmaputil`; macOS zip also has `README.txt`), no shared
+libraries enclosed. The architecture differs per OS zip — this resolves the
+spec's "libavif archive architecture unconfirmed" preliminary finding:
+
+| Platform | Asset | Archive | Binary inside (verified) |
+|---|---|---|---|
+| linux/amd64 only | `linux-artifacts.zip` | zip | `avifenc`, `avifdec` at root — ELF x86-64, dynamically linked (NEEDED: libm, libstdc++, libgcc_s, libc only) |
+| darwin/arm64 only | `macOS-artifacts.zip` | zip | `avifenc`, `avifdec` at root — Mach-O arm64 |
+| windows/amd64 only | `windows-artifacts.zip` | zip | `avifenc.exe`, `avifdec.exe` at root — PE x86-64 |
+
+Absent: linux/arm64 → `sudo apt install libavif-bin` (Debian trixie 1.2.1,
+provides avifenc/avifdec — well behind 1.4.2); darwin/amd64 →
+`brew install libavif` (formula installs avifenc/avifdec).
+
+### cjpeg / jpegtran — upstream `mozilla/mozjpeg`, latest v4.1.1 (2022-08-15)
+
+Latest release carries zero assets (previous v4.0.3 attached
+`mozjpeg-v4.0.3-win-x64.zip` / `-win-x86.zip`; superseded — under the
+latest-release criterion there is no downloadable MozJPEG build for any
+platform). Recorded as absent everywhere:
+
+- linux: `jpegtran` (and stock libjpeg-turbo `cjpeg`, which spec #1 flags
+  unsuitable in `doctor`) → `sudo apt install libjpeg-turbo-progs`. No
+  Debian/Ubuntu MozJPEG package exists (checked trixie 2026-12-10);
+  MozJPEG `cjpeg` → source build per upstream `BUILDING.md`.
+- darwin/amd64, darwin/arm64: `brew install mozjpeg`.
+- windows/amd64: `scoop install mozjpeg` (Main bucket, 4.1.5 at freeze —
+  provides `cjpeg` and `jpegtran` shims; note Homebrew/Scoop track a newer
+  MozJPEG than the asset-less GitHub latest v4.1.1) or
+  `winget install libjpeg-turbo.libjpeg-turbo` (stock libjpeg-turbo;
+  unsuitable-`cjpeg` caveat applies).
+
+### vipsthumbnail — upstream libvips, v8.19.0 at freeze
+
+`libvips/libvips` releases are source-only (`vips-8.19.0.tar.xz`); the
+install page documents precompiled binaries for Windows only, built by
+`libvips/build-win64-mxe`.
+
+| Platform | Asset | Archive | Binary inside | Companions |
+|---|---|---|---|---|
+| windows/amd64 | `vips-dev-x64-web-8.19.0.zip` (repo `libvips/build-win64-mxe`, tag v8.19.0) | zip (deflate) | `vips-dev-8.19/bin/vipsthumbnail.exe` | Yes — the whole `bin/` DLL set (38 DLLs in the web zip) must stay beside the exe |
+
+The `-all` variant (`vips-dev-x64-all-8.19.0.zip`, all loaders) also exists;
+frozen choice is `-web` per the install page's recommended download.
+Absent elsewhere: linux/amd64, linux/arm64 → `sudo apt install libvips-tools`
+(trixie 8.16.1, provides vipsthumbnail); darwin/amd64, darwin/arm64 →
+`brew install vips`.
+
+### gifsicle — upstream `kohler/gifsicle`, v1.99 at freeze (tags only, no releases/assets; lcdf.org distributes source)
+
+Absent on all five platforms. Fallbacks: linux/amd64, linux/arm64 →
+`sudo apt install gifsicle` (trixie 1.96); darwin/amd64, darwin/arm64 →
+`brew install gifsicle`; windows/amd64 → `scoop install gifsicle` (Main
+bucket, provides `gifsicle.exe`); no winget package exists in
+`microsoft/winget-pkgs` (publisher scan 2026-12-10) — otherwise build from
+source (upstream autotools build).
+
+### svgo — upstream `svg/svgo`, v4.1.0 (release has no assets; distribution is the npm package, `bin/svgo.js`, Node ≥16 required)
+
+Absent as a binary asset on all five platforms — there is no standalone
+executable to install. Fallbacks: linux/amd64, linux/arm64 →
+`npm install -g svgo` (no `node-svgo` package in Debian trixie);
+darwin/amd64, darwin/arm64 → `brew install svgo`;
+windows/amd64 → `npm install -g svgo` (no `svgo` manifest in the Scoop
+Main/Extras buckets, checked 2026-12-10).
+
+### ssimulacra2 — standalone upstream `cloudinary/ssimulacra2` v2.1 (source only, no assets); binary frozen via libjxl v0.13.0 archives
+
+| Platform | Asset | Archive | Binary inside | Companions |
+|---|---|---|---|---|
+| linux/amd64 | `jxl-linux-x86_64-static.tar.lz` | tar.lz | `tools/ssimulacra2`, ELF x86-64 static | none |
+| linux/arm64 | `jxl-linux-aarch64-static.tar.lz` | tar.lz | `tools/ssimulacra2`, ELF aarch64 static | none |
+| windows/amd64 | `jxl-x64-windows-static.zip` | zip (deflate64 entries) | `x64-windows-static/bin/ssimulacra2.exe`, PE x86-64 | none beside exe |
+
+Absent: darwin/amd64, darwin/arm64 — no Homebrew formula (formulae.brew.sh
+404 for `ssimulacra2`) and no libjxl macOS assets. Fallback: build from
+source per `cloudinary/ssimulacra2` README. No Debian package either.
+Windows note: the Scoop Main `libjxl` manifest (0.13.0 at freeze) also
+provides `ssimulacra2.exe` — the fallback if the deflate64 zip is rejected
+(see Consequences).
+
+### dssim — upstream `kornelski/dssim`, v3.4.0
+
+| Platform | Asset | Archive | Binary inside | Companions |
+|---|---|---|---|---|
+| darwin/amd64, darwin/arm64 | `dssim-3.4.0.zip` (one asset for both) | zip | `mac/dssim`, Mach-O universal [x86_64, arm64] | none |
+| windows/amd64 | `dssim-3.4.0.zip` (same asset) | zip | `win/dssim.exe`, PE x86-64 | none |
+| linux/amd64 | `dssim_3.4.0-1_amd64.deb` | deb (ar + data.tar.xz) | `usr/bin/dssim`, ELF x86-64 (inspected) | system libc only |
+
+Absent: linux/arm64 (no deb, no Debian package) → source build (Rust/cargo
+per upstream README). The linux/amd64 cell is a `.deb` package, not a plain
+archive — see Consequences. Upstream README also states an Ubuntu snap
+exists; its ID was not verified in this pass.
+
+### icotool — upstream icoutils 0.32.3 (Savannah; latest release is source `icoutils-0.32.3.tar.bz2` only — the x86_64/i386 RPMs in the download area are stale 0.26.0)
+
+Absent on all five platforms. Fallbacks: linux/amd64, linux/arm64 →
+`sudo apt install icoutils` (trixie 0.32.3-6, provides icotool);
+darwin/amd64, darwin/arm64 → `brew install icoutils`; windows/amd64 → no
+winget package found (publisher scan 2026-12-10) and no Scoop manifest in
+Main/Extras — build from source.
+
+### magick — upstream `ImageMagick/ImageMagick`, 7.1.2-37 portable Q16 builds
+
+Q8 and Q16-HDRI variants also exist for some cells; frozen choice is Q16
+non-HDRI. Portable archives enclose no shared libraries (static build +
+`etc/ImageMagick-7/*.xml` config on unix).
+
+| Platform | Asset | Archive | Binary inside | Companions |
+|---|---|---|---|---|
+| linux/amd64 | `ImageMagick-7.1.2-37-portable-Q16-linux-x64.tar.xz` | tar.xz | `ImageMagick-7.1.2-37-portable-Q16-linux-x64/bin/magick`, ELF x86-64 | none enclosed |
+| linux/arm64 | `ImageMagick-7.1.2-37-portable-Q16-linux-arm64.tar.xz` | tar.xz | `…/bin/magick`, ELF aarch64 | none enclosed |
+| darwin/arm64 | `ImageMagick-7.1.2-37-portable-Q16-macos-arm64.tar.xz` | tar.xz | `…/bin/magick`, Mach-O arm64 | none enclosed |
+| windows/amd64 | `ImageMagick-7.1.2-37-portable-Q16-x64.7z` | 7z | `magick.exe` at root, PE x86-64 (plus alias exes: mogrify, montage, stream, …) | none |
+
+Absent: darwin/amd64 (no macOS x64 portable asset in the latest release) →
+`brew install imagemagick`. Debian alternative exists on linux
+(`sudo apt install imagemagick`, provides `magick` via alternatives over
+`magick-im7.q16`). Windows note: `scoop install imagemagick` (Main bucket,
+7.1.2-37 at freeze) is the fallback if the 7z archive is rejected (see
+Consequences).
+
+### cjxl — upstream `libjxl/libjxl`, v0.13.0
+
+| Platform | Asset | Archive | Binary inside | Companions |
+|---|---|---|---|---|
+| linux/amd64 | `jxl-linux-x86_64-static.tar.lz` | tar.lz | `tools/cjxl`, ELF x86-64 statically linked | none |
+| linux/arm64 | `jxl-linux-aarch64-static.tar.lz` | tar.lz | `tools/cjxl`, ELF aarch64 statically linked | none |
+| windows/amd64 | `jxl-x64-windows-static.zip` | zip (deflate64 entries) | `x64-windows-static/bin/cjxl.exe`, PE x86-64 | none beside exe (only DLL in archive is `lib/jxl_jni.dll`) |
+
+Absent: darwin/amd64, darwin/arm64 (no macOS assets in v0.13.0) →
+`brew install jpeg-xl` (formula name is `jpeg-xl`, not `libjxl`; installs
+`cjxl` but not `ssimulacra2`). Debian alternative on linux:
+`sudo apt install libjxl-tools` (trixie 0.11.2, provides cjxl). Windows
+note: `scoop install libjxl` (Main bucket, 0.13.0 at freeze, provides
+`cjxl.exe` and `ssimulacra2.exe`) is the fallback if the deflate64 zip is
+rejected (see Consequences).
+
+## Consequences
+
+- **Archive formats vs the stdlib-only installer.** Go's standard library
+  reads zip (store/deflate), tar.gz, and tar.bz2. It does not read tar.xz
+  (magick on linux/darwin), 7z (magick on windows), tar.lz (cjxl and
+  ssimulacra2 on linux), deflate64-compressed zip entries (cjxl and
+  ssimulacra2 on windows), or `.deb` (dssim on linux/amd64). Those cells
+  have official prebuilts but are not extractable by a stdlib-only
+  installer. Ticket #10 must either add decompressor dependencies
+  (conflicting with spec #1's standard-library-only decision) or report
+  those cells unavailable with the recorded fallback. This ADR freezes the
+  facts; it does not settle that choice.
+- **Non-GitHub-API sources.** pngquant (unversioned pngquant.org filenames;
+  no version endpoint — `update` cannot version-check it via an API) and
+  libwebp (Google Storage URL pattern) bypass the GitHub-API release
+  lookup ticket #10 specifies. vipsthumbnail resolves via a second GitHub
+  repo (`libvips/build-win64-mxe`). Installer design must accommodate
+  these three.
+- **Preliminary findings corrected.** (1) ect: no Linux asset on either
+  arch, not just arm64. (2) libavif: linux zip is x86-64-only and macOS zip
+  is arm64-only — architecture is per-asset, not per-OS. (3) dssim: macOS
+  (universal) and Windows prebuilts do exist in the 3.4.0 zip. (4)
+  ssimulacra2: reachable via libjxl tool archives on linux/windows.
+  (5) ImageMagick: no macOS x64 portable asset at all.
+- **Re-freeze trigger.** Upstream releases change assets (e.g. mozjpeg
+  v4.1.1 dropped the Windows zips v4.0.3 carried). Re-run this catalogue
+  pass when an upstream restructure is suspected; the installer consumes
+  the asset patterns frozen here against each tool's latest release.
+- Referenced from parent spec #1 by comment (2026-12-10) naming this file.
