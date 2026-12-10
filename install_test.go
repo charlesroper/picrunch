@@ -446,6 +446,24 @@ func TestInstallUnknownToolExit1(t *testing.T) {
 	if rep.OK {
 		t.Fatalf("report ok=true, want false: %+v", rep)
 	}
+
+	// Mixed with a known tool the whole request is rejected before
+	// anything installs.
+	if oxipngAssetName() == "" {
+		return
+	}
+	srv := &fakeReleaseServer{Code: oxipngArchive(t, false)}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+	dir2 := filepath.Join(t.TempDir(), "tools")
+	rep, _, code = runInstallCLI(t, dir2, ts.URL, "", "install", "bogus", "oxipng")
+	if code != 1 {
+		t.Fatalf("mixed exit=%d, want 1\nreport=%+v", code, rep)
+	}
+	if o := findOutcome(t, rep, "oxipng"); o.Status != "error" {
+		t.Fatalf("oxipng outcome=%+v, want error (not installed)", o)
+	}
+	assertAbsent(t, filepath.Join(dir2, exeName("oxipng")))
 }
 
 func TestInstallPartialContinuesAndPreservesRecords(t *testing.T) {

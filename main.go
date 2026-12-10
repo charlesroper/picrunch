@@ -242,6 +242,7 @@ Tool lookup order: $PICRUNCH_BIN_DIR, then the per-user tool directory
 <picrunch-dir>/bin/, then system PATH.
 Install: release lookup uses the GitHub API; set GITHUB_TOKEN to raise rate
 limits. PICRUNCH_API_BASE overrides the GitHub API base (offline tests).
+Install target: $PICRUNCH_BIN_DIR when set, else the per-user tool directory.
 Successful installs are recorded in installed.json beside the tools.
 
 Flags:
@@ -1626,8 +1627,35 @@ func directSource(url, ver string, files ...string) installSource {
 	return installSource{url: url, ver: ver, files: files}
 }
 
+// shortcut: libwebp version is the frozen 1.6.0 from ADR 0001, not resolved
+// from the latest release (Google Storage has no release endpoint picrunch
+// can query through the injectable base). Upgrade when the catalogue is
+// re-frozen: bump the version here.
 func webpSource(asset, file string) installSource {
 	return directSource("https://storage.googleapis.com/downloads.webmproject.org/releases/webp/"+asset, "1.6.0", file)
+}
+
+func webpSources(file string) map[string]installSource {
+	return map[string]installSource{
+		"linux/amd64":   webpSource("libwebp-{v}-linux-x86-64.tar.gz", file),
+		"linux/arm64":   webpSource("libwebp-{v}-linux-aarch64.tar.gz", file),
+		"darwin/amd64":  webpSource("libwebp-{v}-mac-x86-64.tar.gz", file),
+		"darwin/arm64":  webpSource("libwebp-{v}-mac-arm64.tar.gz", file),
+		"windows/amd64": webpSource("libwebp-{v}-windows-x64.zip", file+".exe"),
+	}
+}
+
+func avifSources(file, exeFile string) map[string]installSource {
+	return map[string]installSource{
+		"linux/amd64":   ghSource("AOMediaCodec/libavif", "linux-artifacts.zip", file),
+		"darwin/arm64":  ghSource("AOMediaCodec/libavif", "macOS-artifacts.zip", file),
+		"windows/amd64": ghSource("AOMediaCodec/libavif", "windows-artifacts.zip", exeFile),
+	}
+}
+
+var avifFallback = map[string]string{
+	"linux":  "sudo apt install libavif-bin",
+	"darwin": "brew install libavif",
 }
 
 // catalogueOrder is the discoverTools() inventory order.
@@ -1667,55 +1695,11 @@ var catalogue = map[string]catalogueEntry{
 			"":      "source build: git clone --recursive https://github.com/fhanau/Efficient-Compression-Tool.git && mkdir build && cd build && cmake ../src && make (requires nasm)",
 		},
 	},
-	"cwebp": {
-		sources: map[string]installSource{
-			"linux/amd64":   webpSource("libwebp-{v}-linux-x86-64.tar.gz", "cwebp"),
-			"linux/arm64":   webpSource("libwebp-{v}-linux-aarch64.tar.gz", "cwebp"),
-			"darwin/amd64":  webpSource("libwebp-{v}-mac-x86-64.tar.gz", "cwebp"),
-			"darwin/arm64":  webpSource("libwebp-{v}-mac-arm64.tar.gz", "cwebp"),
-			"windows/amd64": webpSource("libwebp-{v}-windows-x64.zip", "cwebp.exe"),
-		},
-	},
-	"dwebp": {
-		sources: map[string]installSource{
-			"linux/amd64":   webpSource("libwebp-{v}-linux-x86-64.tar.gz", "dwebp"),
-			"linux/arm64":   webpSource("libwebp-{v}-linux-aarch64.tar.gz", "dwebp"),
-			"darwin/amd64":  webpSource("libwebp-{v}-mac-x86-64.tar.gz", "dwebp"),
-			"darwin/arm64":  webpSource("libwebp-{v}-mac-arm64.tar.gz", "dwebp"),
-			"windows/amd64": webpSource("libwebp-{v}-windows-x64.zip", "dwebp.exe"),
-		},
-	},
-	"gif2webp": {
-		sources: map[string]installSource{
-			"linux/amd64":   webpSource("libwebp-{v}-linux-x86-64.tar.gz", "gif2webp"),
-			"linux/arm64":   webpSource("libwebp-{v}-linux-aarch64.tar.gz", "gif2webp"),
-			"darwin/amd64":  webpSource("libwebp-{v}-mac-x86-64.tar.gz", "gif2webp"),
-			"darwin/arm64":  webpSource("libwebp-{v}-mac-arm64.tar.gz", "gif2webp"),
-			"windows/amd64": webpSource("libwebp-{v}-windows-x64.zip", "gif2webp.exe"),
-		},
-	},
-	"avifenc": {
-		sources: map[string]installSource{
-			"linux/amd64":   ghSource("AOMediaCodec/libavif", "linux-artifacts.zip", "avifenc"),
-			"darwin/arm64":  ghSource("AOMediaCodec/libavif", "macOS-artifacts.zip", "avifenc"),
-			"windows/amd64": ghSource("AOMediaCodec/libavif", "windows-artifacts.zip", "avifenc.exe"),
-		},
-		fallback: map[string]string{
-			"linux":  "sudo apt install libavif-bin",
-			"darwin": "brew install libavif",
-		},
-	},
-	"avifdec": {
-		sources: map[string]installSource{
-			"linux/amd64":   ghSource("AOMediaCodec/libavif", "linux-artifacts.zip", "avifdec"),
-			"darwin/arm64":  ghSource("AOMediaCodec/libavif", "macOS-artifacts.zip", "avifdec"),
-			"windows/amd64": ghSource("AOMediaCodec/libavif", "windows-artifacts.zip", "avifdec.exe"),
-		},
-		fallback: map[string]string{
-			"linux":  "sudo apt install libavif-bin",
-			"darwin": "brew install libavif",
-		},
-	},
+	"cwebp":    {sources: webpSources("cwebp")},
+	"dwebp":    {sources: webpSources("dwebp")},
+	"gif2webp": {sources: webpSources("gif2webp")},
+	"avifenc":  {sources: avifSources("avifenc", "avifenc.exe"), fallback: avifFallback},
+	"avifdec":  {sources: avifSources("avifdec", "avifdec.exe"), fallback: avifFallback},
 	"cjpeg": {
 		fallback: map[string]string{
 			"linux":   "build MozJPEG from source per https://github.com/mozilla/mozjpeg/blob/master/BUILDING.md (no distro package provides a suitable cjpeg; stock libjpeg cjpeg is unsuitable)",
@@ -1736,7 +1720,7 @@ var catalogue = map[string]catalogueEntry{
 		fallback: map[string]string{
 			"linux":   "sudo apt install libjxl-tools",
 			"darwin":  "brew install jpeg-xl",
-			"windows": "scoop install libjxl",
+			"windows": "scoop install libjxl (or: winget install libjxl.libjxl)",
 		},
 	},
 	"vipsthumbnail": {
@@ -1766,7 +1750,7 @@ var catalogue = map[string]catalogueEntry{
 		fallback: map[string]string{
 			"linux":   "build from source per https://github.com/cloudinary/ssimulacra2/blob/main/README.md (no distro package)",
 			"darwin":  "build from source per https://github.com/cloudinary/ssimulacra2/blob/main/README.md (no distro package)",
-			"windows": "scoop install libjxl",
+			"windows": "scoop install libjxl (or: winget install libjxl.libjxl)",
 		},
 	},
 	"dssim": {
@@ -1790,7 +1774,7 @@ var catalogue = map[string]catalogueEntry{
 		fallback: map[string]string{
 			"linux":   "sudo apt install imagemagick",
 			"darwin":  "brew install imagemagick",
-			"windows": "scoop install imagemagick",
+			"windows": "scoop install imagemagick (or: winget install ImageMagick.ImageMagick.Q16)",
 		},
 	},
 }
@@ -1832,13 +1816,34 @@ func runInstall(args []string) int {
 		if a == "-h" || a == "--help" {
 			fmt.Fprintln(os.Stderr, "usage: picrunch install [<tool>...]")
 			fmt.Fprintln(os.Stderr, "With no arguments, installs every catalogue tool for this platform.")
-			emitInstallReport(installReport{ToolDir: dir, OK: false, Tools: []installOutcome{}})
 			return 1
 		}
 	}
 	requested := args
 	if len(requested) == 0 {
 		requested = catalogueOrder
+	}
+	// An unknown tool name is a usage error: reject the whole request
+	// before installing anything.
+	anyUnknown := false
+	for _, name := range requested {
+		if _, known := catalogue[name]; !known {
+			anyUnknown = true
+			break
+		}
+	}
+	if anyUnknown {
+		rep := installReport{ToolDir: dir, OK: false}
+		for _, name := range requested {
+			msg := "not installed: request contains an unknown tool name"
+			if _, known := catalogue[name]; !known {
+				msg = fmt.Sprintf("unknown tool %q", name)
+			}
+			rep.Tools = append(rep.Tools, installOutcome{Tool: name, Status: "error", Error: msg})
+			fmt.Fprintf(os.Stderr, "picrunch install: %s: %s\n", name, msg)
+		}
+		emitInstallReport(rep)
+		return 1
 	}
 	records, err := loadInstallRecords(dir)
 	if err != nil {
@@ -1850,39 +1855,27 @@ func runInstall(args []string) int {
 		emitInstallReport(rep)
 		return 1
 	}
-	token := os.Getenv(githubTokenEnv)
-	if token == "" {
-		token = os.Getenv("GH_TOKEN")
-	}
 	inst := &installer{
 		dir:      dir,
 		apiBase:  "https://api.github.com",
-		token:    token,
+		token:    os.Getenv(githubTokenEnv),
 		client:   &http.Client{Timeout: 5 * time.Minute},
 		records:  records,
 		releases: map[string]*githubRelease{},
 		archives: map[string][]byte{},
 	}
-	apiBase := strings.TrimRight(os.Getenv(apiBaseEnv), "/")
-	if apiBase == "" {
-		apiBase = strings.TrimRight(os.Getenv("PICRUNCH_GITHUB_API_BASE"), "/")
-	}
-	if apiBase != "" {
+	if apiBase := strings.TrimRight(os.Getenv(apiBaseEnv), "/"); apiBase != "" {
 		inst.apiBase = apiBase
 		inst.override = apiBase
 	}
 	rep := installReport{ToolDir: dir, OK: true}
-	anyUnknown, anyPartial := false, false
+	anyPartial := false
 	for _, name := range requested {
 		o := inst.installOne(name)
 		switch o.Status {
 		case "installed":
 		case "error":
-			if _, known := catalogue[name]; !known {
-				anyUnknown = true
-			} else {
-				anyPartial = true
-			}
+			anyPartial = true
 			rep.OK = false
 			fmt.Fprintf(os.Stderr, "picrunch install: %s: %s\n", name, o.Error)
 		default: // unavailable
@@ -1893,14 +1886,10 @@ func runInstall(args []string) int {
 		rep.Tools = append(rep.Tools, o)
 	}
 	emitInstallReport(rep)
-	switch {
-	case anyUnknown:
-		return 1
-	case anyPartial:
+	if anyPartial {
 		return 2
-	default:
-		return 0
 	}
+	return 0
 }
 
 func emitInstallReport(rep installReport) {
@@ -2073,11 +2062,16 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 		wanted[f] = true
 	}
 	got := map[string][]byte{}
-	collect := func(clean string, body []byte) {
+	collect := func(clean string, body []byte) error {
 		base := path.Base(clean)
-		if wanted[base] || (src.binDir != "" && path.Base(path.Dir(clean)) == src.binDir) {
+		companion := src.binDir != "" && strings.Contains("/"+clean, "/"+src.binDir+"/")
+		if wanted[base] || companion {
+			if prev, ok := got[base]; ok && !bytes.Equal(prev, body) {
+				return fmt.Errorf("archive %s has duplicate entries for %s", asset, base)
+			}
 			got[base] = body
 		}
+		return nil
 	}
 	isZip := bytes.HasPrefix(data, []byte("PK\x03\x04"))
 	isGzip := bytes.HasPrefix(data, []byte("\x1f\x8b"))
@@ -2108,7 +2102,9 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 			if err != nil {
 				return nil, fmt.Errorf("read archive entry %q: %v", f.Name, err)
 			}
-			collect(clean, body)
+			if err := collect(clean, body); err != nil {
+				return nil, err
+			}
 		}
 	case isGzip || strings.HasSuffix(asset, ".tar.gz") || strings.HasSuffix(asset, ".tgz"):
 		gr, err := gzip.NewReader(bytes.NewReader(data))
@@ -2134,7 +2130,7 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 	return got, nil
 }
 
-func readTarEntries(r io.Reader, collect func(clean string, body []byte)) error {
+func readTarEntries(r io.Reader, collect func(clean string, body []byte) error) error {
 	tr := tar.NewReader(r)
 	for {
 		hdr, err := tr.Next()
@@ -2158,7 +2154,9 @@ func readTarEntries(r io.Reader, collect func(clean string, body []byte)) error 
 		if err != nil {
 			return fmt.Errorf("read archive entry %q: %v", hdr.Name, err)
 		}
-		collect(clean, body)
+		if err := collect(clean, body); err != nil {
+			return err
+		}
 	}
 }
 
