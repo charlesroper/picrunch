@@ -20,7 +20,7 @@ File issues only into the user's own repo. Never file into `mattpocock/skills` (
 
 ## Closing a ticket: the checkbox gate
 
-The acceptance-criteria checkboxes are the contract for closing. Completion criterion: no `- [ ]` remains in the body.
+Completion criterion: no `- [ ]` remains in the body.
 
 1. Fetch the body (`gh issue view <n> --json body`) and list every `- [ ]`.
 2. For each box, name the evidence that proves it — a test, a commit, observed behaviour. Related commits alone are not evidence for a specific box.
