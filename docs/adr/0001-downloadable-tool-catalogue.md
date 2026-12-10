@@ -306,11 +306,10 @@ libjxl.libjxl`, whose manifest installs the same v0.13.0 zip.
   ssimulacra2 on linux), deflate64-compressed zip entries (cjxl and
   ssimulacra2 on windows), or `.deb` (dssim on linux/amd64). Those cells
   have official prebuilts but are not extractable by a stdlib-only
-  installer. Ticket #10 faces the choice: add decompressor dependencies
-  (conflicting with spec #1's standard-library-only decision) or report
-  those cells unavailable with the recorded fallback (on Windows: Scoop
-  first, winget second). This ADR freezes the facts; it does not settle
-  that choice.
+  installer. Ticket #10 settled the choice in favour of reporting those
+  cells unavailable with the recorded fallback (on Windows: Scoop first,
+  winget second), because spec #1 fixes the build as standard-library
+  only. See "Installer contract (as built)" below.
 - **Non-GitHub-API sources.** pngquant (unversioned pngquant.org filenames;
   no version endpoint — `update` cannot version-check it via an API) and
   libwebp (Google Storage URL pattern) bypass the GitHub-API release
@@ -329,3 +328,52 @@ libjxl.libjxl`, whose manifest installs the same v0.13.0 zip.
   the asset patterns frozen here against each tool's latest release.
 - Referenced from parent spec #1 by comment (2026-12-10) and by the
   footer added to the in-repo snapshot `docs/picrunch-spec-issue.md`.
+
+## Installer contract (as built)
+
+Ticket #10 implemented the installer against the mapping above. This
+section records the choices it made so ticket #11 (`update`) and later
+work consume one contract instead of re-deriving it from the code.
+
+- **Tool directory.** Installs go to `$PICRUNCH_BIN_DIR` when set, else
+  `<user-config>/picrunch/tools` (the per-user tool directory), else
+  `bin/` beside the executable when no user-config location exists.
+  Lookup order is the same directories with system `PATH` last.
+- **Release lookup.** GitHub catalogue entries resolve through
+  `GET {api-base}/repos/{owner}/{repo}/releases/latest`, matching the
+  frozen asset name by exact string with `{v}` replaced by the tag
+  without its leading `v`. The API base defaults to
+  `https://api.github.com` and is overridden by `PICRUNCH_API_BASE`,
+  which also remaps the direct origins below by URL path (the offline
+  test seam). `GITHUB_TOKEN`, when set, is sent as a bearer token.
+- **Direct sources.** pngquant downloads unversioned filenames from
+  `https://pngquant.org/`. cwebp, dwebp and gif2webp download frozen
+  libwebp 1.6.0 archives from Google Storage; the version is a pinned
+  constant, not resolved from the latest release.
+- **Archive formats.** Extraction reads zip, tar.gz and tar.bz2,
+  detected by magic bytes, and rejects absolute or escaping entry
+  names, links and duplicate entries for one installed basename. Only
+  the catalogued binaries are installed, plus every file under a
+  `bin/` tree for vipsthumbnail; files land with mode `0755` by rename
+  from a temporary file in the tool directory. Cells whose only
+  archives are tar.xz, tar.lz, 7z, deflate64 zip or `.deb` report
+  unavailable with the fallback recorded above (magick on every
+  platform, cjxl and ssimulacra2 on linux and windows, dssim on
+  linux/amd64). Upgrade path: add a decompressor and give those cells
+  a source.
+- **Version records.** Each successful install merges one entry into
+  `installed.json` beside the tools, preserving existing entries:
+  `{"version": "...", "asset": "...", "installed_at": "..."}` keyed by
+  tool name. `version` is the release tag for GitHub sources, `1.6.0`
+  for libwebp and empty for pngquant (unversioned upstream);
+  `installed_at` is UTC in RFC 3339 format. Records are written after
+  the binaries, so a record failure reports the tool as an error.
+- **Report and exit codes.** `install` prints one JSON document:
+  `tool_dir`, `ok` and `tools`, where each item carries `tool`,
+  `status` (`installed`, `unavailable` or `error`) and, as applicable,
+  `version`, `asset`, `path`, `fallback` or `error`. With no arguments
+  the run covers all 18 catalogue tools. Any unknown tool name rejects
+  the whole request before anything installs and exits 1. Any
+  unavailable or failed tool exits 2, even when the rest installed.
+  Only a fully installed request exits 0. The installer never runs a
+  shell or a package manager and never prompts.
