@@ -991,7 +991,8 @@ func searchPerceptual(lo, hi, steps int, cfg Config, t Tools, refPNG string, enc
 	if t.Ssimulacra2 == "" && t.Dssim == "" {
 		return "", 0, 0, false
 	}
-	useDSSIM := t.Ssimulacra2 == "" && t.Dssim != ""
+	// The guard above guarantees dssim is present when ssimulacra2 is not.
+	useDSSIM := t.Ssimulacra2 == ""
 	target := cfg.Target
 	if useDSSIM && target >= 1.0 {
 		target = 0.005
