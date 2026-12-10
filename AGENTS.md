@@ -19,3 +19,8 @@ Parent spec snapshot (#1): `docs/picrunch-spec-issue.md`. If the snapshot and Gi
 ### Codebase
 
 Tool inventory (every encoder binary picrunch resolves): `discoverTools()` in `main.go`.
+
+- Commit rules (strictly-smaller, manifest bytes): `commitNew()` / `commitOrKeep()` in `main.go`; AVIF-vs-WebP: `encodePhotoModern()`.
+- Handlers per format: `handlePNG`, `handleJPEG`, `handleGIF`, `handleSVG`, `handleICO` in `main.go`.
+- Tests: black-box harness in `blackbox_test.go` with fake tools in `testdata/fake/`; it rebuilds binaries per `go test` invocation, so batch targeted runs in one `-run 'A|B'`.
+- Checks: `make check` (gofmt, vet, tests) before committing.
