@@ -1,0 +1,9 @@
+# Local downloaded encoder binaries and version manifest
+bin/
+
+# Compiled picrunch binaries
+picrunch
+picrunch.exe
+
+# Default output folder
+optimised/
