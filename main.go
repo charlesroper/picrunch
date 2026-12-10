@@ -225,7 +225,9 @@ const toolDirEnv = "PICRUNCH_BIN_DIR"
 type toolDir struct{ path, source string }
 
 // toolDirs lists the tool directories tried in order, before system PATH:
-// the $PICRUNCH_BIN_DIR override, then bin/ beside the executable.
+// the $PICRUNCH_BIN_DIR override, then bin/ beside the executable. The
+// per-user tool directory tier from the spec arrives with install (#10),
+// inserted between the override and the executable fallback.
 func toolDirs() []toolDir {
 	var dirs []toolDir
 	if dir := os.Getenv(toolDirEnv); dir != "" {

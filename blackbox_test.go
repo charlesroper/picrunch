@@ -33,10 +33,19 @@ func allToolNames() []string {
 
 var (
 	buildOnce     sync.Once
+	buildDir      string
 	builtPicrunch string
 	builtFake     string
 	buildErr      error
 )
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if buildDir != "" {
+		_ = os.RemoveAll(buildDir)
+	}
+	os.Exit(code)
+}
 
 func exeName(name string) string {
 	if runtime.GOOS == "windows" {
@@ -53,6 +62,7 @@ func ensureBuilt(t *testing.T) (picrunch, fake string) {
 			buildErr = err
 			return
 		}
+		buildDir = dir
 		builtPicrunch = filepath.Join(dir, exeName("picrunch"))
 		builtFake = filepath.Join(dir, exeName("fake"))
 		for _, b := range []struct{ out, pkg string }{
