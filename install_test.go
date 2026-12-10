@@ -1140,6 +1140,56 @@ func TestUpdateNoArgumentsRecordedSet(t *testing.T) {
 	}
 }
 
+func TestUpdateNoArgumentsErrorsAreIndependent(t *testing.T) {
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	srv := &fakeReleaseServer{
+		Tag:      "v9.9.9",
+		DLStatus: http.StatusInternalServerError,
+		Code:     oxipngArchive(t, false),
+	}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	seedRecords(t, dir, map[string]installedRecord{
+		"oxipng": {Version: "v9.9.8", Asset: oxipngAssetFor("9.9.8"), InstalledAt: "2026-01-01T00:00:00Z"},
+		"cwebp":  {Version: "1.6.0", Asset: "libwebp-1.6.0.tar.gz", InstalledAt: "2026-01-01T00:00:00Z"},
+	})
+	binPath, _ := seedToolBinary(t, dir, "oxipng", "old body\n")
+	seedToolBinary(t, dir, "cwebp", "recorded cwebp\n")
+
+	rep, _, code := runInstallCLI(t, dir, ts.URL, "", "update")
+	if code != 2 {
+		t.Fatalf("exit=%d, want 2 (oxipng error, cwebp current)\nreport=%+v", code, rep)
+	}
+	if len(rep.Tools) != 2 {
+		t.Fatalf("outcomes=%+v, want oxipng error + cwebp current", rep.Tools)
+	}
+	if o := rep.Tools[0]; o.Tool != "oxipng" || o.Status != "error" || !strings.Contains(o.Error, "500") {
+		t.Fatalf("oxipng outcome=%+v, want error naming the 500", o)
+	}
+	if o := rep.Tools[1]; o.Tool != "cwebp" || o.Status != "current" {
+		t.Fatalf("cwebp outcome=%+v, want current despite oxipng error", o)
+	}
+	data, err := os.ReadFile(binPath)
+	if err != nil || string(data) != "old body\n" {
+		t.Fatalf("binary=%q err=%v, want preserved after failed download", data, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "installed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records map[string]installedRecord
+	if err := json.Unmarshal(raw, &records); err != nil {
+		t.Fatal(err)
+	}
+	if records["oxipng"].Version != "v9.9.8" {
+		t.Fatalf("oxipng record=%+v, want unchanged v9.9.8", records["oxipng"])
+	}
+}
+
 func pngquantSourcePlatform() bool {
 	switch runtime.GOOS + "/" + runtime.GOARCH {
 	case "linux/amd64", "windows/amd64", "darwin/amd64", "darwin/arm64":
