@@ -1,5 +1,6 @@
 .PHONY: check
 check:
 	@test -z "$$(gofmt -l .)"
+	@! grep -rnwE 'routes?|tracks?' --include='*.go' .
 	go vet ./...
 	go test ./...

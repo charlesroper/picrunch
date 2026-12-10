@@ -448,7 +448,7 @@ func TestBlackBoxPhotographicPNG(t *testing.T) {
 	src := h.copyFixture("photographic.png")
 
 	// Quantiser refuses the image (exit 99 on its first invocation):
-	// photographic PNG track.
+	// photographic pipeline.
 	h.setFake("pngquant", fakeCfg{Sequence: []fakeResult{{Exit: intp(99)}}})
 	h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
 	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(200)}})
@@ -1937,7 +1937,7 @@ func TestBlackBoxLosslessJPEGXLRealPixelMatch(t *testing.T) {
 }
 
 // TestBlackBoxPhotographicWebPVariantCommitRules: same rule on the
-// photographic-PNG track, isolated from the AVIF lane (no avifenc fake).
+// photographic-PNG pipeline, isolated from the AVIF lane (no avifenc fake).
 func TestBlackBoxPhotographicWebPVariantCommitRules(t *testing.T) {
 	srcSize := fixtureStatSize(t, "photographic.png")
 	var names []string

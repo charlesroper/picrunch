@@ -391,7 +391,7 @@ func TestRealEncodersAllFixturesAllModes(t *testing.T) {
 				}
 			}
 
-			// The Photographic PNG takes the photo track (AVIF item
+			// The Photographic PNG takes the photographic pipeline (AVIF item
 			// present) in every non-lossless mode; lossless has none.
 			photoFormats := map[string]bool{}
 			for _, out := range byBase["photographic.png"].Outputs {
@@ -402,7 +402,7 @@ func TestRealEncodersAllFixturesAllModes(t *testing.T) {
 					t.Fatalf("lossless photographic PNG produced an AVIF item: %+v", byBase["photographic.png"].Outputs)
 				}
 			} else if !photoFormats["avif"] {
-				t.Fatalf("photographic PNG did not take the exit-99 photo track (no AVIF item): %+v", byBase["photographic.png"].Outputs)
+				t.Fatalf("photographic PNG did not take the exit-99 photographic pipeline (no AVIF item): %+v", byBase["photographic.png"].Outputs)
 			}
 
 			if m.name == "lossless" {
@@ -435,7 +435,7 @@ func TestRealEncodersAllFixturesAllModes(t *testing.T) {
 
 // TestRealPhotographicPNGQuantiserExit99: with real pngquant at the
 // lane's own arguments, the Photographic PNG fixture is refused with
-// exit 99 (the photographic track), while the flat PNG quantises.
+// exit 99 (the photographic pipeline), while the flat PNG quantises.
 func TestRealPhotographicPNGQuantiserExit99(t *testing.T) {
 	pq := requireRealTool(t, "pngquant")
 	for _, tc := range []struct {

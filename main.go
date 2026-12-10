@@ -204,7 +204,7 @@ Usage:
 
 Outputs by input type (default fast mode):
   .png       -> optimised .png (pngquant -> oxipng -> ect -3) + smallest quantised .webp
-                (photographic PNGs where pngquant exits 99 route to lossless .png + photo .webp + .avif)
+                (photographic PNGs where pngquant exits 99 take the photographic pipeline: lossless .png + photo .webp + .avif)
   .jpg/.jpeg -> optimised .jpg (cjpeg -> ect -3) + photo .webp + photo .avif (dropped if > webp)
   .ico       -> pure-Go frame unpack/repack (optimises PNG frames; races BMP frames if icotool/magick present)
   .gif/.svg  -> gifsicle (+ gif2webp) / svgo
@@ -675,7 +675,7 @@ func handlePNG(origSrc, workSrc, destDir, stem, tmpDir string, bytesIn int64, cf
 		return outs
 	}
 
-	// Default / max mode: try pngquant first. Exit 99 means photographic PNG -> photo track.
+	// Default / max mode: try pngquant first. Exit 99 means photographic PNG -> photographic pipeline.
 	photoLike := false
 	pqSpeed := "3"
 	if cfg.Max {
