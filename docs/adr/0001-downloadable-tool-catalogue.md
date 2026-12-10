@@ -395,9 +395,10 @@ fetch/write halves, report shape and exit-code rules:
   `unavailable` or `error` outcome exits 2.
 - **Current check.** A recorded tool whose latest version equals its
   record — the GitHub release tag, or the pinned libwebp version for
-  direct sources — and whose binary is present in the tool directory is
-  reported `current`; nothing is downloaded or rewritten. A recorded
-  binary missing from the tool directory is re-fetched instead.
+  direct sources — and whose catalogued files are present as regular
+  files in the tool directory is reported `current`; nothing is
+  downloaded or rewritten. A recorded binary missing from the tool
+  directory (and from PATH) is re-fetched instead.
   pngquant is unversioned upstream, so its download is compared
   byte-for-byte with the files on disk: identical is `current`,
   differing is `updated`.
@@ -405,11 +406,14 @@ fetch/write halves, report shape and exit-code rules:
   written (per-file atomic rename, then the record), so a failed
   release lookup, download or extraction keeps the existing binary and
   its version record unchanged. An explicitly named unrecorded
-  catalogue tool installs the latest release (`installed`); a recorded
-  tool is always managed in the tool directory, even when a system PATH
-  copy also exists (downloads never leave the tool directory).
-- **System-managed tools.** An unrecorded tool resolved from the system
-  `PATH` is reported `system-managed` with its resolved path and distro
-  upgrade guidance (the catalogue fallback where one is recorded, else
-  the generic package-manager upgrade command), makes no network
-  request, and is never overwritten, downloaded over or prompted for.
+  catalogue tool installs the latest release (`installed`). Downloads
+  never leave the tool directory, and a failed write restores the
+  in-memory record so no later save can persist a phantom entry.
+- **System-managed tools.** A tool resolved only from the system `PATH`
+  — no copy in any tool directory, which are searched first — is
+  reported `system-managed` with its resolved path and distro upgrade
+  guidance (the catalogue fallback where one is recorded, else the
+  generic package-manager upgrade command), makes no network request,
+  and is never overwritten, downloaded over or prompted for. This
+  includes a recorded tool whose tool-directory binary is gone; a
+  recorded binary still present shadows PATH and stays managed.

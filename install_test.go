@@ -816,8 +816,11 @@ func TestUpdateOutdatedReplacesBinaryAndRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := records["oxipng"]
-	if rec.Version != "v9.9.9" || rec.Asset != oxipngAssetName() || rec.InstalledAt == "2026-01-01T00:00:00Z" {
+	if rec.Version != "v9.9.9" || rec.Asset != oxipngAssetName() {
 		t.Fatalf("record=%+v, want v9.9.9/%s with a fresh installed_at", rec, oxipngAssetName())
+	}
+	if _, err := time.Parse(time.RFC3339, rec.InstalledAt); err != nil || rec.InstalledAt == "2026-01-01T00:00:00Z" {
+		t.Fatalf("installed_at=%q not a fresh RFC3339 time: %v", rec.InstalledAt, err)
 	}
 }
 
@@ -953,6 +956,129 @@ func TestUpdateSystemManagedTool(t *testing.T) {
 	}
 	assertAbsent(t, filepath.Join(dir, exeName("oxipng")))
 	assertAbsent(t, filepath.Join(dir, "installed.json"))
+
+	// The libwebp tools' distro guidance names the webp package, not
+	// the individual binary.
+	if err := os.WriteFile(filepath.Join(sysbin, exeName("cwebp")), []byte("system cwebp\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rep, _, code = runCLIWithPath(t, dir, ts.URL, "", sysbin, "update", "cwebp")
+	if code != 2 {
+		t.Fatalf("cwebp exit=%d, want 2\nreport=%+v", code, rep)
+	}
+	wantWebp := "sudo apt install webp"
+	switch runtime.GOOS {
+	case "darwin":
+		wantWebp = "brew install webp"
+	case "windows":
+		wantWebp = "scoop install webp"
+	}
+	if o := findOutcome(t, rep, "cwebp"); o.Status != "system-managed" || !strings.Contains(o.Fallback, wantWebp) {
+		t.Fatalf("cwebp outcome=%+v, want system-managed guidance containing %q", o, wantWebp)
+	}
+}
+
+func TestUpdateRecordedToolOnlyOnPathIsSystemManaged(t *testing.T) {
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	sysbin := t.TempDir()
+	sysExe := filepath.Join(sysbin, exeName("oxipng"))
+	if err := os.WriteFile(sysExe, []byte("system oxipng\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srv := &fakeReleaseServer{
+		Tag:  "v9.9.9",
+		Code: makeArchive(t, []archiveEntry{{"oxipng-9.9.9/" + exeName("oxipng"), "new body\n"}}),
+	}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	rawBefore := seedRecords(t, dir, map[string]installedRecord{
+		"oxipng": {Version: "v9.9.8", Asset: oxipngAssetFor("9.9.8"), InstalledAt: "2026-01-01T00:00:00Z"},
+	})
+	// Recorded, but no binary in the tool directory: the tool now
+	// resolves only from the system PATH.
+	rep, _, code := runCLIWithPath(t, dir, ts.URL, "", sysbin, "update", "oxipng")
+	if code != 2 {
+		t.Fatalf("exit=%d, want 2\nreport=%+v", code, rep)
+	}
+	o := findOutcome(t, rep, "oxipng")
+	if o.Status != "system-managed" || o.Path != sysExe || o.Fallback == "" {
+		t.Fatalf("outcome=%+v, want system-managed path=%s with guidance", o, sysExe)
+	}
+	if len(srv.paths) != 0 {
+		t.Fatalf("system-managed recorded tool made %d network requests, want none", len(srv.paths))
+	}
+	assertAbsent(t, filepath.Join(dir, exeName("oxipng")))
+	data, err := os.ReadFile(sysExe)
+	if err != nil || string(data) != "system oxipng\n" {
+		t.Fatalf("system binary changed: %q %v", data, err)
+	}
+	rawAfter, err := os.ReadFile(filepath.Join(dir, "installed.json"))
+	if err != nil || string(rawAfter) != string(rawBefore) {
+		t.Fatalf("installed.json changed: %v\nbefore=%s\nafter=%s", err, rawBefore, rawAfter)
+	}
+}
+
+func TestUpdateRecordedBinaryMissingRefetched(t *testing.T) {
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	srv := &fakeReleaseServer{Code: oxipngArchive(t, false)}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	seedRecords(t, dir, map[string]installedRecord{
+		"oxipng": {Version: "v9.9.9", Asset: oxipngAssetName(), InstalledAt: "2026-01-01T00:00:00Z"},
+	})
+	// Recorded at the latest version but the binary is gone (and no
+	// PATH copy): refetch rather than reporting current.
+	rep, _, code := runInstallCLI(t, dir, ts.URL, "", "update", "oxipng")
+	if code != 0 {
+		t.Fatalf("exit=%d, want 0\nreport=%+v", code, rep)
+	}
+	o := findOutcome(t, rep, "oxipng")
+	if o.Status != "updated" || o.Version != "v9.9.9" {
+		t.Fatalf("outcome=%+v, want updated v9.9.9 (refetched)", o)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, exeName("oxipng")))
+	if err != nil || string(data) != fakeOxipngBody {
+		t.Fatalf("binary=%q err=%v, want refetched body", data, err)
+	}
+}
+
+func TestUpdateRecordedBinaryNotRegularFile(t *testing.T) {
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	srv := &fakeReleaseServer{Code: oxipngArchive(t, false)}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	seedRecords(t, dir, map[string]installedRecord{
+		"oxipng": {Version: "v9.9.9", Asset: oxipngAssetName(), InstalledAt: "2026-01-01T00:00:00Z"},
+	})
+	// A directory where the binary belongs is not the recorded binary:
+	// not current — the latest release is fetched and lands in its place.
+	binPath := filepath.Join(dir, exeName("oxipng"))
+	if err := os.MkdirAll(binPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rep, _, code := runInstallCLI(t, dir, ts.URL, "", "update", "oxipng")
+	if code != 0 {
+		t.Fatalf("exit=%d, want 0\nreport=%+v", code, rep)
+	}
+	if o := findOutcome(t, rep, "oxipng"); o.Status != "updated" {
+		t.Fatalf("outcome=%+v, want updated (not current)", o)
+	}
+	data, err := os.ReadFile(binPath)
+	if err != nil || string(data) != fakeOxipngBody {
+		t.Fatalf("binary=%q err=%v, want refetched body as a regular file", data, err)
+	}
 }
 
 func TestUpdateNoArgumentsRecordedSet(t *testing.T) {

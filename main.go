@@ -1665,6 +1665,15 @@ func avifSources(file, exeFile string) map[string]installSource {
 	}
 }
 
+// webpFallback is the distro package carrying the libwebp tools; it is
+// only ever reported (e.g. for system-managed tools), never installed by
+// picrunch, since every platform has a downloadable source above.
+var webpFallback = map[string]string{
+	"linux":   "sudo apt install webp",
+	"darwin":  "brew install webp",
+	"windows": "scoop install webp",
+}
+
 var avifFallback = map[string]string{
 	"linux":  "sudo apt install libavif-bin",
 	"darwin": "brew install libavif",
@@ -1707,9 +1716,9 @@ var catalogue = map[string]catalogueEntry{
 			"":      "source build: git clone --recursive https://github.com/fhanau/Efficient-Compression-Tool.git && mkdir build && cd build && cmake ../src && make (requires nasm)",
 		},
 	},
-	"cwebp":    {sources: webpSources("cwebp")},
-	"dwebp":    {sources: webpSources("dwebp")},
-	"gif2webp": {sources: webpSources("gif2webp")},
+	"cwebp":    {sources: webpSources("cwebp"), fallback: webpFallback},
+	"dwebp":    {sources: webpSources("dwebp"), fallback: webpFallback},
+	"gif2webp": {sources: webpSources("gif2webp"), fallback: webpFallback},
 	"avifenc":  {sources: avifSources("avifenc", "avifenc.exe"), fallback: avifFallback},
 	"avifdec":  {sources: avifSources("avifdec", "avifdec.exe"), fallback: avifFallback},
 	"cjpeg": {
@@ -1791,11 +1800,18 @@ var catalogue = map[string]catalogueEntry{
 	},
 }
 
-func platformFallback(e catalogueEntry) string {
+// catalogueFallback returns the entry's recorded fallback for this OS:
+// the GOOS-specific text, else the generic ("") text.
+func catalogueFallback(e catalogueEntry) (string, bool) {
 	if fb, ok := e.fallback[runtime.GOOS]; ok {
-		return fb
+		return fb, true
 	}
-	if fb, ok := e.fallback[""]; ok {
+	fb, ok := e.fallback[""]
+	return fb, ok
+}
+
+func platformFallback(e catalogueEntry) string {
+	if fb, ok := catalogueFallback(e); ok {
 		return fb
 	}
 	return "no prebuilt available for " + runtime.GOOS + "/" + runtime.GOARCH + "; see the upstream project for install instructions"
@@ -1822,51 +1838,9 @@ type installer struct {
 	archives map[string][]byte
 }
 
-func runInstall(args []string) int {
-	dir := installTargetDir()
-	for _, a := range args {
-		if a == "-h" || a == "--help" {
-			fmt.Fprintln(os.Stderr, "usage: picrunch install [<tool>...]")
-			fmt.Fprintln(os.Stderr, "With no arguments, installs every catalogue tool for this platform.")
-			return 1
-		}
-	}
-	requested := args
-	if len(requested) == 0 {
-		requested = catalogueOrder
-	}
-	// An unknown tool name is a usage error: reject the whole request
-	// before installing anything.
-	anyUnknown := false
-	for _, name := range requested {
-		if _, known := catalogue[name]; !known {
-			anyUnknown = true
-			break
-		}
-	}
-	if anyUnknown {
-		rep := installReport{ToolDir: dir, OK: false}
-		for _, name := range requested {
-			msg := "not installed: request contains an unknown tool name"
-			if _, known := catalogue[name]; !known {
-				msg = fmt.Sprintf("unknown tool %q", name)
-			}
-			rep.Tools = append(rep.Tools, installOutcome{Tool: name, Status: "error", Error: msg})
-			fmt.Fprintf(os.Stderr, "picrunch install: %s: %s\n", name, msg)
-		}
-		emitInstallReport(rep)
-		return 1
-	}
-	records, err := loadInstallRecords(dir)
-	if err != nil {
-		rep := installReport{ToolDir: dir, OK: false}
-		for _, name := range requested {
-			rep.Tools = append(rep.Tools, installOutcome{Tool: name, Status: "error", Error: err.Error()})
-			fmt.Fprintf(os.Stderr, "picrunch install: %s: %v\n", name, err)
-		}
-		emitInstallReport(rep)
-		return 1
-	}
+// newInstaller builds the installer/updater for dir with the loaded
+// records, honouring PICRUNCH_API_BASE and GITHUB_TOKEN.
+func newInstaller(dir string, records map[string]installRecord) *installer {
 	inst := &installer{
 		dir:      dir,
 		apiBase:  "https://api.github.com",
@@ -1880,6 +1854,72 @@ func runInstall(args []string) int {
 		inst.apiBase = apiBase
 		inst.override = apiBase
 	}
+	return inst
+}
+
+// rejectUnknownTools reports whether names contains a tool outside the
+// catalogue. When it does, the whole request is rejected before anything
+// happens: known names are marked blocked, unknown ones named, and the
+// report is returned for emission (the caller exits 1).
+func rejectUnknownTools(verb, dir, blocked string, names []string) (installReport, bool) {
+	anyUnknown := false
+	for _, name := range names {
+		if _, known := catalogue[name]; !known {
+			anyUnknown = true
+			break
+		}
+	}
+	if !anyUnknown {
+		return installReport{}, false
+	}
+	rep := installReport{ToolDir: dir, OK: false}
+	for _, name := range names {
+		msg := blocked
+		if _, known := catalogue[name]; !known {
+			msg = fmt.Sprintf("unknown tool %q", name)
+		}
+		rep.Tools = append(rep.Tools, installOutcome{Tool: name, Status: "error", Error: msg})
+		fmt.Fprintf(os.Stderr, "picrunch %s: %s: %s\n", verb, name, msg)
+	}
+	return rep, true
+}
+
+// toolErrorReport builds the report emitted when the version records
+// cannot be loaded: every requested tool errors with err.
+func toolErrorReport(verb, dir string, names []string, err error) installReport {
+	rep := installReport{ToolDir: dir, OK: false}
+	for _, name := range names {
+		rep.Tools = append(rep.Tools, installOutcome{Tool: name, Status: "error", Error: err.Error()})
+		fmt.Fprintf(os.Stderr, "picrunch %s: %s: %v\n", verb, name, err)
+	}
+	return rep
+}
+
+func runInstall(args []string) int {
+	dir := installTargetDir()
+	for _, a := range args {
+		if a == "-h" || a == "--help" {
+			fmt.Fprintln(os.Stderr, "usage: picrunch install [<tool>...]")
+			fmt.Fprintln(os.Stderr, "With no arguments, installs every catalogue tool for this platform.")
+			return 1
+		}
+	}
+	// An unknown tool name is a usage error: reject the whole request
+	// before installing anything.
+	if rep, rejected := rejectUnknownTools("install", dir, "not installed: request contains an unknown tool name", args); rejected {
+		emitInstallReport(rep)
+		return 1
+	}
+	requested := args
+	if len(requested) == 0 {
+		requested = catalogueOrder
+	}
+	records, err := loadInstallRecords(dir)
+	if err != nil {
+		emitInstallReport(toolErrorReport("install", dir, requested, err))
+		return 1
+	}
+	inst := newInstaller(dir, records)
 	rep := installReport{ToolDir: dir, OK: true}
 	anyPartial := false
 	for _, name := range requested {
@@ -1919,34 +1959,13 @@ func runUpdate(args []string) int {
 	}
 	// An unknown tool name is a usage error: reject the whole request
 	// before updating anything.
-	anyUnknown := false
-	for _, name := range args {
-		if _, known := catalogue[name]; !known {
-			anyUnknown = true
-			break
-		}
-	}
-	if anyUnknown {
-		rep := installReport{ToolDir: dir, OK: false}
-		for _, name := range args {
-			msg := "not updated: request contains an unknown tool name"
-			if _, known := catalogue[name]; !known {
-				msg = fmt.Sprintf("unknown tool %q", name)
-			}
-			rep.Tools = append(rep.Tools, installOutcome{Tool: name, Status: "error", Error: msg})
-			fmt.Fprintf(os.Stderr, "picrunch update: %s: %s\n", name, msg)
-		}
+	if rep, rejected := rejectUnknownTools("update", dir, "not updated: request contains an unknown tool name", args); rejected {
 		emitInstallReport(rep)
 		return 1
 	}
 	records, err := loadInstallRecords(dir)
 	if err != nil {
-		rep := installReport{ToolDir: dir, OK: false}
-		for _, name := range args {
-			rep.Tools = append(rep.Tools, installOutcome{Tool: name, Status: "error", Error: err.Error()})
-			fmt.Fprintf(os.Stderr, "picrunch update: %s: %v\n", name, err)
-		}
-		emitInstallReport(rep)
+		emitInstallReport(toolErrorReport("update", dir, args, err))
 		return 1
 	}
 	requested := args
@@ -1965,19 +1984,7 @@ func runUpdate(args []string) int {
 		sort.Strings(extra)
 		requested = append(requested, extra...)
 	}
-	inst := &installer{
-		dir:      dir,
-		apiBase:  "https://api.github.com",
-		token:    os.Getenv(githubTokenEnv),
-		client:   &http.Client{Timeout: 5 * time.Minute},
-		records:  records,
-		releases: map[string]*githubRelease{},
-		archives: map[string][]byte{},
-	}
-	if apiBase := strings.TrimRight(os.Getenv(apiBaseEnv), "/"); apiBase != "" {
-		inst.apiBase = apiBase
-		inst.override = apiBase
-	}
+	inst := newInstaller(dir, records)
 	rep := installReport{ToolDir: dir, OK: true}
 	anyPartial := false
 	for _, name := range requested {
@@ -2011,15 +2018,18 @@ func (inst *installer) updateOne(name string) installOutcome {
 	if !known {
 		return installOutcome{Tool: name, Status: "error", Error: fmt.Sprintf("unknown tool %q", name)}
 	}
+	// A tool resolved from the system PATH has no picrunch-managed copy
+	// in any tool directory (they are searched first): it is the
+	// distro's to upgrade — never downloaded over or prompted for. This
+	// covers recorded tools whose tool-dir binary is gone too; a
+	// recorded binary still present resolves from the tool directory
+	// and is managed below.
+	if p, source := lookTool(toolDirs(), name); source == "system-path" {
+		return installOutcome{Tool: name, Status: "system-managed", Path: p, Fallback: upgradeGuidance(name, entry)}
+	}
 	rec, recorded := inst.records[name]
 	src, hasSrc := entry.sources[runtime.GOOS+"/"+runtime.GOARCH]
 	if !recorded {
-		// Unrecorded: a tool resolved from the system PATH is the
-		// distro's to upgrade — never downloaded over or prompted for.
-		// Otherwise the latest release installs like `install`.
-		if p, source := lookTool(toolDirs(), name); source == "system-path" {
-			return installOutcome{Tool: name, Status: "system-managed", Path: p, Fallback: upgradeGuidance(name, entry)}
-		}
 		if !hasSrc {
 			return installOutcome{Tool: name, Status: "unavailable", Fallback: platformFallback(entry)}
 		}
@@ -2029,7 +2039,8 @@ func (inst *installer) updateOne(name string) installOutcome {
 		return installOutcome{Tool: name, Status: "unavailable", Version: rec.Version, Fallback: platformFallback(entry)}
 	}
 	// Current check: the latest resolvable version equals the record and
-	// the recorded binary is present, so nothing is rewritten.
+	// every catalogued file is present as a regular file in the tool
+	// directory, so nothing is rewritten.
 	latest := src.ver
 	if src.repo != "" {
 		rel, err := inst.fetchRelease(src.repo)
@@ -2039,25 +2050,22 @@ func (inst *installer) updateOne(name string) installOutcome {
 		latest = rel.TagName
 	}
 	binPath := filepath.Join(inst.dir, src.files[0])
-	_, statErr := os.Stat(binPath)
-	if latest != "" && rec.Version == latest && statErr == nil {
+	if latest != "" && rec.Version == latest && inst.toolFilesPresent(src) {
 		return installOutcome{Tool: name, Status: "current", Version: latest, Asset: rec.Asset, Path: binPath}
 	}
 	// Outdated (or the recorded binary is missing): fetch first, so a
 	// failed download leaves the existing binary and record untouched.
-	src, version, asset, files, term := inst.fetchToolFiles(name)
-	if term != nil {
-		return *term
+	fetched, done := inst.fetchToolFiles(name)
+	if done != nil {
+		return *done
 	}
 	// Unversioned direct sources (pngquant) have no latest version to
 	// compare: byte-identical downloads are current and stay unwritten.
-	if src.repo == "" && src.ver == "" && statErr == nil && filesMatchDisk(inst.dir, files) {
-		return installOutcome{Tool: name, Status: "current", Version: rec.Version, Asset: asset, Path: binPath}
+	if fetched.src.repo == "" && fetched.src.ver == "" && filesMatchDisk(inst.dir, fetched.files) {
+		return installOutcome{Tool: name, Status: "current", Version: rec.Version, Asset: fetched.asset, Path: binPath}
 	}
-	prev := inst.records[name]
-	o := inst.writeToolFiles(name, src, version, asset, files)
+	o := inst.writeToolFiles(name, fetched)
 	if o.Status == "error" {
-		inst.records[name] = prev
 		return o
 	}
 	o.Status = "updated"
@@ -2068,10 +2076,7 @@ func (inst *installer) updateOne(name string) installOutcome {
 // tool: the catalogue fallback where one is recorded, else the generic
 // package-manager command for this OS.
 func upgradeGuidance(name string, entry catalogueEntry) string {
-	if fb, ok := entry.fallback[runtime.GOOS]; ok {
-		return fb
-	}
-	if fb, ok := entry.fallback[""]; ok {
+	if fb, ok := catalogueFallback(entry); ok {
 		return fb
 	}
 	switch runtime.GOOS {
@@ -2082,7 +2087,19 @@ func upgradeGuidance(name string, entry catalogueEntry) string {
 	case "windows":
 		return "scoop upgrade " + name
 	}
-	return "no prebuilt available for " + runtime.GOOS + "/" + runtime.GOARCH + "; see the upstream project for install instructions"
+	return platformFallback(entry)
+}
+
+// toolFilesPresent reports whether every catalogued file for src exists
+// as a regular file in the tool directory.
+func (inst *installer) toolFilesPresent(src installSource) bool {
+	for _, f := range src.files {
+		st, err := os.Stat(filepath.Join(inst.dir, f))
+		if err != nil || !st.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
 }
 
 func filesMatchDisk(dir string, files map[string][]byte) bool {
@@ -2105,73 +2122,94 @@ func emitInstallReport(rep installReport) {
 }
 
 func (inst *installer) installOne(name string) installOutcome {
-	src, version, asset, files, term := inst.fetchToolFiles(name)
-	if term != nil {
-		return *term
+	fetched, done := inst.fetchToolFiles(name)
+	if done != nil {
+		return *done
 	}
-	return inst.writeToolFiles(name, src, version, asset, files)
+	return inst.writeToolFiles(name, fetched)
+}
+
+// fetchedTool is one release's resolved download: where it came from,
+// what it is called, and the wanted files' bytes.
+type fetchedTool struct {
+	src     installSource
+	version string
+	asset   string
+	files   map[string][]byte
 }
 
 // fetchToolFiles resolves and downloads the latest release's wanted files
-// without writing anything. A non-nil term is the finished outcome
-// (unavailable or error); on success upgrade paths can still bail out
+// without writing anything. A non-nil done is the finished outcome
+// (unavailable or error); on success update paths can still bail out
 // (e.g. identical bytes) leaving the tool directory untouched.
-func (inst *installer) fetchToolFiles(name string) (installSource, string, string, map[string][]byte, *installOutcome) {
+func (inst *installer) fetchToolFiles(name string) (fetchedTool, *installOutcome) {
 	entry, known := catalogue[name]
 	if !known {
 		o := installOutcome{Tool: name, Status: "error", Error: fmt.Sprintf("unknown tool %q", name)}
-		return installSource{}, "", "", nil, &o
+		return fetchedTool{}, &o
 	}
 	src, has := entry.sources[runtime.GOOS+"/"+runtime.GOARCH]
 	if !has {
 		o := installOutcome{Tool: name, Status: "unavailable", Fallback: platformFallback(entry)}
-		return src, "", "", nil, &o
+		return fetchedTool{src: src}, &o
 	}
 	version, asset, downloadURL, err := inst.sourceLocation(src)
 	if err != nil {
 		o := installOutcome{Tool: name, Status: "error", Error: err.Error()}
-		return src, "", "", nil, &o
+		return fetchedTool{src: src}, &o
 	}
 	data, err := inst.fetchArchive(downloadURL, src.repo != "")
 	if err != nil {
 		o := installOutcome{Tool: name, Status: "error", Error: err.Error()}
-		return src, version, asset, nil, &o
+		return fetchedTool{src: src, version: version, asset: asset}, &o
 	}
 	files, err := extractWanted(data, asset, src)
 	if err != nil {
 		o := installOutcome{Tool: name, Status: "error", Error: err.Error()}
-		return src, version, asset, nil, &o
+		return fetchedTool{src: src, version: version, asset: asset}, &o
 	}
-	return src, version, asset, files, nil
+	return fetchedTool{src: src, version: version, asset: asset, files: files}, nil
 }
 
 // writeToolFiles lands fetched files in the tool directory by atomic
-// rename, then records the install.
-func (inst *installer) writeToolFiles(name string, src installSource, version, asset string, files map[string][]byte) installOutcome {
-	if err := os.MkdirAll(inst.dir, 0o755); err != nil {
+// rename, then records the install. Any failure restores the in-memory
+// record, so a later tool's save cannot persist a record for files that
+// did not land (the record file itself is only replaced by a successful
+// save after the binaries).
+func (inst *installer) writeToolFiles(name string, fetched fetchedTool) installOutcome {
+	prev, hadPrev := inst.records[name]
+	fail := func(err error) installOutcome {
+		if hadPrev {
+			inst.records[name] = prev
+		} else {
+			delete(inst.records, name)
+		}
 		return installOutcome{Tool: name, Status: "error", Error: err.Error()}
 	}
-	names := make([]string, 0, len(files))
-	for base := range files {
+	if err := os.MkdirAll(inst.dir, 0o755); err != nil {
+		return fail(err)
+	}
+	names := make([]string, 0, len(fetched.files))
+	for base := range fetched.files {
 		names = append(names, base)
 	}
 	sort.Strings(names)
 	for _, base := range names {
-		if err := writeFileAtomic(filepath.Join(inst.dir, base), files[base], 0o755); err != nil {
-			return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		if err := writeFileAtomic(filepath.Join(inst.dir, base), fetched.files[base], 0o755); err != nil {
+			return fail(err)
 		}
 	}
 	inst.records[name] = installRecord{
-		Version:     version,
-		Asset:       asset,
+		Version:     fetched.version,
+		Asset:       fetched.asset,
 		InstalledAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := saveInstallRecords(inst.dir, inst.records); err != nil {
-		return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		return fail(err)
 	}
 	return installOutcome{
-		Tool: name, Status: "installed", Version: version, Asset: asset,
-		Path: filepath.Join(inst.dir, src.files[0]),
+		Tool: name, Status: "installed", Version: fetched.version, Asset: fetched.asset,
+		Path: filepath.Join(inst.dir, fetched.src.files[0]),
 	}
 }
 
