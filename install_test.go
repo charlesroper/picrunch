@@ -1,0 +1,586 @@
+package main
+
+// Installer black-box tests: run the compiled picrunch binary as a
+// subprocess against a local fake release server (injectable API base),
+// asserting only on files landed, the JSON report, stderr and exit code.
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// outcomeJSON mirrors the install report JSON contract.
+type outcomeJSON struct {
+	Tool     string `json:"tool"`
+	Status   string `json:"status"`
+	Version  string `json:"version,omitempty"`
+	Asset    string `json:"asset,omitempty"`
+	Path     string `json:"path,omitempty"`
+	Fallback string `json:"fallback,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+type reportJSON struct {
+	ToolDir string        `json:"tool_dir"`
+	OK      bool          `json:"ok"`
+	Tools   []outcomeJSON `json:"tools"`
+}
+
+type installedRecord struct {
+	Version     string `json:"version,omitempty"`
+	Asset       string `json:"asset"`
+	InstalledAt string `json:"installed_at"`
+}
+
+// oxipngAssetName is the frozen catalogue asset for this platform
+// (docs/adr/0001-downloadable-tool-catalogue.md), version 9.9.9 here.
+func oxipngAssetName() string {
+	switch runtime.GOOS + "/" + runtime.GOARCH {
+	case "linux/amd64":
+		return "oxipng-9.9.9-x86_64-unknown-linux-gnu.tar.gz"
+	case "linux/arm64":
+		return "oxipng-9.9.9-aarch64-unknown-linux-gnu.tar.gz"
+	case "windows/amd64":
+		return "oxipng-9.9.9-x86_64-pc-windows-msvc.zip"
+	case "darwin/amd64":
+		return "oxipng-9.9.9-x86_64-apple-darwin.tar.gz"
+	case "darwin/arm64":
+		return "oxipng-9.9.9-aarch64-apple-darwin.tar.gz"
+	}
+	return ""
+}
+
+const fakeOxipngBody = "fake oxipng binary\n"
+
+// oxipngArchive builds the fake release archive for this platform; when
+// escape is set it also carries a path-escaping entry.
+func oxipngArchive(t *testing.T, escape bool) []byte {
+	t.Helper()
+	name := exeName("oxipng")
+	var buf bytes.Buffer
+	if runtime.GOOS == "windows" {
+		zw := zip.NewWriter(&buf)
+		w, err := zw.Create("oxipng-9.9.9-x86_64-pc-windows-msvc/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(fakeOxipngBody)); err != nil {
+			t.Fatal(err)
+		}
+		if escape {
+			w, err := zw.Create("../evil.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte("evil")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	entry := "oxipng-9.9.9/" + name
+	if err := tw.WriteHeader(&tar.Header{Name: entry, Mode: 0o755, Size: int64(len(fakeOxipngBody))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(fakeOxipngBody)); err != nil {
+		t.Fatal(err)
+	}
+	if escape {
+		if err := tw.WriteHeader(&tar.Header{Name: "../evil.txt", Mode: 0o644, Size: 4}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte("evil")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// fakeReleaseServer serves GitHub-API-shaped release metadata for oxipng
+// and the archive it points at. mode selects the branch: "" (happy),
+// "noasset" (release without the catalogue asset) or "escape".
+type fakeReleaseServer struct {
+	mode  string
+	auth  string
+	paths []string
+	Code  []byte
+	// Whole-catalogue archives, served on their direct paths.
+	LibwebpCode  []byte
+	PngquantCode []byte
+	AvifCode     []byte
+}
+
+func (s *fakeReleaseServer) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.paths = append(s.paths, r.URL.Path)
+		switch {
+		case r.URL.Path == "/repos/oxipng/oxipng/releases/latest":
+			s.auth = r.Header.Get("Authorization")
+			name := oxipngAssetName()
+			assets := []map[string]any{}
+			if s.mode == "noasset" {
+				assets = append(assets, map[string]any{
+					"name":                 "unrelated.zip",
+					"browser_download_url": "http://" + r.Host + "/dl/unrelated.zip",
+				})
+			} else {
+				assets = append(assets, map[string]any{
+					"name":                 name,
+					"browser_download_url": "http://" + r.Host + "/dl/oxipng-archive",
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v9.9.9",
+				"assets":   assets,
+			})
+		case r.URL.Path == "/dl/oxipng-archive":
+			_, _ = w.Write(s.Code)
+		case r.URL.Path == "/dl/avif-archive":
+			_, _ = w.Write(s.AvifCode)
+		case strings.Contains(r.URL.Path, "/repos/AOMediaCodec/libavif/releases/latest"):
+			asset := avifAssetName()
+			if asset == "" {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v1.4.2",
+				"assets": []map[string]any{{
+					"name":                 asset,
+					"browser_download_url": "http://" + r.Host + "/dl/avif-archive",
+				}},
+			})
+		case strings.Contains(r.URL.Path, "libwebp-"):
+			_, _ = w.Write(s.LibwebpCode)
+		case strings.Contains(r.URL.Path, "pngquant"):
+			_, _ = w.Write(s.PngquantCode)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+// runInstallCLI runs the compiled binary with install env pointed at dir and
+// the fake server.
+func runInstallCLI(t *testing.T, dir, serverURL, token string, args ...string) (reportJSON, string, int) {
+	t.Helper()
+	pic, _ := ensureBuilt(t)
+	cmd := exec.Command(pic, args...)
+	emptyPath := filepath.Join(dir, "..", "nopath")
+	_ = os.MkdirAll(emptyPath, 0o755)
+	env := []string{
+		"PICRUNCH_BIN_DIR=" + dir,
+		"PATH=" + emptyPath,
+	}
+	if serverURL != "" {
+		env = append(env, "PICRUNCH_API_BASE="+serverURL)
+	}
+	if token != "" {
+		env = append(env, "GITHUB_TOKEN="+token)
+	}
+	if runtime.GOOS == "windows" {
+		env = append(env, "SYSTEMROOT="+os.Getenv("SYSTEMROOT"))
+	}
+	cmd.Env = env
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	code := 0
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		} else {
+			t.Fatalf("run %v: %v", args, err)
+		}
+	}
+	var rep reportJSON
+	if err := json.Unmarshal(stdout, &rep); err != nil {
+		t.Fatalf("install %v report JSON: %v\nstdout=%s stderr=%q", args, err, stdout, stderr.String())
+	}
+	return rep, stderr.String(), code
+}
+
+func findOutcome(t *testing.T, rep reportJSON, tool string) outcomeJSON {
+	t.Helper()
+	for _, o := range rep.Tools {
+		if o.Tool == tool {
+			return o
+		}
+	}
+	t.Fatalf("no outcome for %s in %+v", tool, rep.Tools)
+	return outcomeJSON{}
+}
+
+func TestInstallOxipngFromFakeReleaseServer(t *testing.T) {
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	srv := &fakeReleaseServer{Code: oxipngArchive(t, false)}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	rep, stderr, code := runInstallCLI(t, dir, ts.URL, "sekrit-token", "install", "oxipng")
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q report=%+v", code, stderr, rep)
+	}
+	if !rep.OK || rep.ToolDir != dir {
+		t.Fatalf("report ok=%v tool_dir=%q, want true/%q", rep.OK, rep.ToolDir, dir)
+	}
+	o := findOutcome(t, rep, "oxipng")
+	if o.Status != "installed" || o.Version != "v9.9.9" || o.Asset != oxipngAssetName() {
+		t.Fatalf("outcome=%+v, want installed v9.9.9 asset %s", o, oxipngAssetName())
+	}
+	binPath := filepath.Join(dir, exeName("oxipng"))
+	if o.Path != binPath {
+		t.Fatalf("path=%q, want %q", o.Path, binPath)
+	}
+	data, err := os.ReadFile(binPath)
+	if err != nil {
+		t.Fatalf("installed binary: %v", err)
+	}
+	if string(data) != fakeOxipngBody {
+		t.Fatalf("binary content=%q, want %q", data, fakeOxipngBody)
+	}
+	if runtime.GOOS != "windows" {
+		st, err := os.Stat(binPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("binary mode %v has no execute bit", st.Mode().Perm())
+		}
+	}
+	if srv.auth != "Bearer sekrit-token" {
+		t.Fatalf("release lookup Authorization=%q, want Bearer token from GITHUB_TOKEN", srv.auth)
+	}
+
+	// Version record beside the tools.
+	raw, err := os.ReadFile(filepath.Join(dir, "installed.json"))
+	if err != nil {
+		t.Fatalf("installed.json: %v", err)
+	}
+	var records map[string]installedRecord
+	if err := json.Unmarshal(raw, &records); err != nil {
+		t.Fatalf("installed.json: %v (%s)", err, raw)
+	}
+	rec := records["oxipng"]
+	if rec.Version != "v9.9.9" || rec.Asset != oxipngAssetName() {
+		t.Fatalf("record=%+v, want v9.9.9/%s", rec, oxipngAssetName())
+	}
+	if _, err := time.Parse(time.RFC3339, rec.InstalledAt); err != nil {
+		t.Fatalf("installed_at=%q not RFC3339: %v", rec.InstalledAt, err)
+	}
+}
+
+// avifAssetName is the frozen libavif asset for this platform (ADR 0001),
+// or "" where libavif publishes no zip for the platform.
+func avifAssetName() string {
+	switch runtime.GOOS + "/" + runtime.GOARCH {
+	case "linux/amd64":
+		return "linux-artifacts.zip"
+	case "darwin/arm64":
+		return "macOS-artifacts.zip"
+	case "windows/amd64":
+		return "windows-artifacts.zip"
+	}
+	return ""
+}
+
+type archiveEntry struct{ name, body string }
+
+// makeArchive builds a zip on Windows and a tar.gz elsewhere holding the
+// given entries (production sniffs the format by magic bytes).
+func makeArchive(t *testing.T, entries []archiveEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if runtime.GOOS == "windows" {
+		zw := zip.NewWriter(&buf)
+		for _, e := range entries {
+			w, err := zw.Create(e.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte(e.body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	for _, e := range entries {
+		if err := tw.WriteHeader(&tar.Header{Name: e.name, Mode: 0o755, Size: int64(len(e.body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestInstallNoAssetIsError(t *testing.T) {
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	srv := &fakeReleaseServer{mode: "noasset", Code: oxipngArchive(t, false)}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	rep, _, code := runInstallCLI(t, dir, ts.URL, "", "install", "oxipng")
+	if code != 2 {
+		t.Fatalf("exit=%d, want 2 (per-tool error is partial failure)\nreport=%+v", code, rep)
+	}
+	o := findOutcome(t, rep, "oxipng")
+	if o.Status != "error" || !strings.Contains(o.Error, "has no asset") || !strings.Contains(o.Error, oxipngAssetName()) {
+		t.Fatalf("outcome=%+v, want error naming the missing asset %s", o, oxipngAssetName())
+	}
+	assertAbsent(t, filepath.Join(dir, exeName("oxipng")))
+}
+
+func TestInstallArchiveEscapeRejected(t *testing.T) {
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	srv := &fakeReleaseServer{mode: "escape", Code: oxipngArchive(t, true)}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	root := t.TempDir()
+	dir := filepath.Join(root, "tools")
+	rep, _, code := runInstallCLI(t, dir, ts.URL, "", "install", "oxipng")
+	if code != 2 {
+		t.Fatalf("exit=%d, want 2\nreport=%+v", code, rep)
+	}
+	o := findOutcome(t, rep, "oxipng")
+	if o.Status != "error" || !strings.Contains(o.Error, "escapes") {
+		t.Fatalf("outcome=%+v, want escape rejection error", o)
+	}
+	assertAbsent(t, filepath.Join(root, "evil.txt"))
+	assertAbsent(t, filepath.Join(dir, "evil.txt"))
+	assertAbsent(t, filepath.Join(dir, exeName("oxipng")))
+	assertAbsent(t, filepath.Join(dir, "installed.json"))
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".picrunch-tmp-") {
+				t.Fatalf("temp leftover %s in tool dir", e.Name())
+			}
+		}
+	}
+}
+
+func TestInstallUnavailableReportsFallback(t *testing.T) {
+	tool, wantSubstr := "cjpeg", "brew install mozjpeg"
+	switch runtime.GOOS {
+	case "linux":
+		// ect has no Linux prebuilt at any arch: source-build instructions.
+		tool, wantSubstr = "ect", "cmake ../src"
+	case "windows":
+		wantSubstr = "scoop install mozjpeg"
+	}
+	srv := &fakeReleaseServer{}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	rep, stderr, code := runInstallCLI(t, dir, ts.URL, "", "install", tool)
+	if code != 2 {
+		t.Fatalf("exit=%d stderr=%q, want 2\nreport=%+v", code, stderr, rep)
+	}
+	o := findOutcome(t, rep, tool)
+	if o.Status != "unavailable" {
+		t.Fatalf("outcome=%+v, want unavailable", o)
+	}
+	if !strings.Contains(o.Fallback, wantSubstr) {
+		t.Fatalf("fallback=%q, want it to contain %q", o.Fallback, wantSubstr)
+	}
+	if len(srv.paths) != 0 {
+		t.Fatalf("unavailable tool made %d network requests %v, want none (no shell, no prompt, no download)", len(srv.paths), srv.paths)
+	}
+}
+
+func TestInstallUnknownToolExit1(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tools")
+	rep, _, code := runInstallCLI(t, dir, "", "", "install", "nosuchtool")
+	if code != 1 {
+		t.Fatalf("exit=%d, want 1 for unknown tool\nreport=%+v", code, rep)
+	}
+	o := findOutcome(t, rep, "nosuchtool")
+	if o.Status != "error" || !strings.Contains(o.Error, "unknown tool") {
+		t.Fatalf("outcome=%+v, want unknown-tool error", o)
+	}
+	if rep.OK {
+		t.Fatalf("report ok=true, want false: %+v", rep)
+	}
+}
+
+func TestInstallPartialContinuesAndPreservesRecords(t *testing.T) {
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	srv := &fakeReleaseServer{Code: oxipngArchive(t, false)}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	root := t.TempDir()
+	dir := filepath.Join(root, "tools")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seed := map[string]installedRecord{
+		"pngquant": {Version: "3.0.3", Asset: "pngquant-linux.tar.bz2", InstalledAt: "2026-01-01T00:00:00Z"},
+	}
+	raw, err := json.Marshal(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "installed.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// ect first (unavailable on linux, aimed at the fake elsewhere):
+	// its outcome must not stop oxipng installing after it.
+	rep, _, code := runInstallCLI(t, dir, ts.URL, "", "install", "cjpeg", "oxipng")
+	if code != 2 {
+		t.Fatalf("exit=%d, want 2 (cjpeg unavailable, oxipng installed)\nreport=%+v", code, rep)
+	}
+	if o := findOutcome(t, rep, "cjpeg"); o.Status == "installed" {
+		t.Fatalf("cjpeg outcome=%+v, want not installed (no MozJPEG prebuilt)", o)
+	}
+	if o := findOutcome(t, rep, "oxipng"); o.Status != "installed" {
+		t.Fatalf("oxipng outcome=%+v, want installed despite earlier failure", o)
+	}
+
+	raw, err = os.ReadFile(filepath.Join(dir, "installed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records map[string]installedRecord
+	if err := json.Unmarshal(raw, &records); err != nil {
+		t.Fatal(err)
+	}
+	if records["pngquant"] != seed["pngquant"] {
+		t.Fatalf("pre-existing pngquant record=%+v, want preserved %+v", records["pngquant"], seed["pngquant"])
+	}
+	if records["oxipng"].Version != "v9.9.9" {
+		t.Fatalf("oxipng record=%+v, want version v9.9.9", records["oxipng"])
+	}
+}
+
+func TestInstallNoArgumentsWholeCatalogue(t *testing.T) {
+	srv := &fakeReleaseServer{
+		Code: oxipngArchive(t, false),
+		LibwebpCode: makeArchive(t, []archiveEntry{
+			{"libwebp-1.6.0/bin/" + exeName("cwebp"), "fake cwebp\n"},
+			{"libwebp-1.6.0/bin/" + exeName("dwebp"), "fake dwebp\n"},
+			{"libwebp-1.6.0/bin/" + exeName("gif2webp"), "fake gif2webp\n"},
+		}),
+		PngquantCode: makeArchive(t, []archiveEntry{{exeName("pngquant"), "fake pngquant\n"}}),
+		AvifCode:     makeArchive(t, []archiveEntry{{exeName("avifenc"), "fake avifenc\n"}, {exeName("avifdec"), "fake avifdec\n"}}),
+	}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	rep, stderr, code := runInstallCLI(t, dir, ts.URL, "", "install")
+	// Some catalogue tools are unavailable on every platform (svgo,
+	// gifsicle), so a whole-catalogue run is always partial.
+	if code != 2 {
+		t.Fatalf("exit=%d stderr=%q, want 2\nreport ok=%v tools=%+v", code, stderr, rep.OK, rep.Tools)
+	}
+	if rep.OK {
+		t.Fatalf("report ok=true, want false when tools are unavailable")
+	}
+	want := []string{
+		"pngquant", "oxipng", "ect", "cwebp", "dwebp", "avifenc", "avifdec",
+		"cjpeg", "jpegtran", "cjxl", "vipsthumbnail", "gifsicle", "gif2webp",
+		"svgo", "ssimulacra2", "dssim", "icotool", "magick",
+	}
+	if len(rep.Tools) != len(want) {
+		t.Fatalf("got %d outcomes, want %d (%+v)", len(rep.Tools), len(want), rep.Tools)
+	}
+	for i, name := range want {
+		if rep.Tools[i].Tool != name {
+			t.Fatalf("outcome[%d]=%s, want catalogue order %s", i, rep.Tools[i].Tool, name)
+		}
+		if rep.Tools[i].Status == "" {
+			t.Fatalf("outcome[%d] (%s) has empty status", i, name)
+		}
+	}
+	// Downloadable-on-every-platform tools install from the fake.
+	for _, name := range []string{"oxipng", "cwebp", "dwebp", "gif2webp"} {
+		if o := findOutcome(t, rep, name); o.Status != "installed" {
+			t.Fatalf("%s outcome=%+v, want installed", name, o)
+		}
+	}
+	if runtime.GOOS == "linux" {
+		if o := findOutcome(t, rep, "ect"); o.Status != "unavailable" || !strings.Contains(o.Fallback, "cmake") {
+			t.Fatalf("ect outcome=%+v, want unavailable with source-build fallback", o)
+		}
+	}
+}
+
+// TestLiveInstallOxipng is the one live smoke test: on linux/arm64, with
+// PICRUNCH_LIVE_INSTALL=1, install oxipng from the real upstream release.
+func TestLiveInstallOxipng(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "arm64" {
+		t.Skipf("live install smoke test is linux/arm64 only, not %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	if os.Getenv("PICRUNCH_LIVE_INSTALL") != "1" {
+		t.Skip("set PICRUNCH_LIVE_INSTALL=1 to run the live oxipng download smoke test")
+	}
+	dir := filepath.Join(t.TempDir(), "tools")
+	rep, stderr, code := runInstallCLI(t, dir, "", "", "install", "oxipng")
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q report=%+v", code, stderr, rep)
+	}
+	o := findOutcome(t, rep, "oxipng")
+	if o.Status != "installed" {
+		t.Fatalf("outcome=%+v, want installed", o)
+	}
+	if !strings.Contains(o.Asset, "-aarch64-unknown-linux-gnu.tar.gz") {
+		t.Fatalf("asset=%q, want the linux/arm64 glibc tarball", o.Asset)
+	}
+	binPath := filepath.Join(dir, "oxipng")
+	out, err := exec.Command(binPath, "--version").CombinedOutput()
+	if err != nil {
+		t.Fatalf("installed oxipng --version: %v (%s)", err, out)
+	}
+	if !strings.Contains(string(out), "oxipng") {
+		t.Fatalf("installed oxipng --version=%q, want it to name oxipng", out)
+	}
+}

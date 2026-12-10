@@ -1,7 +1,11 @@
 package main
 
 import (
+	"archive/tar"
+	"archive/zip"
 	"bytes"
+	"compress/bzip2"
+	"compress/gzip"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -13,13 +17,18 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type Config struct {
@@ -90,6 +99,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "doctor" {
 		runDoctor()
 		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "install" {
+		os.Exit(runInstall(os.Args[2:]))
 	}
 	cfg := parseFlags()
 	if cfg.Lossless && cfg.Perceptual {
@@ -201,6 +213,9 @@ func parseFlags() Config {
 Usage:
   picrunch [flags] <file-or-dir>
   picrunch doctor                  JSON report of platform, cores and detected tools
+  picrunch install [<tool>...]     download catalogue tools into the per-user tool directory
+                                   (no arguments: every catalogue tool for this platform;
+                                   unavailable tools report their distro install command)
 
 Outputs by input type (default fast mode):
   .png       -> optimised .png (pngquant -> oxipng -> ect -3) + smallest quantised .webp
@@ -222,8 +237,12 @@ Doctor cjpeg suitability:
   cjpeg rejects JPEG input), missing when none is resolved. With a stock (or missing) cjpeg the JPEG lane
   falls back to the lossless jpegtran/ect race.
 
-Tool lookup order: $PICRUNCH_BIN_DIR, then <picrunch-dir>/bin/, then system PATH.
-Exit codes: 0 = ok, 1 = usage/fatal error, 2 = partial failure.
+Tool lookup order: $PICRUNCH_BIN_DIR, then the per-user tool directory
+(<user-config>/picrunch/tools, where install downloads), then
+<picrunch-dir>/bin/, then system PATH.
+Install: release lookup uses the GitHub API; set GITHUB_TOKEN to raise rate
+limits. PICRUNCH_API_BASE overrides the GitHub API base (offline tests).
+Successful installs are recorded in installed.json beside the tools.
 
 Flags:
 `)
@@ -270,14 +289,43 @@ const toolDirEnv = "PICRUNCH_BIN_DIR"
 
 type toolDir struct{ path, source string }
 
+// userToolDir is the per-user tool directory under the OS user-config
+// location: where install downloads tools, outside the skill folder so
+// skill updates cannot clobber them.
+func userToolDir() (string, bool) {
+	cfg, err := os.UserConfigDir()
+	if err != nil || cfg == "" {
+		return "", false
+	}
+	return filepath.Join(cfg, "picrunch", "tools"), true
+}
+
+// installTargetDir is where install writes: the $PICRUNCH_BIN_DIR override
+// when set, else the per-user tool directory, else bin/ beside the
+// executable.
+func installTargetDir() string {
+	if dir := os.Getenv(toolDirEnv); dir != "" {
+		return dir
+	}
+	if dir, ok := userToolDir(); ok {
+		return dir
+	}
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Join(filepath.Dir(exe), "bin")
+	}
+	return "tools"
+}
+
 // toolDirs lists the tool directories tried in order, before system PATH:
-// the $PICRUNCH_BIN_DIR override, then bin/ beside the executable. The
-// per-user tool directory tier from the spec arrives with install (#10),
-// inserted between the override and the executable fallback.
+// the $PICRUNCH_BIN_DIR override, then the per-user tool directory, then
+// bin/ beside the executable.
 func toolDirs() []toolDir {
 	var dirs []toolDir
 	if dir := os.Getenv(toolDirEnv); dir != "" {
 		dirs = append(dirs, toolDir{dir, "env-override"})
+	}
+	if dir, ok := userToolDir(); ok {
+		dirs = append(dirs, toolDir{dir, "user-tools"})
 	}
 	if exe, err := os.Executable(); err == nil {
 		dirs = append(dirs, toolDir{filepath.Join(filepath.Dir(exe), "bin"), "local-bin"})
@@ -1507,4 +1555,661 @@ func handleICO(origSrc, destDir, stem, tmpDir string, bytesIn int64, cfg Config,
 		pipe = "ico-bmp-to-png+repack"
 	}
 	return []OutputItem{commitOrKeep(origSrc, outPath, icoDest, "ico", pipe, bytesIn, 0, cfg.InPlace)}
+}
+
+// --- install subcommand -------------------------------------------------
+//
+// Downloads catalogue tools into the per-user tool directory, atomically,
+// and reports per-tool outcomes as one JSON document. The installer never
+// runs a shell or package manager and never prompts: a tool with no
+// extractable prebuilt for this platform is reported unavailable with the
+// exact distro (or source-build) instruction to run by hand.
+//
+// shortcut: cells whose only archives are tar.xz, tar.lz, 7z,
+// deflate64-zip or .deb (magick everywhere, cjxl/ssimulacra2 on
+// linux/windows, dssim on linux/amd64) report unavailable with their
+// fallback command, because the standard library cannot read those
+// formats and spec #1 fixes the build as standard-library only. Upgrade
+// path: add a decompressor dependency and give those cells a source.
+// The mapping itself is frozen in docs/adr/0001-downloadable-tool-catalogue.md.
+
+const (
+	apiBaseEnv       = "PICRUNCH_API_BASE"
+	githubTokenEnv   = "GITHUB_TOKEN"
+	installedRecords = "installed.json"
+)
+
+type installRecord struct {
+	Version     string `json:"version,omitempty"`
+	Asset       string `json:"asset"`
+	InstalledAt string `json:"installed_at"`
+}
+
+type installOutcome struct {
+	Tool     string `json:"tool"`
+	Status   string `json:"status"` // installed | unavailable | error
+	Version  string `json:"version,omitempty"`
+	Asset    string `json:"asset,omitempty"`
+	Path     string `json:"path,omitempty"`
+	Fallback string `json:"fallback,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+type installReport struct {
+	ToolDir string           `json:"tool_dir"`
+	OK      bool             `json:"ok"`
+	Tools   []installOutcome `json:"tools"`
+}
+
+// installSource is one platform's downloadable asset. Exactly one of repo
+// (GitHub-API release lookup) or url (direct download) is set; {v} in
+// asset/url is the version with any leading "v" trimmed.
+type installSource struct {
+	repo   string
+	asset  string
+	url    string
+	ver    string // fixed version for direct sources; "" = unversioned
+	files  []string
+	binDir string // also install every file directly under a */<binDir>/ dir
+}
+
+type catalogueEntry struct {
+	sources  map[string]installSource // keyed "goos/goarch"; absent = unavailable
+	fallback map[string]string        // keyed by GOOS; "" key = generic
+}
+
+func ghSource(repo, asset string, files ...string) installSource {
+	return installSource{repo: repo, asset: asset, files: files}
+}
+
+func directSource(url, ver string, files ...string) installSource {
+	return installSource{url: url, ver: ver, files: files}
+}
+
+func webpSource(asset, file string) installSource {
+	return directSource("https://storage.googleapis.com/downloads.webmproject.org/releases/webp/"+asset, "1.6.0", file)
+}
+
+// catalogueOrder is the discoverTools() inventory order.
+var catalogueOrder = []string{
+	"pngquant", "oxipng", "ect", "cwebp", "dwebp", "avifenc", "avifdec",
+	"cjpeg", "jpegtran", "cjxl", "vipsthumbnail", "gifsicle", "gif2webp",
+	"svgo", "ssimulacra2", "dssim", "icotool", "magick",
+}
+
+var catalogue = map[string]catalogueEntry{
+	"pngquant": {
+		sources: map[string]installSource{
+			"linux/amd64":   directSource("https://pngquant.org/pngquant-linux.tar.bz2", "", "pngquant"),
+			"windows/amd64": directSource("https://pngquant.org/pngquant-windows.zip", "", "pngquant.exe"),
+			"darwin/amd64":  directSource("https://pngquant.org/pngquant.tar.bz2", "", "pngquant"),
+			"darwin/arm64":  directSource("https://pngquant.org/pngquant.tar.bz2", "", "pngquant"),
+		},
+		fallback: map[string]string{"linux": "sudo apt install pngquant"},
+	},
+	"oxipng": {
+		sources: map[string]installSource{
+			"linux/amd64":   ghSource("oxipng/oxipng", "oxipng-{v}-x86_64-unknown-linux-gnu.tar.gz", "oxipng"),
+			"linux/arm64":   ghSource("oxipng/oxipng", "oxipng-{v}-aarch64-unknown-linux-gnu.tar.gz", "oxipng"),
+			"windows/amd64": ghSource("oxipng/oxipng", "oxipng-{v}-x86_64-pc-windows-msvc.zip", "oxipng.exe"),
+			"darwin/amd64":  ghSource("oxipng/oxipng", "oxipng-{v}-x86_64-apple-darwin.tar.gz", "oxipng"),
+			"darwin/arm64":  ghSource("oxipng/oxipng", "oxipng-{v}-aarch64-apple-darwin.tar.gz", "oxipng"),
+		},
+	},
+	"ect": {
+		sources: map[string]installSource{
+			"darwin/amd64":  ghSource("fhanau/Efficient-Compression-Tool", "ect-{v}-mac-x86-64.zip", "ect"),
+			"darwin/arm64":  ghSource("fhanau/Efficient-Compression-Tool", "ect-{v}-mac-arm64.zip", "ect"),
+			"windows/amd64": ghSource("fhanau/Efficient-Compression-Tool", "ect-{v}-win64.zip", "ect.exe"),
+		},
+		fallback: map[string]string{
+			"linux": "source build (no distro package): git clone --recursive https://github.com/fhanau/Efficient-Compression-Tool.git && mkdir build && cd build && cmake ../src && make (requires nasm)",
+			"":      "source build: git clone --recursive https://github.com/fhanau/Efficient-Compression-Tool.git && mkdir build && cd build && cmake ../src && make (requires nasm)",
+		},
+	},
+	"cwebp": {
+		sources: map[string]installSource{
+			"linux/amd64":   webpSource("libwebp-{v}-linux-x86-64.tar.gz", "cwebp"),
+			"linux/arm64":   webpSource("libwebp-{v}-linux-aarch64.tar.gz", "cwebp"),
+			"darwin/amd64":  webpSource("libwebp-{v}-mac-x86-64.tar.gz", "cwebp"),
+			"darwin/arm64":  webpSource("libwebp-{v}-mac-arm64.tar.gz", "cwebp"),
+			"windows/amd64": webpSource("libwebp-{v}-windows-x64.zip", "cwebp.exe"),
+		},
+	},
+	"dwebp": {
+		sources: map[string]installSource{
+			"linux/amd64":   webpSource("libwebp-{v}-linux-x86-64.tar.gz", "dwebp"),
+			"linux/arm64":   webpSource("libwebp-{v}-linux-aarch64.tar.gz", "dwebp"),
+			"darwin/amd64":  webpSource("libwebp-{v}-mac-x86-64.tar.gz", "dwebp"),
+			"darwin/arm64":  webpSource("libwebp-{v}-mac-arm64.tar.gz", "dwebp"),
+			"windows/amd64": webpSource("libwebp-{v}-windows-x64.zip", "dwebp.exe"),
+		},
+	},
+	"gif2webp": {
+		sources: map[string]installSource{
+			"linux/amd64":   webpSource("libwebp-{v}-linux-x86-64.tar.gz", "gif2webp"),
+			"linux/arm64":   webpSource("libwebp-{v}-linux-aarch64.tar.gz", "gif2webp"),
+			"darwin/amd64":  webpSource("libwebp-{v}-mac-x86-64.tar.gz", "gif2webp"),
+			"darwin/arm64":  webpSource("libwebp-{v}-mac-arm64.tar.gz", "gif2webp"),
+			"windows/amd64": webpSource("libwebp-{v}-windows-x64.zip", "gif2webp.exe"),
+		},
+	},
+	"avifenc": {
+		sources: map[string]installSource{
+			"linux/amd64":   ghSource("AOMediaCodec/libavif", "linux-artifacts.zip", "avifenc"),
+			"darwin/arm64":  ghSource("AOMediaCodec/libavif", "macOS-artifacts.zip", "avifenc"),
+			"windows/amd64": ghSource("AOMediaCodec/libavif", "windows-artifacts.zip", "avifenc.exe"),
+		},
+		fallback: map[string]string{
+			"linux":  "sudo apt install libavif-bin",
+			"darwin": "brew install libavif",
+		},
+	},
+	"avifdec": {
+		sources: map[string]installSource{
+			"linux/amd64":   ghSource("AOMediaCodec/libavif", "linux-artifacts.zip", "avifdec"),
+			"darwin/arm64":  ghSource("AOMediaCodec/libavif", "macOS-artifacts.zip", "avifdec"),
+			"windows/amd64": ghSource("AOMediaCodec/libavif", "windows-artifacts.zip", "avifdec.exe"),
+		},
+		fallback: map[string]string{
+			"linux":  "sudo apt install libavif-bin",
+			"darwin": "brew install libavif",
+		},
+	},
+	"cjpeg": {
+		fallback: map[string]string{
+			"linux":   "build MozJPEG from source per https://github.com/mozilla/mozjpeg/blob/master/BUILDING.md (no distro package provides a suitable cjpeg; stock libjpeg cjpeg is unsuitable)",
+			"darwin":  "brew install mozjpeg",
+			"windows": "scoop install mozjpeg",
+			"":        "build MozJPEG from source per https://github.com/mozilla/mozjpeg/blob/master/BUILDING.md",
+		},
+	},
+	"jpegtran": {
+		fallback: map[string]string{
+			"linux":   "sudo apt install libjpeg-turbo-progs",
+			"darwin":  "brew install mozjpeg",
+			"windows": "scoop install mozjpeg",
+			"":        "sudo apt install libjpeg-turbo-progs",
+		},
+	},
+	"cjxl": {
+		fallback: map[string]string{
+			"linux":   "sudo apt install libjxl-tools",
+			"darwin":  "brew install jpeg-xl",
+			"windows": "scoop install libjxl",
+		},
+	},
+	"vipsthumbnail": {
+		sources: map[string]installSource{
+			"windows/amd64": {repo: "libvips/build-win64-mxe", asset: "vips-dev-x64-web-{v}.zip", files: []string{"vipsthumbnail.exe"}, binDir: "bin"},
+		},
+		fallback: map[string]string{
+			"linux":  "sudo apt install libvips-tools",
+			"darwin": "brew install vips",
+		},
+	},
+	"gifsicle": {
+		fallback: map[string]string{
+			"linux":   "sudo apt install gifsicle",
+			"darwin":  "brew install gifsicle",
+			"windows": "scoop install gifsicle",
+		},
+	},
+	"svgo": {
+		fallback: map[string]string{
+			"linux":   "npm install -g svgo",
+			"darwin":  "brew install svgo",
+			"windows": "npm install -g svgo",
+		},
+	},
+	"ssimulacra2": {
+		fallback: map[string]string{
+			"linux":   "build from source per https://github.com/cloudinary/ssimulacra2/blob/main/README.md (no distro package)",
+			"darwin":  "build from source per https://github.com/cloudinary/ssimulacra2/blob/main/README.md (no distro package)",
+			"windows": "scoop install libjxl",
+		},
+	},
+	"dssim": {
+		sources: map[string]installSource{
+			"darwin/amd64":  ghSource("kornelski/dssim", "dssim-{v}.zip", "dssim"),
+			"darwin/arm64":  ghSource("kornelski/dssim", "dssim-{v}.zip", "dssim"),
+			"windows/amd64": ghSource("kornelski/dssim", "dssim-{v}.zip", "dssim.exe"),
+		},
+		fallback: map[string]string{
+			"linux": "build from source with cargo per https://github.com/kornelski/dssim/blob/main/README.md (no extractable prebuilt or distro package for this platform)",
+		},
+	},
+	"icotool": {
+		fallback: map[string]string{
+			"linux":   "sudo apt install icoutils",
+			"darwin":  "brew install icoutils",
+			"windows": "build icoutils from source per https://www.gnu.org/software/icoutils/ (no Scoop or winget package)",
+		},
+	},
+	"magick": {
+		fallback: map[string]string{
+			"linux":   "sudo apt install imagemagick",
+			"darwin":  "brew install imagemagick",
+			"windows": "scoop install imagemagick",
+		},
+	},
+}
+
+func platformFallback(e catalogueEntry) string {
+	if fb, ok := e.fallback[runtime.GOOS]; ok {
+		return fb
+	}
+	if fb, ok := e.fallback[""]; ok {
+		return fb
+	}
+	return "no prebuilt available for " + runtime.GOOS + "/" + runtime.GOARCH + "; see the upstream project for install instructions"
+}
+
+type githubAsset struct {
+	Name               string `json:"name"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+}
+
+type githubRelease struct {
+	TagName string        `json:"tag_name"`
+	Assets  []githubAsset `json:"assets"`
+}
+
+type installer struct {
+	dir      string
+	apiBase  string // GitHub API base, no trailing slash
+	override string // PICRUNCH_API_BASE value; "" = real origins
+	token    string
+	client   *http.Client
+	records  map[string]installRecord
+	releases map[string]*githubRelease
+	archives map[string][]byte
+}
+
+func runInstall(args []string) int {
+	dir := installTargetDir()
+	for _, a := range args {
+		if a == "-h" || a == "--help" {
+			fmt.Fprintln(os.Stderr, "usage: picrunch install [<tool>...]")
+			fmt.Fprintln(os.Stderr, "With no arguments, installs every catalogue tool for this platform.")
+			emitInstallReport(installReport{ToolDir: dir, OK: false, Tools: []installOutcome{}})
+			return 1
+		}
+	}
+	requested := args
+	if len(requested) == 0 {
+		requested = catalogueOrder
+	}
+	records, err := loadInstallRecords(dir)
+	if err != nil {
+		rep := installReport{ToolDir: dir, OK: false}
+		for _, name := range requested {
+			rep.Tools = append(rep.Tools, installOutcome{Tool: name, Status: "error", Error: err.Error()})
+			fmt.Fprintf(os.Stderr, "picrunch install: %s: %v\n", name, err)
+		}
+		emitInstallReport(rep)
+		return 1
+	}
+	token := os.Getenv(githubTokenEnv)
+	if token == "" {
+		token = os.Getenv("GH_TOKEN")
+	}
+	inst := &installer{
+		dir:      dir,
+		apiBase:  "https://api.github.com",
+		token:    token,
+		client:   &http.Client{Timeout: 5 * time.Minute},
+		records:  records,
+		releases: map[string]*githubRelease{},
+		archives: map[string][]byte{},
+	}
+	apiBase := strings.TrimRight(os.Getenv(apiBaseEnv), "/")
+	if apiBase == "" {
+		apiBase = strings.TrimRight(os.Getenv("PICRUNCH_GITHUB_API_BASE"), "/")
+	}
+	if apiBase != "" {
+		inst.apiBase = apiBase
+		inst.override = apiBase
+	}
+	rep := installReport{ToolDir: dir, OK: true}
+	anyUnknown, anyPartial := false, false
+	for _, name := range requested {
+		o := inst.installOne(name)
+		switch o.Status {
+		case "installed":
+		case "error":
+			if _, known := catalogue[name]; !known {
+				anyUnknown = true
+			} else {
+				anyPartial = true
+			}
+			rep.OK = false
+			fmt.Fprintf(os.Stderr, "picrunch install: %s: %s\n", name, o.Error)
+		default: // unavailable
+			anyPartial = true
+			rep.OK = false
+			fmt.Fprintf(os.Stderr, "picrunch install: %s: unavailable: %s\n", name, o.Fallback)
+		}
+		rep.Tools = append(rep.Tools, o)
+	}
+	emitInstallReport(rep)
+	switch {
+	case anyUnknown:
+		return 1
+	case anyPartial:
+		return 2
+	default:
+		return 0
+	}
+}
+
+func emitInstallReport(rep installReport) {
+	if rep.Tools == nil {
+		rep.Tools = []installOutcome{}
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(rep)
+}
+
+func (inst *installer) installOne(name string) installOutcome {
+	entry, known := catalogue[name]
+	if !known {
+		return installOutcome{Tool: name, Status: "error", Error: fmt.Sprintf("unknown tool %q", name)}
+	}
+	src, has := entry.sources[runtime.GOOS+"/"+runtime.GOARCH]
+	if !has {
+		return installOutcome{Tool: name, Status: "unavailable", Fallback: platformFallback(entry)}
+	}
+	version, asset, downloadURL, err := inst.sourceLocation(src)
+	if err != nil {
+		return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+	}
+	data, err := inst.fetchArchive(downloadURL, src.repo != "")
+	if err != nil {
+		return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+	}
+	files, err := extractWanted(data, asset, src)
+	if err != nil {
+		return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+	}
+	if err := os.MkdirAll(inst.dir, 0o755); err != nil {
+		return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+	}
+	names := make([]string, 0, len(files))
+	for base := range files {
+		names = append(names, base)
+	}
+	sort.Strings(names)
+	for _, base := range names {
+		if err := writeFileAtomic(filepath.Join(inst.dir, base), files[base], 0o755); err != nil {
+			return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		}
+	}
+	inst.records[name] = installRecord{
+		Version:     version,
+		Asset:       asset,
+		InstalledAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := saveInstallRecords(inst.dir, inst.records); err != nil {
+		return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+	}
+	return installOutcome{
+		Tool: name, Status: "installed", Version: version, Asset: asset,
+		Path: filepath.Join(inst.dir, src.files[0]),
+	}
+}
+
+// sourceLocation resolves (version, asset name, download URL) for src.
+func (inst *installer) sourceLocation(src installSource) (string, string, string, error) {
+	if src.repo == "" {
+		u := strings.ReplaceAll(src.url, "{v}", src.ver)
+		if inst.override != "" {
+			if parsed, err := url.Parse(u); err == nil {
+				u = inst.override + parsed.EscapedPath()
+			}
+		}
+		asset := path.Base(u)
+		if parsed, err := url.Parse(u); err == nil {
+			asset = path.Base(parsed.Path)
+		}
+		return src.ver, asset, u, nil
+	}
+	rel, err := inst.fetchRelease(src.repo)
+	if err != nil {
+		return "", "", "", err
+	}
+	asset := strings.ReplaceAll(src.asset, "{v}", strings.TrimPrefix(rel.TagName, "v"))
+	for _, a := range rel.Assets {
+		if a.Name == asset {
+			if a.BrowserDownloadURL == "" {
+				return "", "", "", fmt.Errorf("asset %s in release %s has no download URL", asset, rel.TagName)
+			}
+			return rel.TagName, asset, a.BrowserDownloadURL, nil
+		}
+	}
+	return "", "", "", fmt.Errorf("release %s of %s has no asset %s", rel.TagName, src.repo, asset)
+}
+
+func (inst *installer) fetchRelease(repo string) (*githubRelease, error) {
+	if rel, ok := inst.releases[repo]; ok {
+		return rel, nil
+	}
+	req, err := http.NewRequest(http.MethodGet, inst.apiBase+"/repos/"+repo+"/releases/latest", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	if inst.token != "" {
+		req.Header.Set("Authorization", "Bearer "+inst.token)
+	}
+	resp, err := inst.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("release lookup for %s: %w", repo, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("release lookup for %s: %s", repo, resp.Status)
+	}
+	var rel githubRelease
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		return nil, fmt.Errorf("release lookup for %s: %w", repo, err)
+	}
+	if rel.TagName == "" {
+		return nil, fmt.Errorf("release lookup for %s: empty tag_name", repo)
+	}
+	inst.releases[repo] = &rel
+	return &rel, nil
+}
+
+func (inst *installer) fetchArchive(downloadURL string, github bool) ([]byte, error) {
+	if data, ok := inst.archives[downloadURL]; ok {
+		return data, nil
+	}
+	req, err := http.NewRequest(http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if github && inst.token != "" {
+		req.Header.Set("Authorization", "Bearer "+inst.token)
+	}
+	resp, err := inst.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("download %s: %w", downloadURL, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("download %s: %s", downloadURL, resp.Status)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("download %s: %w", downloadURL, err)
+	}
+	inst.archives[downloadURL] = data
+	return data, nil
+}
+
+// validateArchiveEntry rejects absolute names and names that escape the
+// extraction root, and returns the cleaned slash path.
+func validateArchiveEntry(name string) (string, error) {
+	n := strings.ReplaceAll(name, "\\", "/")
+	if strings.HasPrefix(n, "/") {
+		return "", fmt.Errorf("archive entry %q escapes the tool directory", name)
+	}
+	clean := path.Clean(n)
+	if clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("archive entry %q escapes the tool directory", name)
+	}
+	return clean, nil
+}
+
+// extractWanted reads an archive (zip, tar.gz or tar.bz2) fully in memory
+// and returns only the wanted basenames (plus binDir companions), keyed by
+// basename. Nothing is written here, so a rejected archive leaves the
+// tool directory untouched.
+func extractWanted(data []byte, asset string, src installSource) (map[string][]byte, error) {
+	wanted := map[string]bool{}
+	for _, f := range src.files {
+		wanted[f] = true
+	}
+	got := map[string][]byte{}
+	collect := func(clean string, body []byte) {
+		base := path.Base(clean)
+		if wanted[base] || (src.binDir != "" && path.Base(path.Dir(clean)) == src.binDir) {
+			got[base] = body
+		}
+	}
+	isZip := bytes.HasPrefix(data, []byte("PK\x03\x04"))
+	isGzip := bytes.HasPrefix(data, []byte("\x1f\x8b"))
+	isBzip2 := bytes.HasPrefix(data, []byte("BZh"))
+	switch {
+	case isZip || strings.HasSuffix(asset, ".zip"):
+		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			return nil, fmt.Errorf("read archive %s: %v", asset, err)
+		}
+		for _, f := range zr.File {
+			clean, err := validateArchiveEntry(f.Name)
+			if err != nil {
+				return nil, err
+			}
+			if f.FileInfo().Mode()&fs.ModeSymlink != 0 {
+				return nil, fmt.Errorf("archive entry %q is a symlink", f.Name)
+			}
+			if f.FileInfo().IsDir() {
+				continue
+			}
+			rc, err := f.Open()
+			if err != nil {
+				return nil, fmt.Errorf("read archive entry %q: %v", f.Name, err)
+			}
+			body, err := io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				return nil, fmt.Errorf("read archive entry %q: %v", f.Name, err)
+			}
+			collect(clean, body)
+		}
+	case isGzip || strings.HasSuffix(asset, ".tar.gz") || strings.HasSuffix(asset, ".tgz"):
+		gr, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("read archive %s: %v", asset, err)
+		}
+		defer func() { _ = gr.Close() }()
+		if err := readTarEntries(gr, collect); err != nil {
+			return nil, err
+		}
+	case isBzip2 || strings.HasSuffix(asset, ".tar.bz2"):
+		if err := readTarEntries(bzip2.NewReader(bytes.NewReader(data)), collect); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("unsupported archive format for %s (only zip, tar.gz and tar.bz2 can be extracted)", asset)
+	}
+	for _, f := range src.files {
+		if _, ok := got[f]; !ok {
+			return nil, fmt.Errorf("archive %s does not contain %s", asset, f)
+		}
+	}
+	return got, nil
+}
+
+func readTarEntries(r io.Reader, collect func(clean string, body []byte)) error {
+	tr := tar.NewReader(r)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read archive: %v", err)
+		}
+		clean, err := validateArchiveEntry(hdr.Name)
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
+			return fmt.Errorf("archive entry %q is a link", hdr.Name)
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+			continue
+		}
+		body, err := io.ReadAll(tr)
+		if err != nil {
+			return fmt.Errorf("read archive entry %q: %v", hdr.Name, err)
+		}
+		collect(clean, body)
+	}
+}
+
+// writeFileAtomic writes data to a temp file in the destination directory
+// and lands it by rename, removing the temp file on any failure.
+func writeFileAtomic(dest string, data []byte, perm fs.FileMode) error {
+	dir := filepath.Dir(dest)
+	tmp, err := os.CreateTemp(dir, ".picrunch-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return atomicCommit(tmpName, dest)
+}
+
+func recordsPath(dir string) string { return filepath.Join(dir, installedRecords) }
+
+func loadInstallRecords(dir string) (map[string]installRecord, error) {
+	records := map[string]installRecord{}
+	raw, err := os.ReadFile(recordsPath(dir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return records, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", installedRecords, err)
+	}
+	if err := json.Unmarshal(raw, &records); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", installedRecords, err)
+	}
+	if records == nil {
+		records = map[string]installRecord{}
+	}
+	return records, nil
+}
+
+func saveInstallRecords(dir string, records map[string]installRecord) error {
+	raw, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(recordsPath(dir), append(raw, '\n'), 0o644)
 }
