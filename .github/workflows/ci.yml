@@ -18,3 +18,34 @@ jobs:
           go-version-file: go.mod
       - name: Run make check
         run: make check
+
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # Exact pin matching go.mod's toolchain line; release.sh refuses
+          # any other toolchain, so a drifted pin fails here, loudly.
+          go-version: "1.24.4"
+      - name: Extract stamped version from the committed binary
+        id: version
+        run: |
+          version="$(./skills/picrunch/picrunch-linux-amd64 doctor | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
+          if [ "$version" = dev ]; then
+            echo "committed linux binary is unstamped (version=dev)" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # release.sh cross-compiles all five targets, so this rebuild is
+      # also the five-target smoke build.
+      - name: Rebuild all five targets
+        run: ./release.sh "${{ steps.version.outputs.version }}"
+      - name: Verify rebuild matches the committed binaries
+        run: |
+          (cd skills/picrunch && sha256sum -c checksums.txt)
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short >&2
+            echo "rebuild differs from the committed binaries; re-run ./release.sh and commit" >&2
+            exit 1
+          fi

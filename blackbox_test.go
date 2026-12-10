@@ -510,6 +510,24 @@ func TestBlackBoxDoctorUsesToolDirOverride(t *testing.T) {
 	}
 }
 
+func TestBlackBoxDoctorReportsVersion(t *testing.T) {
+	h := newHarness(t)
+	stdout, _, code := h.run("doctor")
+	if code != 0 {
+		t.Fatalf("doctor exit=%d", code)
+	}
+	var rep struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(stdout, &rep); err != nil {
+		t.Fatalf("doctor JSON: %v\nstdout=%s", err, stdout)
+	}
+	// The harness builds without -ldflags stamping, so the default shows.
+	if rep.Version != "dev" {
+		t.Fatalf("version=%q, want %q for an unstamped build", rep.Version, "dev")
+	}
+}
+
 func TestBlackBoxPhotographicPNG(t *testing.T) {
 	h := newHarness(t)
 	src := h.copyFixture("photographic.png")

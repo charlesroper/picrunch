@@ -31,6 +31,10 @@ import (
 	"time"
 )
 
+// version is stamped at release time via -ldflags "-X main.version=vX.Y.Z"
+// (see release.sh); unstamped builds report "dev".
+var version = "dev"
+
 type Config struct {
 	InPath     string
 	OutDir     string
@@ -456,6 +460,7 @@ func runDoctor() {
 		binDir = dirs[0].path
 	}
 	report := struct {
+		Version     string                `json:"version"`
 		OS          string                `json:"os"`
 		Arch        string                `json:"arch"`
 		Cores       int                   `json:"cores"`
@@ -466,6 +471,7 @@ func runDoctor() {
 		// "stock" (stock libjpeg cjpeg), or "missing". See probeCjpeg.
 		CjpegSuitability string `json:"cjpeg_suitability"`
 	}{
+		Version:          version,
 		OS:               runtime.GOOS,
 		Arch:             runtime.GOARCH,
 		Cores:            runtime.NumCPU(),
