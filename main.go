@@ -176,7 +176,7 @@ Modes:
   -max        thorough encoder presets (pngquant --speed 1, oxipng -o max -Z, ect -9, cwebp -z 9/-m 6, avifenc -s 4)
   -lossless   strict lossless only (oxipng -o max -Z + ect -9 + lossless .webp; jpegtran vs ect -9)
 
-Tool lookup order: <picrunch-dir>/bin/ first, then system PATH.
+Tool lookup order: $PICRUNCH_BIN_DIR, then <picrunch-dir>/bin/, then system PATH.
 Exit codes: 0 = ok, 1 = usage/fatal error, 2 = partial failure.
 
 Flags:
@@ -219,15 +219,23 @@ type ToolStatus struct {
 	Source string `json:"source"`
 }
 
-func localBinDir() string {
+// toolDirEnv overrides the tool directory (first in lookup order).
+const toolDirEnv = "PICRUNCH_BIN_DIR"
+
+// localBinDir returns the first tool directory tried (before system PATH)
+// and how it was chosen, for doctor's per-tool source report.
+func localBinDir() (string, string) {
+	if dir := os.Getenv(toolDirEnv); dir != "" {
+		return dir, "env-override"
+	}
 	exe, err := os.Executable()
 	if err != nil {
-		return ""
+		return "", ""
 	}
-	return filepath.Join(filepath.Dir(exe), "bin")
+	return filepath.Join(filepath.Dir(exe), "bin"), "local-bin"
 }
 
-func lookTool(binDir, name string) (string, string) {
+func lookTool(binDir, binSource, name string) (string, string) {
 	if binDir != "" {
 		candidates := []string{filepath.Join(binDir, name)}
 		if runtime.GOOS == "windows" {
@@ -235,7 +243,7 @@ func lookTool(binDir, name string) (string, string) {
 		}
 		for _, c := range candidates {
 			if st, err := os.Stat(c); err == nil && !st.IsDir() {
-				return c, "local-bin"
+				return c, binSource
 			}
 		}
 	}
@@ -246,10 +254,10 @@ func lookTool(binDir, name string) (string, string) {
 }
 
 func discoverTools() (Tools, []string, map[string]ToolStatus) {
-	binDir := localBinDir()
+	binDir, binSource := localBinDir()
 	status := make(map[string]ToolStatus)
 	look := func(name string) string {
-		p, src := lookTool(binDir, name)
+		p, src := lookTool(binDir, binSource, name)
 		status[name] = ToolStatus{Path: p, Source: src}
 		return p
 	}
@@ -283,6 +291,7 @@ func discoverTools() (Tools, []string, map[string]ToolStatus) {
 
 func runDoctor() {
 	_, missing, status := discoverTools()
+	binDir, _ := localBinDir()
 	report := struct {
 		OS          string                `json:"os"`
 		Arch        string                `json:"arch"`
@@ -294,7 +303,7 @@ func runDoctor() {
 		OS:          runtime.GOOS,
 		Arch:        runtime.GOARCH,
 		Cores:       runtime.NumCPU(),
-		LocalBin:    localBinDir(),
+		LocalBin:    binDir,
 		MissingCore: missing,
 		Tools:       status,
 	}

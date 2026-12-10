@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- synthetic fixture: shapes and comments a minifier can strip -->
+  <title>Synthetic flat graphic</title>
+  <desc>Repeated circles on a plain background, used as picrunch test input.</desc>
+  <rect x="0" y="0" width="64" height="64" fill="#204060"/>
+  <circle cx="20" cy="24" r="10" fill="#e0483c"/>
+  <circle cx="44" cy="24" r="10" fill="#e8a33d"/>
+  <rect x="12" y="42" width="40" height="8" fill="#3ca66b"/>
+  <path d="M12 42 L52 42 L44 58 L20 58 Z" fill="#4060c8"/>
+  <!-- padding comment: gives svgo something to remove so the output is smaller -->
+  <!-- aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->
+  <!-- bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -->
+</svg>
