@@ -6,6 +6,9 @@
 // supported via "sequence" (consumed in invocation order, counted from the log
 // at $PICRUNCH_FAKE_LOG) and "by_output" (keyed by output file basename).
 // Every invocation is appended to the log as "tool\targ1\targ2...".
+// Sequence indexing counts prior log lines, so it is exact for single-file
+// runs; prefer by_output for parallel lanes. The harness truncates the log
+// whenever it rewrites the config, restarting sequences.
 package main
 
 import (

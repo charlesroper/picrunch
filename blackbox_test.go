@@ -13,15 +13,22 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 )
 
-var allToolNames = []string{
-	"pngquant", "oxipng", "ect", "cwebp", "dwebp", "avifenc", "avifdec",
-	"cjpeg", "jpegtran", "vipsthumbnail", "gifsicle", "gif2webp", "svgo",
-	"ssimulacra2", "dssim", "icotool", "magick",
+// allToolNames derives the fake-tool set from discoverTools(), the tool
+// inventory, so a newly resolved encoder gets a fake automatically.
+func allToolNames() []string {
+	_, _, status := discoverTools()
+	names := make([]string, 0, len(status))
+	for name := range status {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 var (
@@ -65,6 +72,7 @@ func ensureBuilt(t *testing.T) (picrunch, fake string) {
 	return builtPicrunch, builtFake
 }
 
+// fakeResult/fakeCfg mirror the JSON shape testdata/fake reads; keep in sync.
 type fakeResult struct {
 	Size   *int64   `json:"size,omitempty"`
 	Exit   *int     `json:"exit,omitempty"`
@@ -98,7 +106,7 @@ type harness struct {
 func newHarness(t *testing.T, toolNames ...string) *harness {
 	t.Helper()
 	if len(toolNames) == 0 {
-		toolNames = allToolNames
+		toolNames = allToolNames()
 	}
 	pic, fake := ensureBuilt(t)
 	root := t.TempDir()
@@ -139,6 +147,10 @@ func (h *harness) writeConfig() {
 		h.t.Fatal(err)
 	}
 	if err := os.WriteFile(h.cfgPath, b, 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+	// Rewriting the config restarts per-invocation sequences.
+	if err := os.WriteFile(h.logPath, nil, 0o644); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -197,10 +209,6 @@ func fixtureSize(t *testing.T, path string) int64 {
 }
 
 func (h *harness) run(args ...string) ([]byte, string, int) {
-	return h.runPath(h.emptyPath, args...)
-}
-
-func (h *harness) runPath(pathVal string, args ...string) ([]byte, string, int) {
 	h.t.Helper()
 	cmd := exec.Command(h.picrunch, args...)
 	cmd.Dir = h.work
@@ -208,7 +216,7 @@ func (h *harness) runPath(pathVal string, args ...string) ([]byte, string, int) 
 		"PICRUNCH_BIN_DIR=" + h.binDir,
 		"PICRUNCH_FAKE_CONFIG=" + h.cfgPath,
 		"PICRUNCH_FAKE_LOG=" + h.logPath,
-		"PATH=" + pathVal,
+		"PATH=" + h.emptyPath,
 	}
 	if runtime.GOOS == "windows" {
 		env = append(env, "SYSTEMROOT="+os.Getenv("SYSTEMROOT"))
@@ -280,7 +288,12 @@ func TestBlackBoxFlatPNG(t *testing.T) {
 	}})
 	h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(250)}})
 	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(200)}})
-	h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+	// WebP lanes race at different sizes (keyed by output name): smallest wins.
+	h.setFake("cwebp", fakeCfg{ByOutput: map[string]fakeResult{
+		"pq-lossless.webp": {Size: int64p(600)},
+		"near.webp":        {Size: int64p(450)},
+		"pure.webp":        {Size: int64p(550)},
+	}})
 
 	sum := h.runOK(src)
 	if !sum.OK || sum.Mode != "fast" || sum.Files != 1 {
@@ -297,10 +310,13 @@ func TestBlackBoxFlatPNG(t *testing.T) {
 	assertFileSize(t, pngOut.Target, 200)
 
 	webpOut := findOutput(t, sum, "webp")
-	if webpOut.Status != "optimised" || webpOut.BytesOut != 500 {
-		t.Fatalf("webp output = %+v, want optimised at 500 bytes", webpOut)
+	if webpOut.Status != "optimised" || webpOut.BytesOut != 450 {
+		t.Fatalf("webp output = %+v, want optimised at 450 bytes (near-lossless lane)", webpOut)
 	}
-	assertFileSize(t, webpOut.Target, 500)
+	if !strings.Contains(webpOut.Pipeline, "near-lossless") {
+		t.Fatalf("webp pipeline %q, want near-lossless lane (smallest)", webpOut.Pipeline)
+	}
+	assertFileSize(t, webpOut.Target, 450)
 
 	if got := fixtureSize(t, src); got != srcSize {
 		t.Fatalf("source mutated in separate-output mode: %d -> %d", srcSize, got)
@@ -337,14 +353,47 @@ func TestBlackBoxDoctorUsesToolDirOverride(t *testing.T) {
 			t.Fatalf("pngquant wrongly listed in missing_core: %v", rep.MissingCore)
 		}
 	}
+
+	// A tool absent from the override dir falls through to bin/ beside
+	// the executable, rather than straight to PATH.
+	picPath, fakePath := ensureBuilt(t)
+	exeBin := filepath.Join(filepath.Dir(picPath), "bin")
+	if err := os.MkdirAll(exeBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeBytes, err := os.ReadFile(fakePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exeTool := filepath.Join(exeBin, exeName("cwebp"))
+	if err := os.WriteFile(exeTool, fakeBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(exeTool) })
+
+	h2 := newHarness(t, "pngquant")
+	stdout2, stderr2, code2 := h2.run("doctor")
+	if code2 != 0 {
+		t.Fatalf("doctor (fallback) exit=%d stderr=%q", code2, stderr2)
+	}
+	if err := json.Unmarshal(stdout2, &rep); err != nil {
+		t.Fatalf("doctor (fallback) JSON: %v\nstdout=%s", err, stdout2)
+	}
+	if rep.Tools["cwebp"].Source != "local-bin" || rep.Tools["cwebp"].Path != exeTool {
+		t.Fatalf("cwebp status=%+v, want local-bin at %s", rep.Tools["cwebp"], exeTool)
+	}
+	if rep.Tools["pngquant"].Source != "env-override" {
+		t.Fatalf("pngquant status=%+v, want env-override to still win", rep.Tools["pngquant"])
+	}
 }
 
 func TestBlackBoxPhotographicPNG(t *testing.T) {
 	h := newHarness(t)
 	src := h.copyFixture("photographic.png")
 
-	// Quantiser refuses the image (exit 99): photographic PNG track.
-	h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Exit: intp(99)}})
+	// Quantiser refuses the image (exit 99 on its first invocation):
+	// photographic PNG track.
+	h.setFake("pngquant", fakeCfg{Sequence: []fakeResult{{Exit: intp(99)}}})
 	h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
 	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(200)}})
 	h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
@@ -370,14 +419,20 @@ func TestBlackBoxPhotographicPNG(t *testing.T) {
 	assertFileSize(t, avifOut.Target, 300)
 }
 
+// jpegPhotoFakes presets the JPEG lanes as fixed proportions of the source
+// size: cjpeg 50%, then ect rewriting its copy to 40%, WebP at 30%.
+func jpegPhotoFakes(h *harness, srcSize int64) {
+	h.setFake("cjpeg", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 2)}})
+	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize * 2 / 5)}})
+	h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize * 3 / 10)}})
+}
+
 func TestBlackBoxJPEGPhoto(t *testing.T) {
 	h := newHarness(t)
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
 
-	h.setFake("cjpeg", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 2)}})
-	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize * 2 / 5)}})
-	h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize * 3 / 10)}})
+	jpegPhotoFakes(h, srcSize)
 	h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 5)}})
 
 	sum := h.runOK(src)
@@ -403,14 +458,12 @@ func TestBlackBoxJPEGPhoto(t *testing.T) {
 	assertFileSize(t, avifOut.Target, srcSize/5)
 }
 
-func TestBlackBoxJPEGAviFSkippedLargerThanWebP(t *testing.T) {
+func TestBlackBoxJPEGAviFVariantSkippedLargerThanWebP(t *testing.T) {
 	h := newHarness(t)
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
 
-	h.setFake("cjpeg", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 2)}})
-	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize * 2 / 5)}})
-	h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize * 3 / 10)}})
+	jpegPhotoFakes(h, srcSize)
 	// AVIF candidate is larger than the WebP candidate: must not be written.
 	h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize * 7 / 20)}})
 
@@ -493,9 +546,7 @@ func TestBlackBoxPerceptualMetric(t *testing.T) {
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
 
-	h.setFake("cjpeg", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 2)}})
-	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize * 2 / 5)}})
-	h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize * 3 / 10)}})
+	jpegPhotoFakes(h, srcSize)
 	h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 5)}})
 	h.setFake("ssimulacra2", fakeCfg{fakeResult: fakeResult{Metric: floatp(90)}})
 
@@ -523,9 +574,7 @@ func TestBlackBoxPerceptualMetricToolFailureDegrades(t *testing.T) {
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
 
-	h.setFake("cjpeg", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 2)}})
-	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize * 2 / 5)}})
-	h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize * 3 / 10)}})
+	jpegPhotoFakes(h, srcSize)
 	h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 5)}})
 	// Metric tool always fails: search must degrade to fixed-preset lanes.
 	h.setFake("ssimulacra2", fakeCfg{fakeResult: fakeResult{Exit: intp(1)}})
@@ -544,6 +593,35 @@ func TestBlackBoxPerceptualMetricToolFailureDegrades(t *testing.T) {
 	webpOut := findOutput(t, sum, "webp")
 	if !strings.Contains(webpOut.Pipeline, "cwebp-q80") {
 		t.Fatalf("webp pipeline %q, want cwebp-q80 fallback", webpOut.Pipeline)
+	}
+}
+
+func TestBlackBoxPerceptualDSSIMMetric(t *testing.T) {
+	// No ssimulacra2 fake: perceptual search must fall back to dssim.
+	var names []string
+	for _, name := range allToolNames() {
+		if name != "ssimulacra2" {
+			names = append(names, name)
+		}
+	}
+	h := newHarness(t, names...)
+	src := h.copyFixture("photo.jpg")
+	srcSize := fixtureSize(t, src)
+
+	jpegPhotoFakes(h, srcSize)
+	h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 5)}})
+	h.setFake("dssim", fakeCfg{fakeResult: fakeResult{Metric: floatp(0.001)}})
+
+	sum := h.runOK("-perceptual", src)
+	if !sum.OK {
+		t.Fatalf("summary not ok: %+v", sum)
+	}
+	jpgOut := findOutput(t, sum, "jpeg")
+	if jpgOut.Status != "optimised" || jpgOut.Metric != 0.001 {
+		t.Fatalf("jpeg output = %+v, want optimised with dssim metric 0.001", jpgOut)
+	}
+	if !strings.Contains(jpgOut.Pipeline, "mozjpeg") {
+		t.Fatalf("jpeg pipeline %q, want perceptual mozjpeg lane", jpgOut.Pipeline)
 	}
 }
 

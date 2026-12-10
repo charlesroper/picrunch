@@ -222,28 +222,30 @@ type ToolStatus struct {
 // toolDirEnv overrides the tool directory (first in lookup order).
 const toolDirEnv = "PICRUNCH_BIN_DIR"
 
-// localBinDir returns the first tool directory tried (before system PATH)
-// and how it was chosen, for doctor's per-tool source report.
-func localBinDir() (string, string) {
+type toolDir struct{ path, source string }
+
+// toolDirs lists the tool directories tried in order, before system PATH:
+// the $PICRUNCH_BIN_DIR override, then bin/ beside the executable.
+func toolDirs() []toolDir {
+	var dirs []toolDir
 	if dir := os.Getenv(toolDirEnv); dir != "" {
-		return dir, "env-override"
+		dirs = append(dirs, toolDir{dir, "env-override"})
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return "", ""
+	if exe, err := os.Executable(); err == nil {
+		dirs = append(dirs, toolDir{filepath.Join(filepath.Dir(exe), "bin"), "local-bin"})
 	}
-	return filepath.Join(filepath.Dir(exe), "bin"), "local-bin"
+	return dirs
 }
 
-func lookTool(binDir, binSource, name string) (string, string) {
-	if binDir != "" {
-		candidates := []string{filepath.Join(binDir, name)}
+func lookTool(dirs []toolDir, name string) (string, string) {
+	for _, d := range dirs {
+		candidates := []string{filepath.Join(d.path, name)}
 		if runtime.GOOS == "windows" {
-			candidates = append([]string{filepath.Join(binDir, name+".exe")}, candidates...)
+			candidates = append([]string{filepath.Join(d.path, name+".exe")}, candidates...)
 		}
 		for _, c := range candidates {
 			if st, err := os.Stat(c); err == nil && !st.IsDir() {
-				return c, binSource
+				return c, d.source
 			}
 		}
 	}
@@ -254,10 +256,10 @@ func lookTool(binDir, binSource, name string) (string, string) {
 }
 
 func discoverTools() (Tools, []string, map[string]ToolStatus) {
-	binDir, binSource := localBinDir()
+	dirs := toolDirs()
 	status := make(map[string]ToolStatus)
 	look := func(name string) string {
-		p, src := lookTool(binDir, binSource, name)
+		p, src := lookTool(dirs, name)
 		status[name] = ToolStatus{Path: p, Source: src}
 		return p
 	}
@@ -291,7 +293,10 @@ func discoverTools() (Tools, []string, map[string]ToolStatus) {
 
 func runDoctor() {
 	_, missing, status := discoverTools()
-	binDir, _ := localBinDir()
+	binDir := ""
+	if dirs := toolDirs(); len(dirs) > 0 {
+		binDir = dirs[0].path
+	}
 	report := struct {
 		OS          string                `json:"os"`
 		Arch        string                `json:"arch"`
