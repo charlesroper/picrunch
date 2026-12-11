@@ -1,6 +1,11 @@
+//go:build release
+
 package main
 
-// Release-pipeline tests: run release.sh as a subprocess in a temporary
+// Release-pipeline tests (build tag `release`, excluded from the default
+// `go test ./...` in `make check` because eleven cross-compiles are slow
+// on the maintainer's phone; run via `make check-release` locally and by
+// CI's release job): run release.sh as a subprocess in a temporary
 // git repository (committed and tagged) and assert on the files it leaves
 // in the skill folder, the checksum manifest, and the stamped version the
 // native binary reports through doctor. The script is a maintainer tool
