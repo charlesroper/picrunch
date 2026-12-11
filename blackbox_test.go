@@ -397,6 +397,7 @@ func assertTotalIsSum(t *testing.T, sum Summary) {
 }
 
 func TestBlackBoxFlatPNG(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("flat.png")
 	srcSize := fixtureSize(t, src)
@@ -511,6 +512,7 @@ func TestBlackBoxDoctorUsesToolDirOverride(t *testing.T) {
 }
 
 func TestBlackBoxDoctorReportsVersion(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	stdout, _, code := h.run("doctor")
 	if code != 0 {
@@ -529,6 +531,7 @@ func TestBlackBoxDoctorReportsVersion(t *testing.T) {
 }
 
 func TestBlackBoxPhotographicPNG(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("photographic.png")
 
@@ -575,6 +578,7 @@ func jpegPhotoFakes(h *harness, srcSize int64) {
 }
 
 func TestBlackBoxJPEGPhoto(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
@@ -606,6 +610,7 @@ func TestBlackBoxJPEGPhoto(t *testing.T) {
 }
 
 func TestBlackBoxJPEGAviFVariantSkippedLargerThanWebP(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
@@ -625,6 +630,7 @@ func TestBlackBoxJPEGAviFVariantSkippedLargerThanWebP(t *testing.T) {
 }
 
 func TestBlackBoxSVG(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("image.svg")
 	srcSize := fixtureSize(t, src)
@@ -643,6 +649,7 @@ func TestBlackBoxSVG(t *testing.T) {
 }
 
 func TestBlackBoxICO(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("multi.ico")
 	srcSize := fixtureSize(t, src)
@@ -689,6 +696,7 @@ func TestBlackBoxICO(t *testing.T) {
 }
 
 func TestBlackBoxPerceptualMetric(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
@@ -717,6 +725,7 @@ func TestBlackBoxPerceptualMetric(t *testing.T) {
 }
 
 func TestBlackBoxPerceptualMetricToolFailureDegrades(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
@@ -744,6 +753,7 @@ func TestBlackBoxPerceptualMetricToolFailureDegrades(t *testing.T) {
 }
 
 func TestBlackBoxPerceptualDSSIMMetric(t *testing.T) {
+	t.Parallel()
 	// No ssimulacra2 fake: perceptual search must fall back to dssim.
 	var names []string
 	for _, name := range allToolNames() {
@@ -847,6 +857,7 @@ func fakeLog(t *testing.T, h *harness) string {
 // meets 82) and unified q27 (cq27) for AVIF, and the manifest metric equals
 // each final score.
 func TestBlackBoxPerceptualSearchSelectsLowestSSIM2Quality(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
@@ -904,6 +915,7 @@ func assertNoMetricCalls(t *testing.T, h *harness) {
 // 0.005+(83-q)*0.0001 meet it iff q>=83, so JPEG/WebP land on q83 and AVIF
 // (score 0.005+(27-q)*0.0001) on unified q27.
 func TestBlackBoxPerceptualSearchDSSIMDefaultTarget(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, allToolNamesExcluding("ssimulacra2")...)
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
@@ -938,6 +950,7 @@ func TestBlackBoxPerceptualSearchDSSIMDefaultTarget(t *testing.T) {
 // TestBlackBoxPerceptualExplicitDSSIMTarget: an explicit sub-1.0 -target
 // is honoured when only dssim is present.
 func TestBlackBoxPerceptualExplicitDSSIMTarget(t *testing.T) {
+	t.Parallel()
 	// -target 0.006: scores 0.005+(83-q)*0.0001 meet it iff q>=73;
 	// AVIF scores meet it iff unified q>=17 (cq37).
 	h := newHarness(t, allToolNamesExcluding("ssimulacra2")...)
@@ -967,6 +980,7 @@ func TestBlackBoxPerceptualExplicitDSSIMTarget(t *testing.T) {
 // TestBlackBoxPerceptualExplicitSSIM2Target: an explicit SSIMULACRA2
 // target is honoured when ssimulacra2 is present.
 func TestBlackBoxPerceptualExplicitSSIM2Target(t *testing.T) {
+	t.Parallel()
 	// -target 79: scores q-1 meet it iff q>=80; AVIF scores q+52 meet
 	// it iff unified q>=27.
 	h2 := newHarness(t)
@@ -998,6 +1012,7 @@ func TestBlackBoxPerceptualExplicitSSIM2Target(t *testing.T) {
 // candidate — the highest score reached, at the highest quality the
 // search evaluated — is used for each lane.
 func TestBlackBoxPerceptualFallbackBestEvaluated(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
@@ -1030,6 +1045,7 @@ func TestBlackBoxPerceptualFallbackBestEvaluated(t *testing.T) {
 // TestBlackBoxPerceptualPhotographicPNGSearch: a Photographic PNG source
 // receives photographic WebP/AVIF perceptual searches under -perceptual.
 func TestBlackBoxPerceptualPhotographicPNGSearch(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("photographic.png")
 
@@ -1069,6 +1085,7 @@ func TestBlackBoxPerceptualPhotographicPNGSearch(t *testing.T) {
 // avifenc -s 4, ect -9), landing on the same qualities as -perceptual
 // alone under the scores of the SSIMULACRA2 search test.
 func TestBlackBoxPerceptualMaxMode(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
@@ -1102,6 +1119,7 @@ func TestBlackBoxPerceptualMaxMode(t *testing.T) {
 // outputs are unaffected by -perceptual — same pipelines as a default run
 // and no metric tool is ever invoked.
 func TestBlackBoxPerceptualLeavesOtherLanesAlone(t *testing.T) {
+	t.Parallel()
 	t.Run("flat PNG", func(t *testing.T) {
 		h := newHarness(t)
 		src := h.copyFixture("flat.png")
@@ -1189,6 +1207,7 @@ func TestBlackBoxPerceptualLeavesOtherLanesAlone(t *testing.T) {
 // presets, names both missing tools in the manifest, and never attempts a
 // perceptual candidate encode on the photographic-PNG lane.
 func TestBlackBoxPerceptualWithoutMetricToolsDegrades(t *testing.T) {
+	t.Parallel()
 	names := allToolNamesExcluding("ssimulacra2", "dssim")
 	assertBothMissing := func(sum Summary) {
 		seen := map[string]bool{}
@@ -1259,6 +1278,7 @@ func TestBlackBoxPerceptualWithoutMetricToolsDegrades(t *testing.T) {
 }
 
 func TestBlackBoxDoctorReportsCjpegSuitability(t *testing.T) {
+	t.Parallel()
 	doctorCjpeg := func(t *testing.T, h *harness) string {
 		t.Helper()
 		stdout, stderr, code := h.run("doctor")
@@ -1295,6 +1315,7 @@ func TestBlackBoxDoctorReportsCjpegSuitability(t *testing.T) {
 }
 
 func TestBlackBoxJPEGStockCjpegFallsBackToLosslessRace(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
@@ -1319,6 +1340,7 @@ func TestBlackBoxJPEGStockCjpegFallsBackToLosslessRace(t *testing.T) {
 }
 
 func TestBlackBoxLosslessPerceptualCombinationRejected(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
@@ -1356,6 +1378,7 @@ func TestBlackBoxLosslessPerceptualCombinationRejected(t *testing.T) {
 }
 
 func TestBlackBoxLosslessMaxAndPerceptualMaxModes(t *testing.T) {
+	t.Parallel()
 	// -lossless with -max keeps the lossless mode name and lane.
 	h := newHarness(t)
 	src := h.copyFixture("photo.jpg")
@@ -1388,6 +1411,7 @@ func TestBlackBoxLosslessMaxAndPerceptualMaxModes(t *testing.T) {
 }
 
 func TestBlackBoxLosslessAndDryRunJPEGSkipCjpegProbe(t *testing.T) {
+	t.Parallel()
 	cjpegCalls := func(t *testing.T, h *harness) []string {
 		t.Helper()
 		b, err := os.ReadFile(h.logPath)
@@ -1430,6 +1454,7 @@ func TestBlackBoxLosslessAndDryRunJPEGSkipCjpegProbe(t *testing.T) {
 }
 
 func TestBlackBoxHelpDocumentsCombinationAndCjpegSuitability(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	_, stderr, code := h.run("-h")
 	if code != 0 {
@@ -1443,6 +1468,7 @@ func TestBlackBoxHelpDocumentsCombinationAndCjpegSuitability(t *testing.T) {
 }
 
 func TestBlackBoxDryRunWritesNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("flat.png")
 
@@ -1476,6 +1502,7 @@ func fixtureStatSize(t *testing.T, name string) int64 {
 // written only when strictly smaller than the source; equal/larger are
 // reported skipped with zero bytes written and no file.
 func TestBlackBoxPNGWebPVariantCommitRules(t *testing.T) {
+	t.Parallel()
 	srcSize := fixtureStatSize(t, "flat.png")
 	cases := []struct {
 		name       string
@@ -1528,6 +1555,7 @@ func TestBlackBoxPNGWebPVariantCommitRules(t *testing.T) {
 // TestBlackBoxLosslessPNGWebPVariantCommitRules: the -lossless mode WebP
 // Variant follows the same strictly-smaller rule.
 func TestBlackBoxLosslessPNGWebPVariantCommitRules(t *testing.T) {
+	t.Parallel()
 	srcSize := fixtureStatSize(t, "flat.png")
 	cases := []struct {
 		name       string
@@ -1574,6 +1602,7 @@ func TestBlackBoxLosslessPNGWebPVariantCommitRules(t *testing.T) {
 // original at source size (counted in the total), in-place mode leaves the
 // original untouched. The smaller WebP Variant still commits either way.
 func TestBlackBoxSameFormatSkipCopyAndInPlace(t *testing.T) {
+	t.Parallel()
 	srcSize := fixtureStatSize(t, "flat.png")
 
 	setup := func(t *testing.T, candSize int64) (*harness, string, []byte) {
@@ -1669,6 +1698,7 @@ func TestBlackBoxSameFormatSkipCopyAndInPlace(t *testing.T) {
 // only when strictly smaller than the source; equal/larger are reported
 // skipped (not silently omitted) with zero bytes written and no file.
 func TestBlackBoxGIFWebPVariantCommitRules(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		webpSize   int64
@@ -1718,6 +1748,7 @@ func TestBlackBoxGIFWebPVariantCommitRules(t *testing.T) {
 // than-webp is reported only when a WebP candidate exists, otherwise AVIF
 // is judged against the source alone. Skipped AVIFs write zero bytes.
 func TestBlackBoxAVIFVariantCommitRules(t *testing.T) {
+	t.Parallel()
 	srcSize := fixtureStatSize(t, "photo.jpg")
 	jpgBytes := srcSize * 2 / 5
 	cases := []struct {
@@ -1806,6 +1837,7 @@ func TestBlackBoxAVIFVariantCommitRules(t *testing.T) {
 // strictly smaller JPEG XL lossless transcode is written as a .jxl Variant
 // whose pipeline identifies the cjxl lossless transcode.
 func TestBlackBoxLosslessJPEGXLVariant(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	src := h.copyFixture("photo.jpg")
 	srcSize := fixtureSize(t, src)
@@ -1833,6 +1865,7 @@ func TestBlackBoxLosslessJPEGXLVariant(t *testing.T) {
 // attempted, cjxl is named in missing_tools, and the lossless JPEG output
 // is still produced.
 func TestBlackBoxLosslessJPEGXLWithoutCjxl(t *testing.T) {
+	t.Parallel()
 	var names []string
 	for _, name := range allToolNames() {
 		if name != "cjxl" {
@@ -1870,6 +1903,7 @@ func TestBlackBoxLosslessJPEGXLWithoutCjxl(t *testing.T) {
 // when strictly smaller than the source JPEG; equal/larger are skipped
 // with zero bytes written and no file.
 func TestBlackBoxLosslessJPEGXLCommitRules(t *testing.T) {
+	t.Parallel()
 	srcSize := fixtureStatSize(t, "photo.jpg")
 	for _, tc := range []struct {
 		name    string
@@ -1901,6 +1935,7 @@ func TestBlackBoxLosslessJPEGXLCommitRules(t *testing.T) {
 // TestBlackBoxJPEGXLOnlyInLosslessMode: default, -max and -perceptual runs
 // never attempt a JPEG XL Variant, even with cjxl present.
 func TestBlackBoxJPEGXLOnlyInLosslessMode(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -1939,6 +1974,7 @@ func TestBlackBoxJPEGXLOnlyInLosslessMode(t *testing.T) {
 // pixels. Skipped when the real tools are unavailable; the fake seam above
 // covers the lane's manifest behaviour everywhere.
 func TestBlackBoxLosslessJPEGXLRealPixelMatch(t *testing.T) {
+	t.Parallel()
 	cjxl, err := exec.LookPath("cjxl")
 	if err != nil {
 		t.Skip("cjxl not on PATH")
@@ -2024,6 +2060,7 @@ func TestBlackBoxLosslessJPEGXLRealPixelMatch(t *testing.T) {
 // TestBlackBoxPhotographicWebPVariantCommitRules: same rule on the
 // photographic-PNG pipeline, isolated from the AVIF lane (no avifenc fake).
 func TestBlackBoxPhotographicWebPVariantCommitRules(t *testing.T) {
+	t.Parallel()
 	srcSize := fixtureStatSize(t, "photographic.png")
 	var names []string
 	for _, name := range allToolNames() {
@@ -2077,6 +2114,7 @@ func TestBlackBoxPhotographicWebPVariantCommitRules(t *testing.T) {
 // with no writes for either, the unrelated multi.ico succeeds, and the
 // exit code is 2.
 func TestBlackBoxOutputCollisionPreflight(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.copyFixtureTo("photo.png", "flat.png")
 	h.copyFixtureTo("photo.jpg", "photo.jpg")
@@ -2131,6 +2169,7 @@ func TestBlackBoxOutputCollisionPreflight(t *testing.T) {
 // different subdirectories target different outputs, so neither is a
 // collision.
 func TestBlackBoxSameStemDifferentDirsNoCollision(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.copyFixtureTo(filepath.Join("a", "photo.png"), "flat.png")
 	h.copyFixtureTo(filepath.Join("b", "photo.jpg"), "photo.jpg")
@@ -2153,6 +2192,7 @@ func TestBlackBoxSameStemDifferentDirsNoCollision(t *testing.T) {
 // while writing nothing, and target keys are case-insensitive so
 // Photo.png/photo.jpg cannot overwrite each other on any filesystem.
 func TestBlackBoxOutputCollisionModes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		args   []string

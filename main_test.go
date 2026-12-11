@@ -7,6 +7,7 @@ import (
 )
 
 func TestCalcParallelism(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name           string
 		files, cores   int
@@ -31,6 +32,7 @@ func TestCalcParallelism(t *testing.T) {
 }
 
 func TestBinarySearchQualitySSIM2(t *testing.T) {
+	t.Parallel()
 	// Linear mock score: score = float64(q) + 10. Target 82 => lowest q meeting target is 72.
 	path, q, score, ok := binarySearchQuality(55, 92, 6, 82.0, false, func(q int) (string, float64, bool) {
 		return "cand", float64(q + 10), true
@@ -41,6 +43,7 @@ func TestBinarySearchQualitySSIM2(t *testing.T) {
 }
 
 func TestBinarySearchQualityDSSIM(t *testing.T) {
+	t.Parallel()
 	// Lower DSSIM is better: mock dssim = (100 - q) / 5000. Target <= 0.005 => q >= 75.
 	_, q, score, ok := binarySearchQuality(55, 92, 6, 0.005, true, func(q int) (string, float64, bool) {
 		return "cand", float64(100-q) / 5000.0, true
@@ -51,6 +54,7 @@ func TestBinarySearchQualityDSSIM(t *testing.T) {
 }
 
 func TestParseMetricAndSavedPct(t *testing.T) {
+	t.Parallel()
 	if v, ok := parseMetric("0.00412\t/tmp/out.png\n"); !ok || math.Abs(v-0.00412) > 1e-6 {
 		t.Fatalf("parseMetric dssim failed: %v %v", v, ok)
 	}
@@ -63,6 +67,7 @@ func TestParseMetricAndSavedPct(t *testing.T) {
 }
 
 func TestICORoundTrip(t *testing.T) {
+	t.Parallel()
 	pngPayload := append(append([]byte{}, pngSig...), []byte("fake-png-body")...)
 	bmpPayload := []byte{40, 0, 0, 0, 16, 0, 0, 0, 32, 0, 0, 0}
 
