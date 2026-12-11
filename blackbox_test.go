@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -1464,6 +1465,48 @@ func TestBlackBoxHelpDocumentsCombinationAndCjpegSuitability(t *testing.T) {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("help stderr missing %q:\n%s", want, stderr)
 		}
+	}
+}
+
+func TestBlackBoxHelpMatchesSkillDefinition(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	_, stderr, code := h.run("-h")
+	if code != 0 {
+		t.Fatalf("help exit=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(stderr, "Exit codes") {
+		t.Fatalf("help does not document exit codes:\n%s", stderr)
+	}
+	skillPath := filepath.Join("skills", "picrunch", "SKILL.md")
+	data, err := os.ReadFile(skillPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", skillPath, err)
+	}
+	skill := string(data)
+
+	flagRE := regexp.MustCompile(`(?m)^  (-[a-z][a-z-]*)(?: |$)`)
+	flags := flagRE.FindAllStringSubmatch(stderr, -1)
+	if len(flags) == 0 {
+		t.Fatalf("no flags found in help:\n%s", stderr)
+	}
+	for _, m := range flags {
+		if !strings.Contains(skill, m[1]) {
+			t.Errorf("%s does not document help flag %s", skillPath, m[1])
+		}
+	}
+	for _, sub := range []string{"doctor", "install", "update"} {
+		if !strings.Contains(skill, sub) {
+			t.Errorf("%s does not document subcommand %s", skillPath, sub)
+		}
+	}
+	for _, tool := range catalogueOrder {
+		if !strings.Contains(skill, tool) {
+			t.Errorf("%s does not document tool %s", skillPath, tool)
+		}
+	}
+	if !strings.Contains(skill, "Exit codes") {
+		t.Errorf("%s does not document Exit codes", skillPath)
 	}
 }
 

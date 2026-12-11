@@ -264,6 +264,12 @@ explicitly named tool with no record installs the latest release.
 Flags:
 `)
 		flag.PrintDefaults()
+		fmt.Fprint(os.Stderr, `
+Exit codes:
+  0  success
+  1  usage or fatal error
+  2  partial failure (some files or requested tools failed or are unavailable)
+`)
 	}
 	flag.StringVar(&cfg.OutDir, "out", "./optimised", "output directory (ignored when -in-place is set)")
 	flag.BoolVar(&cfg.InPlace, "in-place", false, "write outputs alongside source files and overwrite originals when smaller")
