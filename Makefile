@@ -2,6 +2,7 @@
 check:
 	@test -z "$$(gofmt -l .)"
 	@! grep -rnwE 'routes?|tracks?' --include='*.go' .
+	@test "$$(awk '/^toolchain /{print $$2}' go.mod | sed 's/^go//')" = "$$(grep -o 'go-version: "[^"]*"' .github/workflows/ci.yml | head -1 | cut -d'"' -f2)"
 	go vet ./...
 	go test ./...
 
@@ -10,6 +11,7 @@ check:
 check-fast:
 	@test -z "$$(gofmt -l .)"
 	@! grep -rnwE 'routes?|tracks?' --include='*.go' .
+	@test "$$(awk '/^toolchain /{print $$2}' go.mod | sed 's/^go//')" = "$$(grep -o 'go-version: "[^"]*"' .github/workflows/ci.yml | head -1 | cut -d'"' -f2)"
 	go vet ./...
 	go test -short ./...
 

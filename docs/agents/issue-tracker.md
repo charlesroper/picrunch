@@ -22,7 +22,7 @@ File issues only into the user's own repo. Never file into `mattpocock/skills` (
 
 Completion criterion: no `- [ ]` remains in the body.
 
-1. Fetch the body (`gh issue view <n> --json body`) and list every `- [ ]`.
+1. Fetch the body (`gh issue view <n> --json body`) and list every `- [ ]`. Verify the fetched body is non-empty and the unchecked count matches what you saw before editing — `gh` intermittently fails with `unexpected EOF` and can leave an empty file, and editing with an empty `--body-file` wipes the issue body. Retry the fetch on EOF until the body lands intact.
 2. For each box, name the evidence that proves it — a test, a commit, observed behaviour. Related commits alone are not evidence for a specific box.
 3. Tick only boxes with evidence: rewrite `- [ ]` to `- [x]` and apply with `gh issue edit <n> --body-file ...`. Re-fetch the body and confirm zero `- [ ]` remain.
 4. If any box lacks evidence, leave it unticked and the issue open, and comment which box is unproven and what is missing.

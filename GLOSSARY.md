@@ -17,7 +17,7 @@ A pipeline path that turns a source image into an **Optimised output** or a **Va
 _Avoid_: track, route
 
 **Manifest**:
-The structured JSON report of a run, listing each source's outputs, their statuses and byte counts, and the run totals.
+The structured JSON report of a run, listing each source's outputs, their statuses and byte counts, and the run totals. The sha256 file beside the release binaries is the checksum manifest, not a Manifest.
 _Avoid_: output file, log
 
 **Mode**:
