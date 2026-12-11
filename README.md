@@ -1,0 +1,104 @@
+# picrunch
+
+picrunch is a local image optimiser for humans and coding agents. It takes PNG, JPEG, GIF, ICO and SVG inputs and writes an **Optimised output** in the same format only when strictly smaller, plus smaller WebP/AVIF **Variants** where the format allows. Every run prints one JSON **Manifest** on stdout and keeps diagnostics on stderr.
+
+It is a single Go binary with no runtime dependencies. The repository ships five prebuilt binaries inside the installable skill folder: linux/amd64, linux/arm64, darwin/amd64, darwin/arm64 and windows/amd64.
+
+## Install the agent skill
+
+Requires Node.js 22.20 or later.
+
+```sh
+npx skills add charlesroper/picrunch
+```
+
+The CLI asks which agents to install for. For a non-interactive global install into OpenCode:
+
+```sh
+npx skills add charlesroper/picrunch --skill picrunch -g -a opencode -y
+```
+
+Project installs go to the agent's project skill directory (for OpenCode, `.agents/skills/`); global installs go to the user skill directory (for OpenCode, `~/.config/opencode/skills/`). The installed skill contains `SKILL.md`, the five binaries and `checksums.txt`. No Go toolchain is needed and nothing is compiled at install time.
+
+To test the repository itself before publishing:
+
+```sh
+npx skills add ./ --skill picrunch -a opencode -g -y --copy
+```
+
+## Use
+
+The skill tells an agent how to select the right binary and run it. From a terminal, use the binary for your platform from the skill folder:
+
+```sh
+<picrunch> doctor
+<picrunch> install
+<picrunch> -max -out ./optimised images/
+<picrunch> -perceptual -target 82 hero.jpg
+<picrunch> -lossless archive/
+<picrunch> -in-place assets/
+<picrunch> -dry-run assets/
+```
+
+Run `<picrunch> -h` for the complete reference. Exit codes are 0 (success), 1 (usage/fatal) and 2 (partial failure). The default output directory is `./optimised`; `-in-place` replaces originals only when the result is strictly smaller.
+
+## Encoder tools
+
+picrunch does not bundle the encoders. `picrunch doctor` reports each tool's path and source, `picrunch install` downloads tools with an official prebuilt into the per-user tool directory without administrator rights, and `picrunch update` refreshes recorded tools. Tools without an official prebuilt are reported as unavailable with the command below; picrunch never runs these commands and never prompts for a password.
+
+| Tool | Debian/Ubuntu | macOS (Homebrew) | Windows |
+| --- | --- | --- | --- |
+| `pngquant` | `sudo apt install pngquant` | `picrunch install pngquant` | `picrunch install pngquant` |
+| `oxipng` | `picrunch install oxipng` | `picrunch install oxipng` | `picrunch install oxipng` |
+| `ect` | source build\* | `picrunch install ect` | `picrunch install ect` |
+| `cwebp`, `dwebp`, `gif2webp` | `sudo apt install webp` | `brew install webp` | `scoop install webp` |
+| `avifenc`, `avifdec` | `sudo apt install libavif-bin` | `brew install libavif` | `picrunch install avifenc avifdec` |
+| `cjpeg` | source build\* | `brew install mozjpeg` | `scoop install mozjpeg` |
+| `jpegtran` | `sudo apt install libjpeg-turbo-progs` | `brew install mozjpeg` | `scoop install mozjpeg` |
+| `cjxl` | `sudo apt install libjxl-tools` | `brew install jpeg-xl` | `scoop install libjxl` (or `winget install libjxl.libjxl`) |
+| `vipsthumbnail` | `sudo apt install libvips-tools` | `brew install vips` | `picrunch install vipsthumbnail` |
+| `gifsicle` | `sudo apt install gifsicle` | `brew install gifsicle` | `scoop install gifsicle` |
+| `svgo` | `npm install -g svgo` | `brew install svgo` | `npm install -g svgo` |
+| `ssimulacra2` | source build\* | source build\* | `scoop install libjxl` (or `winget install libjxl.libjxl`) |
+| `dssim` | source build with cargo\* | `picrunch install dssim` | `picrunch install dssim` |
+| `icotool` | `sudo apt install icoutils` | `brew install icoutils` | source build\* |
+| `magick` | `sudo apt install imagemagick` | `brew install imagemagick` | `scoop install imagemagick` (or `winget install ImageMagick.ImageMagick.Q16`) |
+
+\* Source-build instructions:
+
+- `ect`: `git clone --recursive https://github.com/fhanau/Efficient-Compression-Tool.git && mkdir build && cd build && cmake ../src && make` (requires nasm).
+- Linux `cjpeg`: build MozJPEG from source per <https://github.com/mozilla/mozjpeg/blob/master/BUILDING.md>. No distro package provides a suitable `cjpeg`; stock libjpeg `cjpeg` is unsuitable.
+- `ssimulacra2`: build from source per <https://github.com/cloudinary/ssimulacra2/blob/main/README.md>.
+- Linux `dssim`: `cargo` build from source per <https://github.com/kornelski/dssim/blob/main/README.md>.
+- Windows `icotool`: build icoutils from source per <https://www.gnu.org/software/icoutils/>.
+
+The command on Linux assumes Debian/Ubuntu; use the equivalent package command on other distributions.
+
+## Maintainer: clone and build
+
+The source is standard-library Go, pinned to the `toolchain` line in `go.mod` (Go 1.24.4 at v0.1.0).
+
+```sh
+git clone https://github.com/charlesroper/picrunch.git
+cd picrunch
+go build -o picrunch .
+./picrunch doctor
+make check
+```
+
+`make check` runs gofmt, the glossary guard, vet and the test suite. `make check-fast` skips the real-encoder suite for a quick local gate. `make check-release` runs the release-pipeline tests.
+
+To cut a release, commit the source, tag the release commit, then run the script:
+
+```sh
+git tag v0.2.0
+./release.sh
+git add skills/picrunch
+git commit -m "build(release): ship v0.2.0 binaries"
+```
+
+`release.sh` refuses a dirty tree, cross-compiles the five targets with `CGO_ENABLED=0` and deterministic flags, stamps the tag into `main.version`, and regenerates `skills/picrunch/checksums.txt`. CI rebuilds the committed binaries and compares their hashes.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
