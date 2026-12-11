@@ -12,6 +12,13 @@ only the judgement calls a reviewer must check.
   version records in `writeToolFiles`) belongs in the shared write
   helper, never in one caller only — asymmetric cleanup lets a later
   tool's save persist state the failed tool never landed.
+- **Every failure path reaches the report.** A per-output error must
+  set `ok=false` and the exit code (2), never only log or be dropped;
+  a new error branch in a handler needs a test that checks both.
+- **Docs follow behaviour in the same diff.** A change to flags, report
+  fields, statuses or exit codes updates `skills/picrunch/SKILL.md`,
+  `README.md` and the conventions doc together. The help-sync test
+  covers flags and exit codes only, not example output or wording.
 - **Assert mechanisms, not assumptions.** A test about rename, commit
   or presence behaviour must reflect the actual helper semantics
   (e.g. `atomicCommit`'s remove-and-retry fallback, `lookTool`'s
