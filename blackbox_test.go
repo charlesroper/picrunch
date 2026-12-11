@@ -1475,15 +1475,32 @@ func TestBlackBoxHelpMatchesSkillDefinition(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("help exit=%d stderr=%q", code, stderr)
 	}
-	if !strings.Contains(stderr, "Exit codes") {
-		t.Fatalf("help does not document exit codes:\n%s", stderr)
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		return string(data)
 	}
 	skillPath := filepath.Join("skills", "picrunch", "SKILL.md")
-	data, err := os.ReadFile(skillPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", skillPath, err)
+	skill := read(skillPath)
+	readme := read("README.md")
+
+	// Exact token boundaries: -max must not be satisfied by -max-width.
+	mentions := func(text, token string) bool {
+		re := regexp.MustCompile(`(^|[^a-z0-9_-])` + regexp.QuoteMeta(token) + `($|[^a-z0-9_-])`)
+		return re.MatchString(text)
 	}
-	skill := string(data)
+
+	for _, line := range []string{"0  success", "1  usage or fatal error", "2  partial failure"} {
+		if !strings.Contains(stderr, line) {
+			t.Errorf("help does not document exit code %q", line)
+		}
+		if !strings.Contains(skill, line) {
+			t.Errorf("%s does not document exit code %q", skillPath, line)
+		}
+	}
 
 	flagRE := regexp.MustCompile(`(?m)^  (-[a-z][a-z-]*)(?: |$)`)
 	flags := flagRE.FindAllStringSubmatch(stderr, -1)
@@ -1491,22 +1508,35 @@ func TestBlackBoxHelpMatchesSkillDefinition(t *testing.T) {
 		t.Fatalf("no flags found in help:\n%s", stderr)
 	}
 	for _, m := range flags {
-		if !strings.Contains(skill, m[1]) {
+		if !mentions(skill, m[1]) {
 			t.Errorf("%s does not document help flag %s", skillPath, m[1])
 		}
 	}
-	for _, sub := range []string{"doctor", "install", "update"} {
-		if !strings.Contains(skill, sub) {
-			t.Errorf("%s does not document subcommand %s", skillPath, sub)
+	skillFlagRE := regexp.MustCompile("`(-[a-z][a-z-]*)`")
+	for _, m := range skillFlagRE.FindAllStringSubmatch(skill, -1) {
+		if !strings.Contains(stderr, m[1]) {
+			t.Errorf("%s documents unknown flag %s", skillPath, m[1])
 		}
 	}
+
+	subRE := regexp.MustCompile(`(?m)^  picrunch ([a-z]+)(?:[ \t]|$)`)
+	subs := subRE.FindAllStringSubmatch(stderr, -1)
+	if len(subs) == 0 {
+		t.Fatalf("no subcommands found in help:\n%s", stderr)
+	}
+	for _, m := range subs {
+		if !mentions(skill, m[1]) {
+			t.Errorf("%s does not document subcommand %s", skillPath, m[1])
+		}
+	}
+
 	for _, tool := range catalogueOrder {
-		if !strings.Contains(skill, tool) {
+		if !mentions(skill, tool) {
 			t.Errorf("%s does not document tool %s", skillPath, tool)
 		}
-	}
-	if !strings.Contains(skill, "Exit codes") {
-		t.Errorf("%s does not document Exit codes", skillPath)
+		if !mentions(readme, tool) {
+			t.Errorf("README.md does not document tool %s", tool)
+		}
 	}
 }
 
@@ -2149,6 +2179,45 @@ func TestBlackBoxPhotographicWebPVariantCommitRules(t *testing.T) {
 			}
 			assertTotalIsSum(t, sum)
 		})
+	}
+}
+
+// TestBlackBoxOutputErrorFailsRun: a per-output write error is a partial
+// failure, so ok is false and the exit code is 2 even when the file item
+// itself carries no error.
+func TestBlackBoxOutputErrorFailsRun(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.copyFixture("flat.png")
+	blocked := filepath.Join(h.work, "optimised", "flat.png")
+	if err := os.MkdirAll(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blocked, "keep"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, code := h.run("flat.png")
+	if code != 2 {
+		t.Fatalf("exit=%d, want 2 (stdout=%s stderr=%q)", code, stdout, stderr)
+	}
+	var sum Summary
+	if err := json.Unmarshal(stdout, &sum); err != nil {
+		t.Fatalf("manifest: %v\nstdout=%s", err, stdout)
+	}
+	if sum.OK {
+		t.Fatalf("summary ok=true with a per-output error: %+v", sum)
+	}
+	var outputErr bool
+	for _, item := range sum.Items {
+		for _, o := range item.Outputs {
+			if strings.HasPrefix(o.Status, "error:") {
+				outputErr = true
+			}
+		}
+	}
+	if !outputErr {
+		t.Fatalf("no output error reported: %+v", sum)
 	}
 }
 

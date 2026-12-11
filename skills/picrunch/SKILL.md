@@ -42,7 +42,7 @@ Below, `<picrunch>` is the path to the selected binary.
 
 ## 2. Check tools and offer installs
 
-Run `<picrunch> doctor`. It prints JSON with `version`, `os`, `arch`, `cores`, `local_bin`, `tools` (each with `path` and `source`), `missing_core`, and `cjpeg_suitability`.
+Run `<picrunch> doctor`. It prints JSON with `version`, `os`, `arch`, `cores`, `local_bin`, `tools` (each with `path` when found and `source`), `missing_core` (omitted when empty), and `cjpeg_suitability`.
 
 `source` is one of `env-override`, `user-tools`, `local-bin`, `system-path` or `missing`. `missing_core` lists absent core tools. `cjpeg_suitability` is `suitable` (MozJPEG), `stock` (stock libjpeg; the JPEG lane falls back to the lossless `jpegtran`/`ect` race) or `missing`.
 
@@ -104,6 +104,14 @@ Pick the smallest mode that fits the request:
 - `-perceptual`: measured quality floor, combines with `-max`;
 - `-lossless`: no lossy step anywhere, still allows lossless Variants, combines with `-max` but not `-perceptual`.
 
+## Exit codes
+
+```
+0  success
+1  usage or fatal error
+2  partial failure (some files or requested tools failed or are unavailable)
+```
+
 ## 4. Verify the Manifest
 
 Example shape:
@@ -125,7 +133,7 @@ Example shape:
         {
           "target": "optimised/photo.jpg",
           "format": "jpeg",
-          "pipeline": "cjpeg-80+ect-3",
+          "pipeline": "mozjpeg-q80+ect-3",
           "bytes_out": 98765,
           "saved_pct": 20,
           "status": "optimised"
@@ -139,11 +147,11 @@ Example shape:
 
 Check the run in this order:
 
-1. Exit codes: `0` success, `1` usage or fatal error, `2` partial failure. On `1` or `2`, show stderr and every `items[].error`.
+1. On exit `1` or `2`, show stderr, every `items[].error`, and every output whose `status` starts with `error:`.
 2. `ok` is true only when no item or output errored.
 3. `bytes_out_total` equals the sum of `bytes_out` over every output with status `optimised` or `skipped`.
 4. Output status is `optimised`, `skipped`, `skipped-larger-than-webp`, `dry-run`, or `error: <reason>`. A skipped Variant has `bytes_out` 0; a skipped same-format output is copied unchanged in separate-output mode and left alone with `-in-place`.
-5. `missing_tools` names absent optional encoders. Mention them; do not treat them as a run failure.
+5. `missing_tools` names absent encoders that affected this run: core tools, plus `cjxl` under `-lossless` and the metric tools under `-perceptual` when absent. Other optional gaps appear only in `doctor`; mention them but they are not a run failure.
 6. Confirm each written `target` exists and its byte size matches `bytes_out` (`stat -c %s`, `stat -f %z`, or PowerShell `(Get-Item <path>).Length`). Do not inspect pixels.
 
 Summarise files processed, total bytes in and out, savings, written paths, and any errors or missing tools. Do not paste the whole Manifest unless asked.
@@ -154,5 +162,6 @@ Summarise files processed, total bytes in and out, savings, written paths, and a
 - Never run `sudo`, a package manager, or anything that prompts for a password. The `fallback` command is for the human to run.
 - Never compile picrunch or a missing encoder; never require a Go toolchain or administrator rights.
 - Never call the encoders directly or replace picrunch's lanes with shell pipelines. picrunch owns the commit rules, atomic writes and Manifest.
+- Do not add encoder flags or wrappers. picrunch already keeps `ect` on conservative presets and terminates timed-out encoders with SIGTERM (safe under PRoot).
 - Keep originals untouched unless the user explicitly asks for `-in-place`. Do not combine `-lossless` with `-perceptual`.
 - On PRoot/Termux or a slow machine, avoid `-max` unless the user asks; prefer the default mode or `-lossless`.

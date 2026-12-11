@@ -18,7 +18,7 @@ The CLI asks which agents to install for. For a non-interactive global install i
 npx skills add charlesroper/picrunch --skill picrunch -g -a opencode -y
 ```
 
-Project installs go to the agent's project skill directory (for OpenCode, `.agents/skills/`); global installs go to the user skill directory (for OpenCode, `~/.config/opencode/skills/`). The installed skill contains `SKILL.md`, the five binaries and `checksums.txt`. No Go toolchain is needed and nothing is compiled at install time.
+Project installs go to the agent's project skill directory; global installs go to its user skill directory. The CLI prints the exact path; in a local install with skills 1.10.1, OpenCode used `~/.agents/skills/picrunch`. The installed skill contains `SKILL.md`, the five binaries and `checksums.txt`. No Go toolchain is needed and nothing is compiled at install time.
 
 To test the repository itself before publishing:
 

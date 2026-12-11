@@ -198,6 +198,10 @@ func main() {
 			sum.OK = false
 		}
 		for _, o := range r.Outputs {
+			if strings.HasPrefix(o.Status, "error:") {
+				sum.OK = false
+				fmt.Fprintf(os.Stderr, "picrunch: %s: %s\n", o.Target, strings.TrimPrefix(o.Status, "error: "))
+			}
 			if o.Status == "optimised" || o.Status == "skipped" {
 				sum.BytesOut += o.BytesOut
 			}
