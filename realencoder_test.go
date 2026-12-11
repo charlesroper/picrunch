@@ -27,6 +27,17 @@ import (
 
 var realFixtures = []string{"flat.png", "photographic.png", "photo.jpg", "multi.ico", "image.svg"}
 
+// requireFullSuite skips the real-encoder suites under -short
+// (`make check-fast` on the maintainer's phone, where the tools are
+// installed and the exhaustive mode matrix costs ~17s; CI runs the
+// full suite via `make check`).
+func requireFullSuite(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping real-encoder suite in -short mode; full run via make check")
+	}
+}
+
 func requireRealTool(t *testing.T, name string) string {
 	t.Helper()
 	p, err := exec.LookPath(name)
@@ -286,6 +297,7 @@ func assertICOReal(t *testing.T, srcFrames []icoFrame, srcSize int64, out Output
 // its claimed format under an independent decoder. -dry-run leaves the
 // whole tree byte-identical.
 func TestRealEncodersAllFixturesAllModes(t *testing.T) {
+	requireFullSuite(t)
 	for _, tool := range []string{"pngquant", "oxipng", "ect", "cwebp", "dwebp", "avifenc", "avifdec", "jpegtran", "cjxl", "djxl"} {
 		requireRealTool(t, tool)
 	}
@@ -437,6 +449,7 @@ func TestRealEncodersAllFixturesAllModes(t *testing.T) {
 // lane's own arguments, the Photographic PNG fixture is refused with
 // exit 99 (the photographic pipeline), while the flat PNG quantises.
 func TestRealPhotographicPNGQuantiserExit99(t *testing.T) {
+	requireFullSuite(t)
 	pq := requireRealTool(t, "pngquant")
 	for _, tc := range []struct {
 		fixture string

@@ -263,6 +263,7 @@ func findOutcome(t *testing.T, rep reportJSON, tool string) outcomeJSON {
 }
 
 func TestInstallOxipngFromFakeReleaseServer(t *testing.T) {
+	t.Parallel()
 	if oxipngAssetName() == "" {
 		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -381,6 +382,7 @@ func makeArchive(t *testing.T, entries []archiveEntry) []byte {
 }
 
 func TestInstallNoAssetIsError(t *testing.T) {
+	t.Parallel()
 	if oxipngAssetName() == "" {
 		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -401,6 +403,7 @@ func TestInstallNoAssetIsError(t *testing.T) {
 }
 
 func TestInstallArchiveEscapeRejected(t *testing.T) {
+	t.Parallel()
 	if oxipngAssetName() == "" {
 		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -432,6 +435,7 @@ func TestInstallArchiveEscapeRejected(t *testing.T) {
 }
 
 func TestInstallUnavailableReportsFallback(t *testing.T) {
+	t.Parallel()
 	tool, wantSubstr := "cjpeg", "brew install mozjpeg"
 	switch runtime.GOOS {
 	case "linux":
@@ -462,6 +466,7 @@ func TestInstallUnavailableReportsFallback(t *testing.T) {
 }
 
 func TestInstallUnknownToolExit1(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "tools")
 	rep, _, code := runInstallCLI(t, dir, "", "", "install", "nosuchtool")
 	if code != 1 {
@@ -495,6 +500,7 @@ func TestInstallUnknownToolExit1(t *testing.T) {
 }
 
 func TestInstallPartialContinuesAndPreservesRecords(t *testing.T) {
+	t.Parallel()
 	if oxipngAssetName() == "" {
 		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -548,6 +554,7 @@ func TestInstallPartialContinuesAndPreservesRecords(t *testing.T) {
 }
 
 func TestInstallNoArgumentsWholeCatalogue(t *testing.T) {
+	t.Parallel()
 	srv := &fakeReleaseServer{
 		Code: oxipngArchive(t, false),
 		LibwebpCode: makeArchive(t, []archiveEntry{
@@ -605,6 +612,7 @@ func TestInstallNoArgumentsWholeCatalogue(t *testing.T) {
 // companion libraries under a bin/ tree (catalogued for Windows only),
 // duplicate installed basenames, and zip path escape.
 func TestExtractWantedCompanionsDuplicatesAndZipEscape(t *testing.T) {
+	t.Parallel()
 	src := installSource{files: []string{"vipsthumbnail.exe"}, binDir: "bin"}
 	data := makeArchive(t, []archiveEntry{
 		{"vips/bin/vipsthumbnail.exe", "exe"},
@@ -702,6 +710,7 @@ func seedToolBinary(t *testing.T, dir, name, body string) (string, time.Time) {
 }
 
 func TestUpdateCurrentToolNotRewritten(t *testing.T) {
+	t.Parallel()
 	if oxipngAssetName() == "" {
 		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -745,6 +754,7 @@ func TestUpdateCurrentToolNotRewritten(t *testing.T) {
 }
 
 func TestUpdateUnknownToolExit1(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "tools")
 	rep, _, code := runInstallCLI(t, dir, "", "", "update", "nosuchtool")
 	if code != 1 {
@@ -776,6 +786,7 @@ func TestUpdateUnknownToolExit1(t *testing.T) {
 }
 
 func TestUpdateOutdatedReplacesBinaryAndRecord(t *testing.T) {
+	t.Parallel()
 	if oxipngAssetName() == "" {
 		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -825,6 +836,7 @@ func TestUpdateOutdatedReplacesBinaryAndRecord(t *testing.T) {
 }
 
 func TestUpdateDownloadErrorPreservesBinaryAndRecord(t *testing.T) {
+	t.Parallel()
 	if oxipngAssetName() == "" {
 		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -876,6 +888,7 @@ func TestUpdateDownloadErrorPreservesBinaryAndRecord(t *testing.T) {
 }
 
 func TestUpdateUnrecordedToolInstallsLatest(t *testing.T) {
+	t.Parallel()
 	if oxipngAssetName() == "" {
 		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -913,6 +926,7 @@ func TestUpdateUnrecordedToolInstallsLatest(t *testing.T) {
 }
 
 func TestUpdateSystemManagedTool(t *testing.T) {
+	t.Parallel()
 	if oxipngAssetName() == "" {
 		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -979,6 +993,7 @@ func TestUpdateSystemManagedTool(t *testing.T) {
 }
 
 func TestUpdateRecordedToolOnlyOnPathIsSystemManaged(t *testing.T) {
+	t.Parallel()
 	if oxipngAssetName() == "" {
 		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -1023,6 +1038,7 @@ func TestUpdateRecordedToolOnlyOnPathIsSystemManaged(t *testing.T) {
 }
 
 func TestUpdateRecordedBinaryMissingRefetched(t *testing.T) {
+	t.Parallel()
 	if oxipngAssetName() == "" {
 		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -1051,6 +1067,7 @@ func TestUpdateRecordedBinaryMissingRefetched(t *testing.T) {
 }
 
 func TestUpdateRecordedBinaryNotRegularFile(t *testing.T) {
+	t.Parallel()
 	if oxipngAssetName() == "" {
 		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -1082,6 +1099,7 @@ func TestUpdateRecordedBinaryNotRegularFile(t *testing.T) {
 }
 
 func TestUpdateNoArgumentsRecordedSet(t *testing.T) {
+	t.Parallel()
 	if oxipngAssetName() == "" {
 		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -1141,6 +1159,7 @@ func TestUpdateNoArgumentsRecordedSet(t *testing.T) {
 }
 
 func TestUpdateNoArgumentsErrorsAreIndependent(t *testing.T) {
+	t.Parallel()
 	if oxipngAssetName() == "" {
 		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -1199,6 +1218,7 @@ func pngquantSourcePlatform() bool {
 }
 
 func TestUpdateUnversionedPngquantComparesBytes(t *testing.T) {
+	t.Parallel()
 	if !pngquantSourcePlatform() {
 		t.Skipf("no pngquant prebuilt for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -1253,6 +1273,7 @@ func TestUpdateUnversionedPngquantComparesBytes(t *testing.T) {
 // TestLiveInstallOxipng is the one live smoke test: on linux/arm64, with
 // PICRUNCH_LIVE_INSTALL=1, install oxipng from the real upstream release.
 func TestLiveInstallOxipng(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" || runtime.GOARCH != "arm64" {
 		t.Skipf("live install smoke test is linux/arm64 only, not %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
