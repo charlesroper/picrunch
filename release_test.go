@@ -173,6 +173,22 @@ func TestReleaseScriptBuildsFiveTargets(t *testing.T) {
 		t.Fatalf("release.sh exit=%d\n%s", code, out)
 	}
 	skillDir := filepath.Join(dir, "skills", "picrunch")
+	// Release outputs must be committable: .gitignore must not swallow
+	// the skill folder (regression guard for the bare picrunch pattern,
+	// which once ignored skills/picrunch/ itself).
+	committable := []string{filepath.Join("skills", "picrunch", "checksums.txt")}
+	for name := range releaseBinaryNames {
+		committable = append(committable, filepath.Join("skills", "picrunch", releaseFileName(name)))
+	}
+	for _, p := range committable {
+		cmd := exec.Command("git", "check-ignore", "-q", p)
+		cmd.Dir = dir
+		if err := cmd.Run(); err == nil {
+			t.Fatalf("%s is git-ignored; release outputs must be committable", p)
+		} else if _, ok := err.(*exec.ExitError); !ok {
+			t.Fatalf("git check-ignore %s: %v", p, err)
+		}
+	}
 	hashes := readManifest(t, filepath.Join(skillDir, "checksums.txt"))
 	if len(hashes) != len(releaseBinaryNames) {
 		t.Fatalf("manifest has %d entries, want %d", len(hashes), len(releaseBinaryNames))
