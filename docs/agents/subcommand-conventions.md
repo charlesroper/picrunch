@@ -10,10 +10,10 @@ Per-subcommand detail lives in ADR 0001 ("Installer contract (as built)",
 - One structured JSON document on stdout per run; diagnostics on stderr
   only. The main run, `doctor`, `install` and `update` each emit exactly
   one document.
-- Exit 0: everything requested succeeded. Exit 1: usage/fatal (unknown
-  tool name, unreadable version records, `-h`). Exit 2: partial (some
-  tools succeeded, some reported `error`, `unavailable` or
-  `system-managed`).
+- Exit 0: everything requested succeeded, including `picrunch -h` help.
+  Exit 1: usage/fatal (unknown tool name, unreadable version records,
+  `install`/`update` `-h`). Exit 2: partial (some tools succeeded, some
+  reported `error`, `unavailable` or `system-managed`).
 - An unknown tool name rejects the whole request before anything
   changes and exits 1; known names in the same request are reported
   blocked, never half-applied.
