@@ -77,7 +77,7 @@ The command on Linux assumes Debian/Ubuntu; use the equivalent package command o
 
 ## Maintainer: clone and build
 
-The source is standard-library Go, pinned to the `toolchain` line in `go.mod` (Go 1.24.4 at v0.1.0).
+The source is Go, pinned to the `toolchain` line in `go.mod` (Go 1.27.5 at v0.1.0).
 
 ```sh
 git clone https://github.com/charlesroper/picrunch.git
