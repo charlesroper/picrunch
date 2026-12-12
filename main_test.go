@@ -1,13 +1,18 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCalcParallelism(t *testing.T) {
@@ -285,5 +290,96 @@ func TestOptimisePNGPhotoExit99AndTryECT(t *testing.T) {
 	best, pipe, photoLike := optimisePNG(src, tmpDir, Config{}, reg, 1)
 	if !photoLike || best == "" || pipe != "oxipng+ect-3" {
 		t.Fatalf("optimisePNG got (%q, %q, photoLike=%v)", best, pipe, photoLike)
+	}
+}
+
+func TestToolManagerCrossPlatformAndUpdateLifecycle(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, entry := range []struct{ name, body string }{
+		{"vips-dev-8.16/bin/vipsthumbnail.exe", "vips-exe"},
+		{"vips-dev-8.16/bin/libvips-42.dll", "vips-dll"},
+		{"dssim", "dssim-mac"},
+	} {
+		w, err := zw.Create(entry.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte(entry.body))
+	}
+	_ = zw.Close()
+	zipBytes := buf.Bytes()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/libvips/build-win64-mxe/releases/latest":
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "v8.16.0",
+				Assets:  []githubAsset{{Name: "vips-dev-x64-web-8.16.0.zip", BrowserDownloadURL: "http://" + r.Host + "/vips.zip"}},
+			})
+		case "/repos/kornelski/dssim/releases/latest":
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "3.4.0",
+				Assets:  []githubAsset{{Name: "dssim-3.4.0.zip", BrowserDownloadURL: "http://" + r.Host + "/dssim.zip"}},
+			})
+		case "/vips.zip", "/dssim.zip":
+			_, _ = w.Write(zipBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Cross-platform cell: windows/amd64 vipsthumbnail + bin/ companions.
+	winDir := t.TempDir()
+	var out, errOut bytes.Buffer
+	code := runToolSubcommand(toolSubcommandSpec{
+		verb:       "install",
+		usageLine:  "usage",
+		blockedMsg: "blocked",
+		apply:      (*toolManager).Install,
+	}, []string{"vipsthumbnail"}, toolManagerOptions{
+		dir:     winDir,
+		goos:    "windows",
+		goarch:  "amd64",
+		apiBase: srv.URL,
+		now:     func() time.Time { return time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC) },
+	}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("win install exit=%d stderr=%q out=%s", code, errOut.String(), out.String())
+	}
+	if _, err := os.Stat(filepath.Join(winDir, "libvips-42.dll")); err != nil {
+		t.Fatalf("expected windows companion DLL alongside vipsthumbnail.exe: %v", err)
+	}
+
+	// Cross-platform update: darwin/arm64 dssim transitions installed -> updated -> current,
+	// and a system-path tool returns system-managed with partial exit code 2.
+	macDir := t.TempDir()
+	mgr := newToolManager(toolManagerOptions{
+		dir:     macDir,
+		goos:    "darwin",
+		goarch:  "arm64",
+		apiBase: srv.URL,
+		lookup: func(name string) (string, string) {
+			if name == toolGifsicle {
+				return "/opt/homebrew/bin/gifsicle", "system-path"
+			}
+			return filepath.Join(macDir, name), "user-tools"
+		},
+	}, map[string]installRecord{
+		toolDssim: {Version: "3.3.0", Asset: "dssim-3.3.0.zip", InstalledAt: "2026-01-01T00:00:00Z"},
+	})
+	up := mgr.Update(toolDssim)
+	if up.Status != "updated" || up.Version != "3.4.0" {
+		t.Fatalf("dssim update got %+v, want updated to 3.4.0", up)
+	}
+	cur := mgr.Update(toolDssim)
+	if cur.Status != "current" {
+		t.Fatalf("second dssim update got %+v, want current", cur)
+	}
+	sys := mgr.Update(toolGifsicle)
+	if sys.Status != "system-managed" || sys.Fallback != "brew install gifsicle" {
+		t.Fatalf("system-managed update got %+v", sys)
 	}
 }
