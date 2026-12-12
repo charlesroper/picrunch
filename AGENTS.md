@@ -10,7 +10,7 @@ Default canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `read
 
 ### Domain docs
 
-Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`. Installer/update tickets: read ADR 0001's catalogue, Consequences and as-built installer contract before designing.
+Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`. Installer/update/uninstall/WASM tickets: read ADR 0001 (catalogue & as-built contracts) and ADR 0002 (WASM baseline & `uninstall`) before designing.
 
 ### Spec
 

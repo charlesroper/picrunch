@@ -29,5 +29,5 @@ A PNG whose continuous-tone content cannot be palette-quantised while staying wi
 _Avoid_: photo-like, PNG photo
 
 **Catalogue**:
-The frozen per-platform mapping of external encoder tools to their official prebuilt download sources or distro fallback instructions.
+The frozen per-platform mapping of external encoder tools to their official native prebuilt download sources, WASM fallback modules, or distro fallback instructions.
 _Avoid_: tool list, registry, manifest
