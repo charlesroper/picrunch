@@ -15,7 +15,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,9 +41,10 @@ type reportJSON struct {
 }
 
 type installedRecord struct {
-	Version     string `json:"version,omitempty"`
-	Asset       string `json:"asset"`
-	InstalledAt string `json:"installed_at"`
+	Version     string   `json:"version,omitempty"`
+	Asset       string   `json:"asset"`
+	InstalledAt string   `json:"installed_at"`
+	Files       []string `json:"files,omitempty"`
 }
 
 // oxipngAssetName is the frozen catalogue asset for this platform
@@ -213,6 +216,18 @@ func runInstallCLI(t *testing.T, dir, serverURL, token string, args ...string) (
 // empty directory, so nothing resolves from the system PATH).
 func runCLIWithPath(t *testing.T, dir, serverURL, token, pathDir string, args ...string) (reportJSON, string, int) {
 	t.Helper()
+	stdout, stderr, code := runCLI(t, dir, serverURL, token, pathDir, args...)
+	var rep reportJSON
+	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+		t.Fatalf("install %v report JSON: %v\nstdout=%s stderr=%q", args, err, stdout, stderr)
+	}
+	return rep, stderr, code
+}
+
+// runCLI runs the compiled binary and returns raw stdout, stderr and exit code
+// (for invocations such as bare uninstall that emit no JSON report).
+func runCLI(t *testing.T, dir, serverURL, token, pathDir string, args ...string) (string, string, int) {
+	t.Helper()
 	pic, _ := ensureBuilt(t)
 	cmd := exec.Command(pic, args...)
 	if pathDir == "" {
@@ -244,11 +259,7 @@ func runCLIWithPath(t *testing.T, dir, serverURL, token, pathDir string, args ..
 			t.Fatalf("run %v: %v", args, err)
 		}
 	}
-	var rep reportJSON
-	if err := json.Unmarshal(stdout, &rep); err != nil {
-		t.Fatalf("install %v report JSON: %v\nstdout=%s stderr=%q", args, err, stdout, stderr.String())
-	}
-	return rep, stderr.String(), code
+	return string(stdout), stderr.String(), code
 }
 
 func findOutcome(t *testing.T, rep reportJSON, tool string) outcomeJSON {
@@ -260,6 +271,20 @@ func findOutcome(t *testing.T, rep reportJSON, tool string) outcomeJSON {
 	}
 	t.Fatalf("no outcome for %s in %+v", tool, rep.Tools)
 	return outcomeJSON{}
+}
+
+// readInstallRecords loads installed.json from dir.
+func readInstallRecords(t *testing.T, dir string) map[string]installedRecord {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "installed.json"))
+	if err != nil {
+		t.Fatalf("installed.json: %v", err)
+	}
+	var records map[string]installedRecord
+	if err := json.Unmarshal(raw, &records); err != nil {
+		t.Fatalf("installed.json: %v (%s)", err, raw)
+	}
+	return records
 }
 
 func TestInstallOxipngFromFakeReleaseServer(t *testing.T) {
@@ -545,7 +570,7 @@ func TestInstallPartialContinuesAndPreservesRecords(t *testing.T) {
 	if err := json.Unmarshal(raw, &records); err != nil {
 		t.Fatal(err)
 	}
-	if records["pngquant"] != seed["pngquant"] {
+	if !reflect.DeepEqual(records["pngquant"], seed["pngquant"]) {
 		t.Fatalf("pre-existing pngquant record=%+v, want preserved %+v", records["pngquant"], seed["pngquant"])
 	}
 	if records["oxipng"].Version != "v9.9.9" {
@@ -1268,6 +1293,181 @@ func TestUpdateUnversionedPngquantComparesBytes(t *testing.T) {
 			t.Fatalf("binary=%q, want downloaded %q", data, body)
 		}
 	})
+}
+
+// TestInstallRecordsFilesAndUninstallRemovesThem: install records the exact
+// basenames written, and named uninstall deletes only those files from the
+// tool directory, dropping the record.
+func TestInstallRecordsFilesAndUninstallRemovesThem(t *testing.T) {
+	t.Parallel()
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	srv := &fakeReleaseServer{Code: oxipngArchive(t, false)}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	if rep, stderr, code := runInstallCLI(t, dir, ts.URL, "", "install", "oxipng"); code != 0 {
+		t.Fatalf("install exit=%d stderr=%q report=%+v", code, stderr, rep)
+	}
+	wantFiles := []string{exeName("oxipng")}
+	if got := readInstallRecords(t, dir)["oxipng"].Files; !slices.Equal(got, wantFiles) {
+		t.Fatalf("record files=%v, want %v", got, wantFiles)
+	}
+	binPath := filepath.Join(dir, wantFiles[0])
+	keep := filepath.Join(dir, "unrelated.txt")
+	if err := os.WriteFile(keep, []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, stderr, code := runInstallCLI(t, dir, "", "", "uninstall", "oxipng")
+	if code != 0 {
+		t.Fatalf("uninstall exit=%d stderr=%q report=%+v", code, stderr, rep)
+	}
+	if o := findOutcome(t, rep, "oxipng"); o.Status != "uninstalled" || o.Version != "v9.9.9" {
+		t.Fatalf("outcome=%+v, want uninstalled v9.9.9", o)
+	}
+	if _, err := os.Stat(binPath); !os.IsNotExist(err) {
+		t.Fatalf("installed binary still exists (err=%v)", err)
+	}
+	if data, err := os.ReadFile(keep); err != nil || string(data) != "keep\n" {
+		t.Fatalf("unrelated tool-dir file=%q err=%v, want untouched", data, err)
+	}
+	if _, ok := readInstallRecords(t, dir)["oxipng"]; ok {
+		t.Fatalf("oxipng record still present after uninstall")
+	}
+}
+
+func TestUninstallBareIsUsageErrorAndDeletesNothing(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "tools")
+	bin := filepath.Join(dir, exeName("oxipng"))
+	seedRecords(t, dir, map[string]installedRecord{
+		"oxipng": {Asset: "oxipng.tar.gz", InstalledAt: "2026-01-01T00:00:00Z", Files: []string{exeName("oxipng")}},
+	})
+	if err := os.WriteFile(bin, []byte("fake oxipng\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, code := runCLI(t, dir, "", "", "", "uninstall")
+	if code != 1 {
+		t.Fatalf("bare uninstall exit=%d, want 1\nstdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "usage: picrunch uninstall") {
+		t.Fatalf("stderr=%q, want uninstall usage", stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("bare uninstall stdout=%q, want no report", stdout)
+	}
+	if _, err := os.Stat(bin); err != nil {
+		t.Fatalf("bare uninstall removed a tool file: %v", err)
+	}
+	if _, ok := readInstallRecords(t, dir)["oxipng"]; !ok {
+		t.Fatalf("bare uninstall removed the oxipng record")
+	}
+}
+
+func TestUninstallUnknownToolRejectsWholeRequest(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "tools")
+	bin := filepath.Join(dir, exeName("oxipng"))
+	seedRecords(t, dir, map[string]installedRecord{
+		"oxipng": {Asset: "oxipng.tar.gz", InstalledAt: "2026-01-01T00:00:00Z", Files: []string{exeName("oxipng")}},
+	})
+	if err := os.WriteFile(bin, []byte("fake oxipng\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, stderr, code := runInstallCLI(t, dir, "", "", "uninstall", "bogus", "oxipng")
+	if code != 1 {
+		t.Fatalf("exit=%d, want 1\nreport=%+v stderr=%q", code, rep, stderr)
+	}
+	if o := findOutcome(t, rep, "oxipng"); o.Status != "error" || !strings.Contains(o.Error, "not removed") {
+		t.Fatalf("known tool outcome=%+v, want blocked error", o)
+	}
+	if o := findOutcome(t, rep, "bogus"); o.Status != "error" || !strings.Contains(o.Error, "unknown tool") {
+		t.Fatalf("unknown tool outcome=%+v, want unknown-tool error", o)
+	}
+	if _, err := os.Stat(bin); err != nil {
+		t.Fatalf("rejected request removed the oxipng binary: %v", err)
+	}
+	if _, ok := readInstallRecords(t, dir)["oxipng"]; !ok {
+		t.Fatalf("rejected request removed the oxipng record")
+	}
+}
+
+func TestUninstallAllRemovesEveryRecordedTool(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "tools")
+	keep := filepath.Join(dir, "unrelated.txt")
+	seedRecords(t, dir, map[string]installedRecord{
+		"oxipng":   {Version: "v1.0.0", Asset: "oxipng.tar.gz", InstalledAt: "2026-01-01T00:00:00Z", Files: []string{"oxipng-tool"}},
+		"pngquant": {Asset: "pngquant.tar.bz2", InstalledAt: "2026-01-01T00:00:00Z", Files: []string{"pngquant-tool"}},
+		"legacytool": {Asset: "legacy.tar.gz", InstalledAt: "2026-01-01T00:00:00Z",
+			Files: []string{"legacytool.bin"}},
+	})
+	removed := []string{"oxipng-tool", "pngquant-tool", "legacytool.bin"}
+	for _, name := range removed {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("tool\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(keep, []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, stderr, code := runInstallCLI(t, dir, "", "", "uninstall", "-all")
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q report=%+v", code, stderr, rep)
+	}
+	if len(rep.Tools) != 3 {
+		t.Fatalf("outcomes=%+v, want 3 recorded tools", rep.Tools)
+	}
+	for _, name := range []string{"pngquant", "oxipng", "legacytool"} {
+		if o := findOutcome(t, rep, name); o.Status != "uninstalled" {
+			t.Fatalf("%s outcome=%+v, want uninstalled", name, o)
+		}
+	}
+	for _, name := range removed {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s still exists (err=%v)", name, err)
+		}
+	}
+	if data, err := os.ReadFile(keep); err != nil || string(data) != "keep\n" {
+		t.Fatalf("unrelated file=%q err=%v, want untouched", data, err)
+	}
+	if records := readInstallRecords(t, dir); len(records) != 0 {
+		t.Fatalf("records=%+v, want empty after -all", records)
+	}
+}
+
+func TestUninstallSystemManagedToolUntouched(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "tools")
+	pathDir := filepath.Join(t.TempDir(), "path")
+	if err := os.MkdirAll(pathDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	systemBin := filepath.Join(pathDir, exeName("gifsicle"))
+	if err := os.WriteFile(systemBin, []byte("system gifsicle\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, stderr, code := runCLIWithPath(t, dir, "", "", pathDir, "uninstall", "gifsicle")
+	if code != 2 {
+		t.Fatalf("exit=%d, want 2 (system-managed)\nreport=%+v stderr=%q", code, rep, stderr)
+	}
+	o := findOutcome(t, rep, "gifsicle")
+	if o.Status != "system-managed" || o.Path != systemBin {
+		t.Fatalf("outcome=%+v, want system-managed at %q", o, systemBin)
+	}
+	if _, err := os.Stat(systemBin); err != nil {
+		t.Fatalf("system-managed binary was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "installed.json")); !os.IsNotExist(err) {
+		t.Fatalf("uninstall of a system-managed tool wrote records (err=%v)", err)
+	}
 }
 
 // TestLiveInstallOxipng is the one live smoke test: on linux/arm64, with

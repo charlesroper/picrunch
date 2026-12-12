@@ -1,6 +1,6 @@
 ---
 name: picrunch
-description: Optimise PNG, JPEG, GIF, ICO and SVG images with bundled prebuilt binaries, producing smaller same-format outputs and WebP/AVIF variants. Use when asked to compress, shrink or reduce the size of images or web assets, create modern image formats, or check, install and update the image encoders picrunch needs.
+description: Optimise PNG, JPEG, GIF, ICO and SVG images with bundled prebuilt binaries, producing smaller same-format outputs and WebP/AVIF variants. Use when asked to compress, shrink or reduce the size of images or web assets, create modern image formats, or check, install, update and remove the image encoders picrunch needs.
 ---
 
 # picrunch
@@ -14,7 +14,7 @@ Use this skill when the user asks to:
 - optimise, compress, shrink or reduce the size of PNG, JPEG, GIF, ICO or SVG files or folders;
 - create WebP or AVIF Variants of existing images;
 - cap image width without upscaling;
-- check which image encoders are installed, install missing ones, or update them.
+- check which image encoders are installed, install or update them, or remove the ones picrunch installed.
 
 Do not use it for image editing, lossy JPEG XL encoding, or JPEG XL input. picrunch only optimises existing images and writes an Optimised output or Variants.
 
@@ -74,8 +74,9 @@ If `missing_core` is non-empty, or the task needs an optional tool that is missi
 - A tool with no official prebuilt returns `"status": "unavailable"` with a `fallback` command. Give that command to the user to run themselves; never run it for them.
 - Downloads land in the per-user tool directory (`local_bin` in `doctor`), outside the skill folder, so skill updates keep them.
 - `<picrunch> update` updates recorded tools to their latest release. Current tools are skipped; tools resolved from the system `PATH` are reported `system-managed` and are never overwritten. Use `<picrunch> update <tool>...` for selected tools.
+- `<picrunch> uninstall <tool>...` removes the files picrunch recorded for the named tools and deletes their records; `<picrunch> uninstall -all` does this for every recorded tool. Only files inside the tool directory are removed; tools resolved from the system `PATH` are reported `system-managed` and never touched. Bare `uninstall` (no names, no `-all`) is a usage error.
 
-Re-run `doctor` after installing or updating tools, and after updating this skill: the binary and its expected tools may have changed.
+Re-run `doctor` after installing, updating or uninstalling tools, and after updating this skill: the binary and its expected tools may have changed.
 
 ## 3. Run
 
@@ -158,7 +159,7 @@ Summarise files processed, total bytes in and out, savings, written paths, and a
 
 ## Guardrails
 
-- Never install, download or update tools without asking the user first.
+- Never install, download, update or remove tools without asking the user first.
 - Never run `sudo`, a package manager, or anything that prompts for a password. The `fallback` command is for the human to run.
 - Never compile picrunch or a missing encoder; never require a Go toolchain or administrator rights.
 - Never call the encoders directly or replace picrunch's lanes with shell pipelines. picrunch owns the commit rules, atomic writes and Manifest.

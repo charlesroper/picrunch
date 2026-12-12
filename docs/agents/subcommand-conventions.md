@@ -1,15 +1,16 @@
 # Subcommand conventions
 
-The shared shape every picrunch subcommand (`doctor`, `install`, `update`)
-follows, so a new subcommand inherits it instead of re-deriving it.
-Per-subcommand detail lives in ADR 0001 ("Installer contract (as built)",
-"Update contract (as built)"); this file records only what they share.
+The shared shape every picrunch subcommand (`doctor`, `install`, `update`,
+`uninstall`) follows, so a new subcommand inherits it instead of
+re-deriving it. Per-subcommand detail lives in ADR 0001 ("Installer
+contract (as built)", "Update contract (as built)") and ADR 0002
+("Uninstall contract (as built)"); this file records only what they share.
 
 ## Report and exit codes
 
 - One structured JSON document on stdout per run; diagnostics on stderr
-  only. The main run, `doctor`, `install` and `update` each emit exactly
-  one document.
+  only. The main run, `doctor`, `install`, `update` and `uninstall`
+  each emit exactly one document (usage errors emit none).
 - Exit 0: everything requested succeeded, including `picrunch -h` help.
   Exit 1: usage/fatal (unknown tool name, unreadable version records,
   `install`/`update` `-h`). Exit 2: partial (some tools succeeded, some
@@ -33,6 +34,25 @@ Per-subcommand detail lives in ADR 0001 ("Installer contract (as built)",
   with version records merged into `installed.json` after the binaries.
   A tool resolved only from the system `PATH` is reported, never
   overwritten or downloaded over.
+
+## Uninstall-shaped subcommand (`uninstall`)
+
+- Bare `uninstall` (no names, no `-all`) is a usage error: usage on
+  stderr, exit 1, nothing removed. `-all` combined with names is the
+  same usage error; removal is destructive, so a run either names tools
+  or opts into every record.
+- Each install/update record carries an optional `files` list of the
+  basenames written into the tool directory (binary, `.wasm` module,
+  companion libraries). Named tools and `-all` delete only those
+  basenames inside the tool directory, ignore files already gone, and
+  drop the records by atomic write. Legacy records without `files` fall
+  back to the catalogued filenames for the platform.
+- Status words: `uninstalled`, `system-managed`, `error`. A named tool
+  with no record that resolves only from the system `PATH` is
+  `system-managed` with its path, never deleted. Unknown names reject
+  the whole request (exit 1) before anything is removed. Exit 0 when
+  every requested tool is `uninstalled`, 2 when any is `system-managed`
+  or `error`.
 
 ## Adding a subcommand
 

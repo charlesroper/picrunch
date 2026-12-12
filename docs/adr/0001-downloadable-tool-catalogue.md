@@ -363,11 +363,14 @@ work consume one contract instead of re-deriving it from the code.
   a source.
 - **Version records.** Each successful install merges one entry into
   `installed.json` beside the tools, preserving existing entries:
-  `{"version": "...", "asset": "...", "installed_at": "..."}` keyed by
-  tool name. `version` is the release tag for GitHub sources, `1.6.0`
-  for libwebp and empty for pngquant (unversioned upstream);
-  `installed_at` is UTC in RFC 3339 format. Records are written after
-  the binaries, so a record failure reports the tool as an error.
+  `{"version": "...", "asset": "...", "installed_at": "...", "files":
+  ["..."]}` keyed by tool name. `version` is the release tag for GitHub
+  sources, `1.6.0` for libwebp and empty for pngquant (unversioned
+  upstream); `installed_at` is UTC in RFC 3339 format; `files` lists the
+  basenames written into the tool directory (added by ticket #15, and
+  absent from older records, which `uninstall` still reads). Records are
+  written after the binaries, so a record failure reports the tool as an
+  error.
 - **Report and exit codes.** `install` prints one JSON document:
   `tool_dir`, `ok` and `tools`, where each item carries `tool`,
   `status` (`installed`, `unavailable` or `error`) and, as applicable,
