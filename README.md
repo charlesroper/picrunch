@@ -33,6 +33,7 @@ The skill tells an agent how to select the right binary and run it. From a termi
 ```sh
 <picrunch> doctor
 <picrunch> install
+<picrunch> uninstall <tool>...
 <picrunch> -max -out ./optimised images/
 <picrunch> -perceptual -target 82 hero.jpg
 <picrunch> -lossless archive/
@@ -44,7 +45,7 @@ Run `<picrunch> -h` for the complete reference. Exit codes are 0 (success), 1 (u
 
 ## Encoder tools
 
-picrunch does not bundle the encoders. `picrunch doctor` reports each tool's path and source, `picrunch install` downloads tools with an official prebuilt into the per-user tool directory without administrator rights, and `picrunch update` refreshes recorded tools. Tools without an official prebuilt are reported as unavailable with the command below; picrunch never runs these commands and never prompts for a password.
+picrunch does not bundle the encoders. `picrunch doctor` reports each tool's path and source, `picrunch install` downloads tools with an official prebuilt into the per-user tool directory without administrator rights, `picrunch update` refreshes recorded tools, and `picrunch uninstall <tool>...` (or `picrunch uninstall -all`) removes the files picrunch installed. Uninstall only touches recorded files in the tool directory; system-managed packages on `PATH` are never modified. Tools without an official prebuilt are reported as unavailable with the command below; picrunch never runs these commands and never prompts for a password.
 
 | Tool | Debian/Ubuntu | macOS (Homebrew) | Windows |
 | --- | --- | --- | --- |

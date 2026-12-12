@@ -46,20 +46,22 @@ const (
 	toolStatusInstalled     = "installed"
 	toolStatusCurrent       = "current"
 	toolStatusUpdated       = "updated"
+	toolStatusUninstalled   = "uninstalled"
 	toolStatusSystemManaged = "system-managed"
 	toolStatusUnavailable   = "unavailable"
 	toolStatusError         = "error"
 )
 
 type installRecord struct {
-	Version     string `json:"version,omitempty"`
-	Asset       string `json:"asset"`
-	InstalledAt string `json:"installed_at"`
+	Version     string   `json:"version,omitempty"`
+	Asset       string   `json:"asset"`
+	InstalledAt string   `json:"installed_at"`
+	Files       []string `json:"files,omitempty"`
 }
 
 type installOutcome struct {
 	Tool     string `json:"tool"`
-	Status   string `json:"status"` // installed | current | updated | system-managed | unavailable | error
+	Status   string `json:"status"` // installed | current | updated | uninstalled | system-managed | unavailable | error
 	Version  string `json:"version,omitempty"`
 	Asset    string `json:"asset,omitempty"`
 	Path     string `json:"path,omitempty"`
@@ -414,23 +416,62 @@ func runUpdate(args []string) int {
 		usageLine:  "usage: picrunch update [<tool>...]\nWith no arguments, updates every tool recorded in installed.json.",
 		blockedMsg: "not updated: request contains an unknown tool name",
 		defaultNames: func(records map[string]installRecord) []string {
-			var requested []string
-			for _, name := range catalogueOrder {
-				if _, ok := records[name]; ok {
-					requested = append(requested, name)
-				}
-			}
-			var extra []string
-			for name := range records {
-				if _, known := catalogue[name]; !known {
-					extra = append(extra, name)
-				}
-			}
-			sort.Strings(extra)
-			return append(requested, extra...)
+			return recordedToolNames(records)
 		},
 		apply: (*toolManager).Update,
 	}, args, toolManagerOptions{}, os.Stdout, os.Stderr)
+}
+
+// runUninstall removes picrunch-managed files from the tool directory. Bare
+// `uninstall` and `-all` combined with names are usage errors: removal is
+// destructive, so it always names a tool or opts into every record.
+func runUninstall(args []string) int {
+	const usageLine = "usage: picrunch uninstall <tool>...\n       picrunch uninstall -all\nRemoves picrunch-managed files from the tool directory; system PATH tools are never touched."
+	spec := toolSubcommandSpec{
+		verb:       "uninstall",
+		usageLine:  usageLine,
+		blockedMsg: "not removed: request contains an unknown tool name",
+		defaultNames: func(records map[string]installRecord) []string {
+			return recordedToolNames(records)
+		},
+		apply: (*toolManager).Uninstall,
+	}
+	all := false
+	names := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "-all" {
+			all = true
+			continue
+		}
+		names = append(names, a)
+	}
+	if len(args) == 0 || (all && len(names) > 0) {
+		fmt.Fprintln(os.Stderr, usageLine)
+		return 1
+	}
+	if all {
+		return runToolSubcommand(spec, nil, toolManagerOptions{}, os.Stdout, os.Stderr)
+	}
+	return runToolSubcommand(spec, names, toolManagerOptions{}, os.Stdout, os.Stderr)
+}
+
+// recordedToolNames lists every recorded tool: catalogue order first, then
+// unknown recorded keys sorted, as update and uninstall -all both expect.
+func recordedToolNames(records map[string]installRecord) []string {
+	var requested []string
+	for _, name := range catalogueOrder {
+		if _, ok := records[name]; ok {
+			requested = append(requested, name)
+		}
+	}
+	var extra []string
+	for name := range records {
+		if _, known := catalogue[name]; !known {
+			extra = append(extra, name)
+		}
+	}
+	sort.Strings(extra)
+	return append(requested, extra...)
 }
 
 func runToolSubcommand(spec toolSubcommandSpec, args []string, opts toolManagerOptions, out, errOut io.Writer) int {
@@ -465,7 +506,7 @@ func runToolSubcommand(spec toolSubcommandSpec, args []string, opts toolManagerO
 	for _, name := range requested {
 		o := spec.apply(mgr, name)
 		switch o.Status {
-		case toolStatusInstalled, toolStatusCurrent, toolStatusUpdated:
+		case toolStatusInstalled, toolStatusCurrent, toolStatusUpdated, toolStatusUninstalled:
 		case toolStatusSystemManaged:
 			anyPartial = true
 			rep.OK = false
@@ -601,6 +642,56 @@ func (m *toolManager) Update(name string) installOutcome {
 	return m.commitToolFiles(name, toolStatusUpdated, fetched)
 }
 
+// Uninstall removes the files recorded for name from the tool directory and
+// drops its version record. Only recorded basenames inside the tool
+// directory are touched; a legacy record without a file list falls back to
+// the catalogued filenames. A tool with no record that exists only on the
+// system PATH is reported system-managed and never touched.
+func (m *toolManager) Uninstall(name string) installOutcome {
+	rec, recorded := m.records[name]
+	if !recorded {
+		if p, source := m.lookup(name); source == toolSourceSystem {
+			return installOutcome{Tool: name, Status: toolStatusSystemManaged, Path: p,
+				Fallback: "managed by the OS package manager; picrunch did not install it"}
+		}
+		return installOutcome{Tool: name, Status: toolStatusError, Error: "not installed by picrunch"}
+	}
+	files := rec.Files
+	if len(files) == 0 {
+		files = catalogue[name].sources[m.platform()].files
+	}
+	for _, base := range files {
+		p, err := toolDirFile(m.dir, base)
+		if err != nil {
+			return installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}
+		}
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}
+		}
+	}
+	next := make(map[string]installRecord, len(m.records))
+	for k, v := range m.records {
+		if k != name {
+			next[k] = v
+		}
+	}
+	if err := saveInstallRecords(m.dir, next); err != nil {
+		return installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}
+	}
+	m.records = next
+	return installOutcome{Tool: name, Status: toolStatusUninstalled, Version: rec.Version}
+}
+
+// toolDirFile maps a recorded basename to a path strictly inside dir,
+// rejecting separators and relative components so a hand-edited record can
+// never delete outside the tool directory.
+func toolDirFile(dir, base string) (string, error) {
+	if base == "" || base == "." || base == ".." || base != filepath.Base(base) || strings.ContainsAny(base, `/\`) {
+		return "", fmt.Errorf("recorded file %q is not a plain filename in the tool directory", base)
+	}
+	return filepath.Join(dir, base), nil
+}
+
 // resolveSource resolves name in the Catalogue for the current platform,
 // returning an error or unavailable outcome if none can be downloaded.
 func (m *toolManager) resolveSource(name string) (installSource, *installOutcome) {
@@ -690,6 +781,7 @@ func (m *toolManager) commitToolFiles(name, status string, fetched fetchedTool) 
 		Version:     fetched.version,
 		Asset:       fetched.asset,
 		InstalledAt: m.now().UTC().Format(time.RFC3339),
+		Files:       names,
 	}
 	if err := saveInstallRecords(m.dir, next); err != nil {
 		return installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}

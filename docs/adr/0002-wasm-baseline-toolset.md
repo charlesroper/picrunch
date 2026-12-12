@@ -44,3 +44,23 @@ Record these so future sessions do not lose track of them once the initial 4 too
 - `avifdec` (missing on `linux/arm64` and `darwin/amd64`; needed for `-perceptual` AVIF)
 - `ssimulacra2` (no stdlib-extractable prebuilts)
 - `icotool` (0/5 native prebuilts; small C codebase)
+
+## Uninstall contract (as built)
+
+Ticket #15 implemented decision 7 on the shared runner:
+
+- `install` and `update` record the sorted basenames they write in each
+  record's optional `files` list. Records written before this remain
+  readable; uninstall falls back to the catalogued filenames for the
+  platform when `files` is absent.
+- `uninstall <tool>...` removes only those basenames inside the tool
+  directory (separators and `..` are rejected, so an edited record can
+  never delete outside it), ignores files already gone, then writes the
+  remaining records atomically before updating memory. A named tool with
+  no record that resolves only from the system `PATH` is reported
+  `system-managed` with its path and is never deleted.
+- `uninstall -all` targets every record, catalogue order first and
+  unknown recorded keys last, and clears them. Bare `uninstall` and
+  `-all` combined with tool names print usage on stderr and exit 1
+  without touching anything. Unknown names reject the whole request
+  (exit 1); `system-managed` or `error` outcomes exit 2.

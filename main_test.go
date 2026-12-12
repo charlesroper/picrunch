@@ -383,3 +383,111 @@ func TestToolManagerCrossPlatformAndUpdateLifecycle(t *testing.T) {
 		t.Fatalf("system-managed update got %+v", sys)
 	}
 }
+
+// missingLookup makes every tool resolve as absent, so these in-process
+// tests never consult the host PATH.
+func missingLookup(string) (string, string) { return "", toolSourceMissing }
+
+// TestToolManagerUninstallLegacyRecordFallsBackToCatalogue: a record written
+// before per-tool file tracking has no files list, so uninstall removes the
+// catalogued filenames for the platform and drops the record.
+func TestToolManagerUninstallLegacyRecordFallsBackToCatalogue(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	records := map[string]installRecord{
+		"oxipng": {Version: "v1.0.0", Asset: "oxipng.tar.gz", InstalledAt: "2026-01-01T00:00:00Z"},
+	}
+	if err := saveInstallRecords(dir, records); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "oxipng")
+	keep := filepath.Join(dir, "unrelated.txt")
+	if err := os.WriteFile(bin, []byte("fake oxipng\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keep, []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := newToolManager(toolManagerOptions{dir: dir, goos: "linux", goarch: "amd64", lookup: missingLookup}, records)
+	o := mgr.Uninstall("oxipng")
+	if o.Status != "uninstalled" || o.Version != "v1.0.0" {
+		t.Fatalf("outcome=%+v, want uninstalled v1.0.0", o)
+	}
+	if _, err := os.Stat(bin); !os.IsNotExist(err) {
+		t.Fatalf("legacy catalogued binary still exists (err=%v)", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("unrelated file removed: %v", err)
+	}
+	if onDisk, err := loadInstallRecords(dir); err != nil || len(onDisk) != 0 {
+		t.Fatalf("records on disk=%+v err=%v, want empty", onDisk, err)
+	}
+}
+
+// TestToolManagerUninstallRemovesRecordedCompanions covers multi-file tools
+// (vipsthumbnail and its DLLs) and an already-missing recorded file.
+func TestToolManagerUninstallRemovesRecordedCompanions(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	records := map[string]installRecord{
+		"vipsthumbnail": {Asset: "vips.zip", InstalledAt: "2026-01-01T00:00:00Z",
+			Files: []string{"vipsthumbnail.exe", "libvips-42.dll", "already-gone.dll"}},
+	}
+	if err := saveInstallRecords(dir, records); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"vipsthumbnail.exe", "libvips-42.dll"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("fake\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mgr := newToolManager(toolManagerOptions{dir: dir, goos: "windows", goarch: "amd64", lookup: missingLookup}, records)
+	if o := mgr.Uninstall("vipsthumbnail"); o.Status != "uninstalled" {
+		t.Fatalf("outcome=%+v, want uninstalled", o)
+	}
+	for _, name := range []string{"vipsthumbnail.exe", "libvips-42.dll"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s still exists (err=%v)", name, err)
+		}
+	}
+	if onDisk, err := loadInstallRecords(dir); err != nil || len(onDisk) != 0 {
+		t.Fatalf("records on disk=%+v err=%v, want empty", onDisk, err)
+	}
+}
+
+// TestToolManagerUninstallRejectsEscapingRecordedFile: a hand-edited record
+// can never delete a file outside the tool directory, and its record stays.
+func TestToolManagerUninstallRejectsEscapingRecordedFile(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	dir := filepath.Join(root, "tools")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(root, "victim.txt")
+	if err := os.WriteFile(victim, []byte("do not delete\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	records := map[string]installRecord{
+		"oxipng": {Asset: "x", InstalledAt: "2026-01-01T00:00:00Z", Files: []string{"../victim.txt"}},
+	}
+	if err := saveInstallRecords(dir, records); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := newToolManager(toolManagerOptions{dir: dir, goos: "linux", goarch: "amd64", lookup: missingLookup}, records)
+	o := mgr.Uninstall("oxipng")
+	if o.Status != "error" || !strings.Contains(o.Error, "plain filename") {
+		t.Fatalf("outcome=%+v, want escaping-filename error", o)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("file outside the tool directory was deleted: %v", err)
+	}
+	if onDisk, err := loadInstallRecords(dir); err != nil {
+		t.Fatalf("load records: %v", err)
+	} else if _, ok := onDisk["oxipng"]; !ok {
+		t.Fatalf("record removed despite failed uninstall: %+v", onDisk)
+	}
+}

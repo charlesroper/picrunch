@@ -69,6 +69,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "update" {
 		os.Exit(runUpdate(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "uninstall" {
+		os.Exit(runUninstall(os.Args[2:]))
+	}
 	cfg := parseFlags()
 	if cfg.Lossless && cfg.Perceptual {
 		fmt.Fprintln(os.Stderr, "picrunch: -lossless and -perceptual cannot be combined: -lossless guarantees no lossy encoding step runs")
@@ -147,6 +150,10 @@ Usage:
                                    current tools are skipped untouched, tools
                                    resolved from the system PATH are reported
                                    system-managed and are never overwritten)
+  picrunch uninstall <tool>...     remove recorded tools from the tool directory
+                                   (uninstall -all: every tool in installed.json;
+                                   deletes only files picrunch installed, never
+                                   system PATH binaries)
 
 Outputs by input type (default fast mode):
   .png       -> optimised .png (pngquant -> oxipng -> ect -3) + smallest quantised .webp
@@ -179,6 +186,9 @@ Update compares each recorded tool's version against its latest release:
 equal is reported current and left unwritten, newer is downloaded and
 replaced (a failed download keeps the existing binary and record), and an
 explicitly named tool with no record installs the latest release.
+Uninstall removes only the files recorded for each named tool in
+installed.json, then drops the record; system PATH binaries are never
+touched, and bare picrunch uninstall (no names, no -all) is a usage error.
 
 Flags:
 `)
