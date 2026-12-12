@@ -1,0 +1,284 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// qualityLaneSpec parameterises a quality-tunable encoder Lane (MozJPEG,
+// photographic WebP, photographic AVIF) so perceptual search and preset
+// fallback share one argument builder and pipeline formatter.
+type qualityLaneSpec struct {
+	presetFile string
+	lo, hi     int
+	steps      int
+	presetQ    int
+	canDecode  func(reg *toolRegistry) bool
+	candName   func(q int) string
+	decName    func(q int) string
+	encode     func(q int, out string) bool
+	decode     func(cand, outPNG string) bool
+	pipeline   func(q int) string
+}
+
+// perceptualSession owns reference-PNG decoding, metric tool selection,
+// four-step quality binary search, and preset fallback for one source file.
+type perceptualSession struct {
+	cfg     Config
+	reg     *toolRegistry
+	workSrc string
+	tmpDir  string
+
+	refOnce sync.Once
+	refPNG  string
+}
+
+func newPerceptualSession(cfg Config, reg *toolRegistry, workSrc, tmpDir string) *perceptualSession {
+	return &perceptualSession{
+		cfg:     cfg,
+		reg:     reg,
+		workSrc: workSrc,
+		tmpDir:  tmpDir,
+	}
+}
+
+func (s *perceptualSession) ref() string {
+	s.refOnce.Do(func() {
+		s.refPNG = decodeToPNG(s.workSrc, filepath.Join(s.tmpDir, "ref.png"), s.reg)
+	})
+	return s.refPNG
+}
+
+func (s *perceptualSession) hasMetricTool() bool {
+	return s.reg.Has(toolSsimulacra2) || s.reg.Has(toolDssim)
+}
+
+func (s *perceptualSession) encode(spec qualityLaneSpec) (candPath, pipe string, metric float64) {
+	if s.cfg.Perceptual && s.hasMetricTool() && spec.canDecode(s.reg) {
+		if ref := s.ref(); ref != "" {
+			p, q, score, ok := searchPerceptual(spec.lo, spec.hi, spec.steps, s.cfg, s.reg, ref, func(q int) (string, string) {
+				out := filepath.Join(s.tmpDir, spec.candName(q))
+				if !spec.encode(q, out) || fileSize(out) == math.MaxInt64 {
+					return "", ""
+				}
+				dec := filepath.Join(s.tmpDir, spec.decName(q))
+				if !spec.decode(out, dec) {
+					return "", ""
+				}
+				return out, dec
+			})
+			if ok {
+				return p, spec.pipeline(q), score
+			}
+		}
+	}
+	out := filepath.Join(s.tmpDir, spec.presetFile)
+	if spec.encode(spec.presetQ, out) && fileSize(out) < math.MaxInt64 {
+		return out, spec.pipeline(spec.presetQ), 0
+	}
+	return "", "", 0
+}
+
+func (s *perceptualSession) mozjpegSpec() qualityLaneSpec {
+	return qualityLaneSpec{
+		presetFile: "moz.jpg",
+		lo:         55,
+		hi:         92,
+		steps:      4,
+		presetQ:    80,
+		canDecode: func(reg *toolRegistry) bool {
+			return reg.Has(toolVipsthumbnail)
+		},
+		candName: func(q int) string { return fmt.Sprintf("jpg-q%d.jpg", q) },
+		decName:  func(q int) string { return fmt.Sprintf("jpg-q%d.png", q) },
+		encode: func(q int, out string) bool {
+			_, _, code, err := s.reg.Run(s.reg.Path(toolCjpeg), cjpegArgs(strconv.Itoa(q), out, s.workSrc)...)
+			return err == nil && code == 0
+		},
+		decode: func(cand, outPNG string) bool {
+			return decodeToPNG(cand, outPNG, s.reg) != ""
+		},
+		pipeline: func(q int) string {
+			return fmt.Sprintf("mozjpeg-q%d", q)
+		},
+	}
+}
+
+func (s *perceptualSession) photoWebpSpec(threads int) qualityLaneSpec {
+	m := "4"
+	if s.cfg.Max {
+		m = "6"
+	}
+	return qualityLaneSpec{
+		presetFile: "photo.webp",
+		lo:         55,
+		hi:         92,
+		steps:      4,
+		presetQ:    80,
+		canDecode: func(reg *toolRegistry) bool {
+			return reg.Has(toolDwebp)
+		},
+		candName: func(q int) string { return fmt.Sprintf("photo-q%d.webp", q) },
+		decName:  func(q int) string { return fmt.Sprintf("photo-q%d-w.png", q) },
+		encode: func(q int, out string) bool {
+			args := []string{"-q", strconv.Itoa(q), "-m", m, "-quiet"}
+			if threads > 1 {
+				args = append(args, "-mt")
+			}
+			args = append(args, s.workSrc, "-o", out)
+			_, _, code, err := s.reg.Run(s.reg.Path(toolCwebp), args...)
+			return err == nil && code == 0
+		},
+		decode: func(cand, outPNG string) bool {
+			_, _, code, err := s.reg.Run(s.reg.Path(toolDwebp), "-quiet", cand, "-o", outPNG)
+			return err == nil && code == 0
+		},
+		pipeline: func(q int) string {
+			return fmt.Sprintf("cwebp-q%d-m%s", q, m)
+		},
+	}
+}
+
+func (s *perceptualSession) photoAvifSpec(threads int) qualityLaneSpec {
+	speed := "6"
+	if s.cfg.Max {
+		speed = "4"
+	}
+	// Map unified q in [12, 42] to cq-level = 54 - q (higher q = lower cq = higher quality; preset q=30 -> cq=24).
+	cqFor := func(q int) int { return 54 - q }
+	return qualityLaneSpec{
+		presetFile: "photo.avif",
+		lo:         12,
+		hi:         42,
+		steps:      4,
+		presetQ:    30,
+		canDecode: func(reg *toolRegistry) bool {
+			return reg.Has(toolAvifdec)
+		},
+		candName: func(q int) string { return fmt.Sprintf("photo-cq%d.avif", cqFor(q)) },
+		decName:  func(q int) string { return fmt.Sprintf("photo-cq%d-a.png", cqFor(q)) },
+		encode: func(q int, out string) bool {
+			_, _, code, err := s.reg.Run(s.reg.Path(toolAvifenc), avifArgs(s.workSrc, out, speed, cqFor(q), threads)...)
+			return err == nil && code == 0
+		},
+		decode: func(cand, outPNG string) bool {
+			_, _, code, err := s.reg.Run(s.reg.Path(toolAvifdec), cand, outPNG)
+			return err == nil && code == 0
+		},
+		pipeline: func(q int) string {
+			return fmt.Sprintf("avifenc-cq%d-s%s", cqFor(q), speed)
+		},
+	}
+}
+
+func avifArgs(in, out, speed string, cq, threads int) []string {
+	return []string{
+		"-s", speed,
+		"--jobs", strconv.Itoa(threads),
+		"--min", "0", "--max", "63",
+		"-a", "end-usage=q",
+		"-a", fmt.Sprintf("cq-level=%d", cq),
+		"-a", "tune=ssim",
+		in, out,
+	}
+}
+
+func decodeToPNG(src, outPNG string, reg *toolRegistry) string {
+	if strings.EqualFold(filepath.Ext(src), ".png") {
+		return src
+	}
+	if reg.Has(toolVipsthumbnail) {
+		if _, _, code, err := reg.Run(reg.Path(toolVipsthumbnail), src, "--size", "100000x>", "-o", outPNG); err == nil && code == 0 {
+			return outPNG
+		}
+	}
+	// shortcut: djpeg outputs PNM/BMP rather than PNG, so ssimulacra2/dssim needs vipsthumbnail for JPEG reference decoding.
+	return ""
+}
+
+func searchPerceptual(lo, hi, steps int, cfg Config, reg *toolRegistry, refPNG string, encode func(q int) (candPath, decPNG string)) (string, int, float64, bool) {
+	if !reg.Has(toolSsimulacra2) && !reg.Has(toolDssim) {
+		return "", 0, 0, false
+	}
+	// The guard above guarantees dssim is present when ssimulacra2 is not.
+	useDSSIM := !reg.Has(toolSsimulacra2)
+	target := cfg.Target
+	if useDSSIM && target >= 1.0 {
+		target = 0.005
+	}
+	eval := func(q int) (string, float64, bool) {
+		cand, dec := encode(q)
+		if cand == "" || dec == "" {
+			return "", 0, false
+		}
+		var stdout string
+		var code int
+		var err error
+		if useDSSIM {
+			stdout, _, code, err = reg.Run(reg.Path(toolDssim), refPNG, dec)
+		} else {
+			stdout, _, code, err = reg.Run(reg.Path(toolSsimulacra2), refPNG, dec)
+		}
+		if err != nil || code != 0 {
+			return "", 0, false
+		}
+		score, ok := parseMetric(stdout)
+		return cand, score, ok
+	}
+	return binarySearchQuality(lo, hi, steps, target, useDSSIM, eval)
+}
+
+func binarySearchQuality(lo, hi, steps int, target float64, lowerScoreIsBetter bool, eval func(q int) (string, float64, bool)) (string, int, float64, bool) {
+	var bestPath string
+	var bestQ int
+	var bestScore float64
+	found := false
+
+	var fallbackPath string
+	var fallbackQ int
+	var fallbackScore float64
+
+	for step := 0; step < steps && lo <= hi; step++ {
+		mid := (lo + hi) / 2
+		path, score, ok := eval(mid)
+		if !ok {
+			break
+		}
+		if fallbackPath == "" || mid > fallbackQ {
+			fallbackPath, fallbackQ, fallbackScore = path, mid, score
+		}
+		meets := score >= target
+		if lowerScoreIsBetter {
+			meets = score <= target
+		}
+		if meets {
+			bestPath, bestQ, bestScore, found = path, mid, score, true
+			hi = mid - 1
+		} else {
+			lo = mid + 1
+		}
+	}
+	if found {
+		return bestPath, bestQ, bestScore, true
+	}
+	if fallbackPath != "" {
+		return fallbackPath, fallbackQ, fallbackScore, true
+	}
+	return "", 0, 0, false
+}
+
+func parseMetric(out string) (float64, bool) {
+	fields := strings.Fields(out)
+	if len(fields) == 0 {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
+}

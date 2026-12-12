@@ -553,7 +553,8 @@ func handlePNG(origSrc, workSrc, destDir, stem, tmpDir string, bytesIn int64, cf
 
 	if photoLike {
 		// Photographic PNG: emit photographic WebP + AVIF.
-		outs = append(outs, encodePhotoModern(workSrc, workSrc, destDir, stem, tmpDir, bytesIn, cfg, reg, threads)...)
+		sess := newPerceptualSession(cfg, reg, workSrc, tmpDir)
+		outs = append(outs, encodePhotoModern(sess, destDir, stem, bytesIn, threads)...)
 		return outs
 	}
 
@@ -679,36 +680,14 @@ func handleJPEG(origSrc, workSrc, destDir, stem, ext, tmpDir string, bytesIn int
 		return outs
 	}
 
-	// Decode reference PNG once if perceptual search is requested and a metric tool exists.
-	var refPNG string
-	if cfg.Perceptual && (reg.Has(toolSsimulacra2) || reg.Has(toolDssim)) {
-		refPNG = decodeToPNG(workSrc, filepath.Join(tmpDir, "ref.png"), reg)
-	}
+	sess := newPerceptualSession(cfg, reg, workSrc, tmpDir)
 
 	// 1. Optimised JPEG (suitable MozJPEG cjpeg, else the lossless
 	// jpegtran/ect race below, whose pipeline name reports the path taken).
 	var bestJPG, jpgPipe string
 	var jpgMetric float64
 	if reg.Has(toolCjpeg) && reg.CjpegSuitable() {
-		if cfg.Perceptual && refPNG != "" {
-			p, q, score, ok := searchPerceptual(55, 92, 4, cfg, reg, refPNG, func(q int) (string, string) {
-				out := filepath.Join(tmpDir, fmt.Sprintf("jpg-q%d.jpg", q))
-				if _, _, code, err := reg.Run(reg.Path(toolCjpeg), cjpegArgs(strconv.Itoa(q), out, workSrc)...); err != nil || code != 0 {
-					return "", ""
-				}
-				dec := decodeToPNG(out, filepath.Join(tmpDir, fmt.Sprintf("jpg-q%d.png", q)), reg)
-				return out, dec
-			})
-			if ok {
-				bestJPG, jpgPipe, jpgMetric = p, fmt.Sprintf("mozjpeg-q%d", q), score
-			}
-		}
-		if bestJPG == "" {
-			out := filepath.Join(tmpDir, "moz.jpg")
-			if _, _, code, err := reg.Run(reg.Path(toolCjpeg), cjpegArgs("80", out, workSrc)...); err == nil && code == 0 {
-				bestJPG, jpgPipe = out, "mozjpeg-q80"
-			}
-		}
+		bestJPG, jpgPipe, jpgMetric = sess.encode(sess.mozjpegSpec())
 	}
 	if bestJPG == "" {
 		bestJPG, jpgPipe = losslessJPEG(workSrc, tmpDir, reg)
@@ -730,7 +709,7 @@ func handleJPEG(origSrc, workSrc, destDir, stem, ext, tmpDir string, bytesIn int
 	outs = append(outs, commitOrKeep(origSrc, bestJPG, jpgDest, "jpeg", jpgPipe, bytesIn, jpgMetric, cfg.InPlace))
 
 	// 2. Photographic WebP + AVIF.
-	outs = append(outs, encodePhotoModern(workSrc, refPNG, destDir, stem, tmpDir, bytesIn, cfg, reg, threads)...)
+	outs = append(outs, encodePhotoModern(sess, destDir, stem, bytesIn, threads)...)
 	return outs
 }
 
@@ -759,89 +738,22 @@ func losslessJPEG(inFile, tmpDir string, reg *toolRegistry) (string, string) {
 	return bestPath, bestPipe
 }
 
-func encodePhotoModern(workSrc, refPNG, destDir, stem, tmpDir string, bytesIn int64, cfg Config, reg *toolRegistry, threads int) []OutputItem {
+func encodePhotoModern(sess *perceptualSession, destDir, stem string, bytesIn int64, threads int) []OutputItem {
 	var outs []OutputItem
 	webpDest := filepath.Join(destDir, stem+".webp")
 	avifDest := filepath.Join(destDir, stem+".avif")
 
 	var webpSize int64 = math.MaxInt64
-	if reg.Has(toolCwebp) {
-		m := "4"
-		if cfg.Max {
-			m = "6"
-		}
-		var bestW, pipe string
-		var metric float64
-		if cfg.Perceptual && refPNG != "" && reg.Has(toolDwebp) {
-			p, q, score, ok := searchPerceptual(55, 92, 4, cfg, reg, refPNG, func(q int) (string, string) {
-				out := filepath.Join(tmpDir, fmt.Sprintf("photo-q%d.webp", q))
-				args := []string{"-q", strconv.Itoa(q), "-m", m, "-quiet"}
-				if threads > 1 {
-					args = append(args, "-mt")
-				}
-				args = append(args, workSrc, "-o", out)
-				if _, _, code, err := reg.Run(reg.Path(toolCwebp), args...); err != nil || code != 0 {
-					return "", ""
-				}
-				dec := filepath.Join(tmpDir, fmt.Sprintf("photo-q%d-w.png", q))
-				if _, _, code, err := reg.Run(reg.Path(toolDwebp), "-quiet", out, "-o", dec); err != nil || code != 0 {
-					return out, ""
-				}
-				return out, dec
-			})
-			if ok {
-				bestW, pipe, metric = p, fmt.Sprintf("cwebp-q%d-m%s", q, m), score
-			}
-		}
-		if bestW == "" {
-			out := filepath.Join(tmpDir, "photo.webp")
-			args := []string{"-q", "80", "-m", m, "-quiet"}
-			if threads > 1 {
-				args = append(args, "-mt")
-			}
-			args = append(args, workSrc, "-o", out)
-			if _, _, code, err := reg.Run(reg.Path(toolCwebp), args...); err == nil && code == 0 {
-				bestW, pipe = out, "cwebp-q80-m"+m
-			}
-		}
+	if sess.reg.Has(toolCwebp) {
+		bestW, pipe, metric := sess.encode(sess.photoWebpSpec(threads))
 		if bestW != "" && fileSize(bestW) < math.MaxInt64 {
 			webpSize = fileSize(bestW)
 			outs = append(outs, commitNew(bestW, webpDest, "webp", pipe, bytesIn, metric))
 		}
 	}
 
-	if reg.Has(toolAvifenc) {
-		speed := "6"
-		if cfg.Max {
-			speed = "4"
-		}
-		var bestA, pipe string
-		var metric float64
-		if cfg.Perceptual && refPNG != "" && reg.Has(toolAvifdec) {
-			// Map unified q in [12, 42] to cq-level = 54 - q (higher q = lower cq = higher quality).
-			p, q, score, ok := searchPerceptual(12, 42, 4, cfg, reg, refPNG, func(q int) (string, string) {
-				cq := 54 - q
-				out := filepath.Join(tmpDir, fmt.Sprintf("photo-cq%d.avif", cq))
-				args := avifArgs(workSrc, out, speed, cq, threads)
-				if _, _, code, err := reg.Run(reg.Path(toolAvifenc), args...); err != nil || code != 0 {
-					return "", ""
-				}
-				dec := filepath.Join(tmpDir, fmt.Sprintf("photo-cq%d-a.png", cq))
-				if _, _, code, err := reg.Run(reg.Path(toolAvifdec), out, dec); err != nil || code != 0 {
-					return out, ""
-				}
-				return out, dec
-			})
-			if ok {
-				bestA, pipe, metric = p, fmt.Sprintf("avifenc-cq%d-s%s", 54-q, speed), score
-			}
-		}
-		if bestA == "" {
-			out := filepath.Join(tmpDir, "photo.avif")
-			if _, _, code, err := reg.Run(reg.Path(toolAvifenc), avifArgs(workSrc, out, speed, 24, threads)...); err == nil && code == 0 {
-				bestA, pipe = out, "avifenc-cq24-s"+speed
-			}
-		}
+	if sess.reg.Has(toolAvifenc) {
+		bestA, pipe, metric := sess.encode(sess.photoAvifSpec(threads))
 		if bestA != "" {
 			aSize := fileSize(bestA)
 			if aSize < math.MaxInt64 && aSize < webpSize {
@@ -901,114 +813,6 @@ func cwebpLosslessArgs(in, out string, zLevel, threads int) []string {
 		args = append(args, "-mt")
 	}
 	return append(args, in, "-o", out)
-}
-
-func avifArgs(in, out, speed string, cq, threads int) []string {
-	return []string{
-		"-s", speed,
-		"--jobs", strconv.Itoa(threads),
-		"--min", "0", "--max", "63",
-		"-a", "end-usage=q",
-		"-a", fmt.Sprintf("cq-level=%d", cq),
-		"-a", "tune=ssim",
-		in, out,
-	}
-}
-
-func decodeToPNG(src, outPNG string, reg *toolRegistry) string {
-	if strings.EqualFold(filepath.Ext(src), ".png") {
-		return src
-	}
-	if reg.Has(toolVipsthumbnail) {
-		if _, _, code, err := reg.Run(reg.Path(toolVipsthumbnail), src, "--size", "100000x>", "-o", outPNG); err == nil && code == 0 {
-			return outPNG
-		}
-	}
-	// shortcut: djpeg outputs PNM/BMP rather than PNG, so ssimulacra2/dssim needs vipsthumbnail for JPEG reference decoding.
-	return ""
-}
-
-func searchPerceptual(lo, hi, steps int, cfg Config, reg *toolRegistry, refPNG string, encode func(q int) (candPath, decPNG string)) (string, int, float64, bool) {
-	if !reg.Has(toolSsimulacra2) && !reg.Has(toolDssim) {
-		return "", 0, 0, false
-	}
-	// The guard above guarantees dssim is present when ssimulacra2 is not.
-	useDSSIM := !reg.Has(toolSsimulacra2)
-	target := cfg.Target
-	if useDSSIM && target >= 1.0 {
-		target = 0.005
-	}
-	eval := func(q int) (string, float64, bool) {
-		cand, dec := encode(q)
-		if cand == "" || dec == "" {
-			return "", 0, false
-		}
-		var stdout string
-		var code int
-		var err error
-		if useDSSIM {
-			stdout, _, code, err = reg.Run(reg.Path(toolDssim), refPNG, dec)
-		} else {
-			stdout, _, code, err = reg.Run(reg.Path(toolSsimulacra2), refPNG, dec)
-		}
-		if err != nil || code != 0 {
-			return "", 0, false
-		}
-		score, ok := parseMetric(stdout)
-		return cand, score, ok
-	}
-	return binarySearchQuality(lo, hi, steps, target, useDSSIM, eval)
-}
-
-func binarySearchQuality(lo, hi, steps int, target float64, lowerScoreIsBetter bool, eval func(q int) (string, float64, bool)) (string, int, float64, bool) {
-	var bestPath string
-	var bestQ int
-	var bestScore float64
-	found := false
-
-	var fallbackPath string
-	var fallbackQ int
-	var fallbackScore float64
-
-	for step := 0; step < steps && lo <= hi; step++ {
-		mid := (lo + hi) / 2
-		path, score, ok := eval(mid)
-		if !ok {
-			break
-		}
-		if fallbackPath == "" || mid > fallbackQ {
-			fallbackPath, fallbackQ, fallbackScore = path, mid, score
-		}
-		meets := score >= target
-		if lowerScoreIsBetter {
-			meets = score <= target
-		}
-		if meets {
-			bestPath, bestQ, bestScore, found = path, mid, score, true
-			hi = mid - 1
-		} else {
-			lo = mid + 1
-		}
-	}
-	if found {
-		return bestPath, bestQ, bestScore, true
-	}
-	if fallbackPath != "" {
-		return fallbackPath, fallbackQ, fallbackScore, true
-	}
-	return "", 0, 0, false
-}
-
-func parseMetric(out string) (float64, bool) {
-	fields := strings.Fields(out)
-	if len(fields) == 0 {
-		return 0, false
-	}
-	v, err := strconv.ParseFloat(fields[0], 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0, false
-	}
-	return v, true
 }
 
 func commitOrKeep(origSrc, candPath, destPath, format, pipe string, bytesIn int64, metric float64, inPlace bool) OutputItem {

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -127,5 +129,91 @@ func TestToolRegistryMissingAndLazyCjpegProbe(t *testing.T) {
 	rep := buildDoctorReport(reg)
 	if rep.LocalBin != "/fake/bin" || rep.CjpegSuitability != "suitable" || len(rep.Tools) != len(catalogueOrder) {
 		t.Fatalf("doctor report mismatch: %+v", rep)
+	}
+}
+
+func TestPerceptualSessionMemoizesRefAndInvertsAVIF(t *testing.T) {
+	t.Parallel()
+	tmpDir := t.TempDir()
+	src := filepath.Join(tmpDir, "photo.jpg")
+	_ = os.WriteFile(src, []byte("src"), 0o644)
+
+	var vipsCalls, dssimCalls int
+	var seenCQ []string
+	reg := newToolRegistry("", func(name string) (string, string) {
+		switch name {
+		case toolVipsthumbnail, toolCwebp, toolDwebp, toolAvifenc, toolAvifdec, toolDssim:
+			return "/fake/" + name, "env-override"
+		}
+		return "", "missing"
+	}, func(name string, args ...string) (string, string, int, error) {
+		tool := filepath.Base(name)
+		switch tool {
+		case toolVipsthumbnail:
+			vipsCalls++
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == "-o" {
+					_ = os.WriteFile(args[i+1], []byte("png"), 0o644)
+				}
+			}
+		case toolCwebp, toolDwebp:
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == "-o" {
+					_ = os.WriteFile(args[i+1], []byte("webp-or-png"), 0o644)
+				}
+			}
+		case toolAvifenc:
+			for _, a := range args {
+				if strings.HasPrefix(a, "cq-level=") {
+					seenCQ = append(seenCQ, strings.TrimPrefix(a, "cq-level="))
+				}
+			}
+			_ = os.WriteFile(args[len(args)-1], []byte("avif"), 0o644)
+		case toolAvifdec:
+			_ = os.WriteFile(args[len(args)-1], []byte("png"), 0o644)
+		case toolDssim:
+			dssimCalls++
+			// Target defaults from 82.0 to 0.005 under dssim; return <=0.005 only at q>=83 (webp) or cq<=27 (avif).
+			dec := filepath.Base(args[1])
+			score := "0.010"
+			if dec == "photo-q83-w.png" || dec == "photo-q80-w.png" || dec == "photo-cq27-a.png" {
+				score = "0.004"
+			}
+			return score + "\t" + args[1] + "\n", "", 0, nil
+		}
+		return "", "", 0, nil
+	})
+
+	sess := newPerceptualSession(Config{Perceptual: true, Target: 82.0}, reg, src, tmpDir)
+	wPath, wPipe, wMetric := sess.encode(sess.photoWebpSpec(1))
+	if wPath == "" || wPipe != "cwebp-q80-m4" || math.Abs(wMetric-0.004) > 1e-6 {
+		t.Fatalf("webp encode got (%q, %q, %v)", wPath, wPipe, wMetric)
+	}
+	aPath, aPipe, aMetric := sess.encode(sess.photoAvifSpec(1))
+	// Initial mid of [12, 42] is q=27 -> cq = 54 - 27 = 27.
+	if aPath == "" || aPipe != "avifenc-cq27-s6" || !slices.Contains(seenCQ, "27") || math.Abs(aMetric-0.004) > 1e-6 {
+		t.Fatalf("avif encode got (%q, %q, %v), seenCQ=%v", aPath, aPipe, aMetric, seenCQ)
+	}
+	if vipsCalls != 1 {
+		t.Fatalf("expected ref PNG to decode once across lanes, got %d vipsthumbnail calls", vipsCalls)
+	}
+	if dssimCalls == 0 {
+		t.Fatalf("expected dssim fallback when ssimulacra2 missing")
+	}
+
+	// Missing decoder triggers preset fallback (cq=24) without touching vipsthumbnail or dssim.
+	noDecReg := newToolRegistry("", func(name string) (string, string) {
+		if name == toolAvifenc || name == toolDssim {
+			return "/fake/" + name, "env-override"
+		}
+		return "", "missing"
+	}, func(name string, args ...string) (string, string, int, error) {
+		_ = os.WriteFile(args[len(args)-1], []byte("avif-preset"), 0o644)
+		return "", "", 0, nil
+	})
+	noDecSess := newPerceptualSession(Config{Perceptual: true, Target: 82.0}, noDecReg, src, t.TempDir())
+	pPath, pPipe, pMetric := noDecSess.encode(noDecSess.photoAvifSpec(1))
+	if pPath == "" || pPipe != "avifenc-cq24-s6" || pMetric != 0 {
+		t.Fatalf("preset fallback got (%q, %q, %v), want avifenc-cq24-s6", pPath, pPipe, pMetric)
 	}
 }
