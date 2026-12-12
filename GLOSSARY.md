@@ -27,3 +27,7 @@ _Avoid_: configuration, settings
 **Photographic PNG**:
 A PNG whose continuous-tone content cannot be palette-quantised while staying within the quality band required for graphic images. Detected operationally by the quantiser refusing the image.
 _Avoid_: photo-like, PNG photo
+
+**Catalogue**:
+The frozen per-platform mapping of external encoder tools to their official prebuilt download sources or distro fallback instructions.
+_Avoid_: tool list, registry, manifest
