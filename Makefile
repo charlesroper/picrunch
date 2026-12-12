@@ -1,7 +1,7 @@
 .PHONY: guards check check-fast check-release
 guards:
 	@test -z "$$(gofmt -l .)"
-	@! grep -rnwE 'routes?|tracks?' --include='*.go' .
+	@! grep -rniwE 'routes?|tracks?|photo[-_]?like' --include='*.go' .
 	@test "$$(awk '/^toolchain /{print $$2}' go.mod | sed 's/^go//')" = "$$(grep -o 'go-version: "[^"]*"' .github/workflows/ci.yml | head -1 | cut -d'"' -f2)"
 	go vet ./...
 

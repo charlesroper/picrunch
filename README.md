@@ -86,7 +86,7 @@ go build -o picrunch .
 make check
 ```
 
-`make check` runs gofmt, the glossary guard, vet and the test suite. `make check-fast` skips the real-encoder suite for a quick local gate. `make check-release` runs the release-pipeline tests.
+`make check` runs gofmt, the glossary guard, vet and the test suite. `make check-fast` skips the real-encoder suite for a quick local gate. `make check-release` runs the release-pipeline tests. To enable the repo's pre-push hook (`check-fast` plus release-binary staleness check), run `git config core.hooksPath .githooks` once per clone.
 
 To cut a release, commit the source, tag the release commit, then run the script:
 
