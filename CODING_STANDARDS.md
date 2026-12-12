@@ -25,3 +25,8 @@ only the judgement calls a reviewer must check.
   or presence behaviour must reflect the actual helper semantics
   (e.g. `atomicCommit`'s remove-and-retry fallback, `lookTool`'s
   directory skip). Read the helper before asserting its failure.
+- **Test the owning seam.** When a ticket says a command records or
+  writes X, the test must run that command and assert X. A fixture
+  that seeds X proves only the reader; for example, install a
+  multi-file tool and assert its version record lists the companion
+  files, rather than hand-seeding `files` to test uninstall.
