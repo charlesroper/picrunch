@@ -18,9 +18,8 @@ type qualityLaneSpec struct {
 	steps      int
 	presetQ    int
 	canDecode  func(reg *toolRegistry) bool
-	// Temp filenames (ref.png, jpg-q%d.png, photo-q%d-w.png, photo-cq%d-a.png)
-	// are keyed by blackbox_test.go's metricByCandidate fake.
-	candName func(q int) string
+	candName   func(q int) string
+	// Decoded temp names (jpg-q%d.png, photo-q%d-w.png, photo-cq%d-a.png) are keyed by blackbox_test.go's metricByCandidate.
 	decName  func(q int) string
 	encode   func(q int, out string) bool
 	decode   func(cand, outPNG string) bool
@@ -50,6 +49,7 @@ func newPerceptualSession(cfg Config, reg *toolRegistry, workSrc, tmpDir string)
 
 func (s *perceptualSession) ref() string {
 	s.refOnce.Do(func() {
+		// ref.png is asserted by blackbox_test.go's assertMetricCalls.
 		s.refPNG = decodeToPNG(s.workSrc, filepath.Join(s.tmpDir, "ref.png"), s.reg)
 	})
 	return s.refPNG
