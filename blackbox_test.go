@@ -26,14 +26,10 @@ import (
 	"testing"
 )
 
-// allToolNames derives the fake-tool set from discoverTools(), the tool
-// inventory, so a newly resolved encoder gets a fake automatically.
+// allToolNames derives the fake-tool set from catalogueOrder, the single
+// tool inventory, so a newly resolved encoder gets a fake automatically.
 func allToolNames() []string {
-	_, _, status := discoverTools()
-	names := make([]string, 0, len(status))
-	for name := range status {
-		names = append(names, name)
-	}
+	names := append([]string(nil), catalogueOrder...)
 	sort.Strings(names)
 	return names
 }
@@ -68,7 +64,15 @@ func exeName(name string) string {
 // temp cleaner (TestMain only removes the per-run build directory).
 func blackboxCacheDir() (string, bool) {
 	h := sha256.New()
-	files := []string{"main.go", "go.mod"}
+	var files []string
+	rootGo, _ := filepath.Glob("*.go")
+	for _, f := range rootGo {
+		if !strings.HasSuffix(f, "_test.go") {
+			files = append(files, f)
+		}
+	}
+	sort.Strings(files)
+	files = append(files, "go.mod")
 	fakeFiles, _ := filepath.Glob(filepath.Join("testdata", "fake", "*.go"))
 	sort.Strings(fakeFiles)
 	files = append(files, fakeFiles...)

@@ -11,16 +11,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"image"
-	"image/color"
-	"image/jpeg"
 	"io"
 	"io/fs"
 	"math"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -46,28 +42,6 @@ type Config struct {
 	MaxWidth   int
 	Jobs       int
 	DryRun     bool
-}
-
-type Tools struct {
-	Pngquant      string
-	Oxipng        string
-	Ect           string
-	Cwebp         string
-	Dwebp         string
-	Avifenc       string
-	Avifdec       string
-	Cjpeg         string
-	CjpegSuitable bool // set by probeCjpeg when a JPEG input needs the MozJPEG lane; false if missing/stock
-	Jpegtran      string
-	Cjxl          string
-	Vipsthumbnail string
-	Gifsicle      string
-	Gif2webp      string
-	Svgo          string
-	Ssimulacra2   string
-	Dssim         string
-	Icotool       string
-	Magick        string
 }
 
 type OutputItem struct {
@@ -101,7 +75,7 @@ type Summary struct {
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "doctor" {
-		runDoctor()
+		runDoctor(discoverToolRegistry(nil))
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "install" {
@@ -120,17 +94,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	tools, missing, _ := discoverTools()
-	// cjxl is optional (lossless JPEG only), so it is not core-missing for
-	// doctor, but a lossless manifest names it whenever it is absent.
-	if cfg.Lossless && tools.Cjxl == "" {
-		missing = append(missing, "cjxl")
-	}
-	// Likewise, a perceptual manifest names both metric tools when neither
-	// is present (the run then degrades to the fixed presets).
-	if cfg.Perceptual && tools.Ssimulacra2 == "" && tools.Dssim == "" {
-		missing = append(missing, "ssimulacra2", "dssim")
-	}
+	reg := discoverToolRegistry(nil)
+	missing := reg.MissingFor(cfg)
 	files, baseDir, err := collectFiles(cfg.InPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "picrunch: %v\n", err)
@@ -141,27 +106,15 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Probe cjpeg once per run, only when a JPEG input needs the MozJPEG
-	// lane: never under -lossless (no lossy step runs) or -dry-run
-	// (nothing encodes).
-	if !cfg.Lossless && !cfg.DryRun {
-		for _, f := range files {
-			if ext := strings.ToLower(filepath.Ext(f)); ext == ".jpg" || ext == ".jpeg" {
-				tools.CjpegSuitable = cjpegSuitability(tools.Cjpeg) == "suitable"
-				break
-			}
-		}
-	}
-
 	workers, encThreads := calcParallelism(len(files), runtime.NumCPU(), cfg.Jobs)
 	results := make([]FileResult, len(files))
-	collisions := collisionErrors(files, baseDir, cfg, tools)
+	collisions := collisionErrors(files, baseDir, cfg, reg)
 	process := func(i int, f string) {
 		if msg, hit := collisions[i]; hit {
 			results[i] = FileResult{Source: f, BytesIn: fileSizeOrZero(f), Outputs: []OutputItem{}, Error: msg}
 			return
 		}
-		results[i] = processFile(f, baseDir, cfg, tools, encThreads)
+		results[i] = processFile(f, baseDir, cfg, reg, encThreads)
 	}
 
 	if workers == 1 {
@@ -306,195 +259,6 @@ func modeName(cfg Config) string {
 	}
 }
 
-type ToolStatus struct {
-	Path   string `json:"path,omitempty"`
-	Source string `json:"source"`
-}
-
-// toolDirEnv overrides the tool directory (first in lookup order).
-const toolDirEnv = "PICRUNCH_BIN_DIR"
-
-type toolDir struct{ path, source string }
-
-// userToolDir is the per-user tool directory under the OS user-config
-// location: where install downloads tools, outside the skill folder so
-// skill updates cannot clobber them.
-func userToolDir() (string, bool) {
-	cfg, err := os.UserConfigDir()
-	if err != nil || cfg == "" {
-		return "", false
-	}
-	return filepath.Join(cfg, "picrunch", "tools"), true
-}
-
-// installTargetDir is where install writes: the $PICRUNCH_BIN_DIR override
-// when set, else the per-user tool directory, else bin/ beside the
-// executable.
-func installTargetDir() string {
-	if dir := os.Getenv(toolDirEnv); dir != "" {
-		return dir
-	}
-	if dir, ok := userToolDir(); ok {
-		return dir
-	}
-	if exe, err := os.Executable(); err == nil {
-		return filepath.Join(filepath.Dir(exe), "bin")
-	}
-	return "tools"
-}
-
-// toolDirs lists the tool directories tried in order, before system PATH:
-// the $PICRUNCH_BIN_DIR override, then the per-user tool directory, then
-// bin/ beside the executable.
-func toolDirs() []toolDir {
-	var dirs []toolDir
-	if dir := os.Getenv(toolDirEnv); dir != "" {
-		dirs = append(dirs, toolDir{dir, "env-override"})
-	}
-	if dir, ok := userToolDir(); ok {
-		dirs = append(dirs, toolDir{dir, "user-tools"})
-	}
-	if exe, err := os.Executable(); err == nil {
-		dirs = append(dirs, toolDir{filepath.Join(filepath.Dir(exe), "bin"), "local-bin"})
-	}
-	return dirs
-}
-
-func lookTool(dirs []toolDir, name string) (string, string) {
-	for _, d := range dirs {
-		candidates := []string{filepath.Join(d.path, name)}
-		if runtime.GOOS == "windows" {
-			candidates = append([]string{filepath.Join(d.path, name+".exe")}, candidates...)
-		}
-		for _, c := range candidates {
-			if st, err := os.Stat(c); err == nil && !st.IsDir() {
-				return c, d.source
-			}
-		}
-	}
-	if p, err := exec.LookPath(name); err == nil {
-		return p, "system-path"
-	}
-	return "", "missing"
-}
-
-func discoverTools() (Tools, []string, map[string]ToolStatus) {
-	dirs := toolDirs()
-	status := make(map[string]ToolStatus)
-	look := func(name string) string {
-		p, src := lookTool(dirs, name)
-		status[name] = ToolStatus{Path: p, Source: src}
-		return p
-	}
-	t := Tools{
-		Pngquant:      look("pngquant"),
-		Oxipng:        look("oxipng"),
-		Ect:           look("ect"),
-		Cwebp:         look("cwebp"),
-		Dwebp:         look("dwebp"),
-		Avifenc:       look("avifenc"),
-		Avifdec:       look("avifdec"),
-		Cjpeg:         look("cjpeg"),
-		Jpegtran:      look("jpegtran"),
-		Cjxl:          look("cjxl"),
-		Vipsthumbnail: look("vipsthumbnail"),
-		Gifsicle:      look("gifsicle"),
-		Gif2webp:      look("gif2webp"),
-		Svgo:          look("svgo"),
-		Ssimulacra2:   look("ssimulacra2"),
-		Dssim:         look("dssim"),
-		Icotool:       look("icotool"),
-		Magick:        look("magick"),
-	}
-	var missing []string
-	for _, name := range []string{"pngquant", "oxipng", "cwebp", "avifenc", "cjpeg", "jpegtran"} {
-		if status[name].Source == "missing" {
-			missing = append(missing, name)
-		}
-	}
-	return t, missing, status
-}
-
-// cjpegArgs is the MozJPEG lane's argument shape, shared by the probe, the
-// quality-80 path, and the perceptual search so they cannot drift apart.
-func cjpegArgs(quality, out, in string) []string {
-	return []string{"-quality", quality, "-progressive", "-outfile", out, in}
-}
-
-// probeCjpeg reports whether the cjpeg at path is suitable for the lossy
-// JPEG lane. Detection method (also documented in -h): encode a tiny JPEG
-// with the lane's own arguments. A MozJPEG cjpeg accepting JPEG input
-// succeeds; stock libjpeg cjpeg only accepts PPM/BMP/GIF/Targa input and
-// rejects JPEG. Any probe failure (including a binary that cannot run)
-// reports stock: the lane cannot use such a cjpeg either way.
-func probeCjpeg(path string) bool {
-	dir, err := os.MkdirTemp("", "picrunch-cjpeg-probe-*")
-	if err != nil {
-		return false
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	src := filepath.Join(dir, "probe.jpg")
-	f, err := os.Create(src)
-	if err != nil {
-		return false
-	}
-	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
-	img.Set(0, 0, color.White)
-	if err := jpeg.Encode(f, img, nil); err != nil {
-		_ = f.Close()
-		return false
-	}
-	if err := f.Close(); err != nil {
-		return false
-	}
-	out := filepath.Join(dir, "probe-out.jpg")
-	_, _, code, err := runCmd(path, cjpegArgs("80", out, src)...)
-	return err == nil && code == 0 && fileSize(out) != math.MaxInt64
-}
-
-func cjpegSuitability(path string) string {
-	switch {
-	case path == "":
-		return "missing"
-	case probeCjpeg(path):
-		return "suitable"
-	default:
-		return "stock"
-	}
-}
-
-func runDoctor() {
-	_, missing, status := discoverTools()
-	binDir := ""
-	if dirs := toolDirs(); len(dirs) > 0 {
-		binDir = dirs[0].path
-	}
-	report := struct {
-		Version     string                `json:"version"`
-		OS          string                `json:"os"`
-		Arch        string                `json:"arch"`
-		Cores       int                   `json:"cores"`
-		LocalBin    string                `json:"local_bin"`
-		MissingCore []string              `json:"missing_core,omitempty"`
-		Tools       map[string]ToolStatus `json:"tools"`
-		// CjpegSuitability: "suitable" (MozJPEG, accepts JPEG input),
-		// "stock" (stock libjpeg cjpeg), or "missing". See probeCjpeg.
-		CjpegSuitability string `json:"cjpeg_suitability"`
-	}{
-		Version:          version,
-		OS:               runtime.GOOS,
-		Arch:             runtime.GOARCH,
-		Cores:            runtime.NumCPU(),
-		LocalBin:         binDir,
-		MissingCore:      missing,
-		Tools:            status,
-		CjpegSuitability: cjpegSuitability(status["cjpeg"].Path),
-	}
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(report)
-}
-
 func calcParallelism(fileCount, cores, reqJobs int) (workers, encThreads int) {
 	if cores < 1 {
 		cores = 1
@@ -587,7 +351,7 @@ func destDirFor(src, baseDir string, cfg Config) (string, error) {
 // mode and available tools, before any encoder runs. PNG includes the
 // AVIF Variant: whether the quantiser refuses the image (exit 99) is
 // only known after pngquant runs, so preflight must assume it may.
-func plannedTargets(src, baseDir string, cfg Config, t Tools) []string {
+func plannedTargets(src, baseDir string, cfg Config, reg *toolRegistry) []string {
 	destDir, err := destDirFor(src, baseDir, cfg)
 	if err != nil {
 		return nil
@@ -599,35 +363,35 @@ func plannedTargets(src, baseDir string, cfg Config, t Tools) []string {
 	switch ext {
 	case ".png":
 		targets = append(targets, join(stem+".png"))
-		if t.Cwebp != "" {
+		if reg.Has(toolCwebp) {
 			targets = append(targets, join(stem+".webp"))
 		}
-		if !cfg.Lossless && t.Pngquant != "" && t.Avifenc != "" {
+		if !cfg.Lossless && reg.Has(toolPngquant) && reg.Has(toolAvifenc) {
 			targets = append(targets, join(stem+".avif"))
 		}
 	case ".jpg", ".jpeg":
 		targets = append(targets, join(stem+ext))
 		if cfg.Lossless {
-			if t.Cjxl != "" {
+			if reg.Has(toolCjxl) {
 				targets = append(targets, join(stem+".jxl"))
 			}
 		} else {
-			if t.Cwebp != "" {
+			if reg.Has(toolCwebp) {
 				targets = append(targets, join(stem+".webp"))
 			}
-			if t.Avifenc != "" {
+			if reg.Has(toolAvifenc) {
 				targets = append(targets, join(stem+".avif"))
 			}
 		}
 	case ".gif":
-		if t.Gifsicle != "" {
+		if reg.Has(toolGifsicle) {
 			targets = append(targets, join(stem+".gif"))
 		}
-		if !cfg.Lossless && t.Gif2webp != "" {
+		if !cfg.Lossless && reg.Has(toolGif2webp) {
 			targets = append(targets, join(stem+".webp"))
 		}
 	case ".svg":
-		if t.Svgo != "" {
+		if reg.Has(toolSvgo) {
 			targets = append(targets, join(stem+".svg"))
 		}
 	case ".ico":
@@ -641,11 +405,11 @@ func plannedTargets(src, baseDir string, cfg Config, t Tools) []string {
 // so same-stem sources cannot overwrite each other on case-insensitive
 // filesystems either. Preflight also applies under -dry-run: nothing is
 // written either way, and would-be collisions are reported up front.
-func collisionErrors(files []string, baseDir string, cfg Config, t Tools) map[int]string {
+func collisionErrors(files []string, baseDir string, cfg Config, reg *toolRegistry) map[int]string {
 	planned := make([][]string, len(files))
 	byTarget := map[string][]int{}
 	for i, f := range files {
-		planned[i] = plannedTargets(f, baseDir, cfg, t)
+		planned[i] = plannedTargets(f, baseDir, cfg, reg)
 		for _, tgt := range planned[i] {
 			key := strings.ToLower(filepath.Clean(tgt))
 			byTarget[key] = append(byTarget[key], i)
@@ -671,7 +435,7 @@ func collisionErrors(files []string, baseDir string, cfg Config, t Tools) map[in
 	return errs
 }
 
-func processFile(src, baseDir string, cfg Config, tools Tools, encThreads int) FileResult {
+func processFile(src, baseDir string, cfg Config, reg *toolRegistry, encThreads int) FileResult {
 	res := FileResult{
 		Source:  src,
 		BytesIn: fileSizeOrZero(src),
@@ -707,9 +471,9 @@ func processFile(src, baseDir string, cfg Config, tools Tools, encThreads int) F
 	defer os.RemoveAll(tmpDir)
 
 	workSrc := src
-	if cfg.MaxWidth > 0 && ext != ".svg" && ext != ".gif" && ext != ".ico" && tools.Vipsthumbnail != "" {
+	if cfg.MaxWidth > 0 && ext != ".svg" && ext != ".gif" && ext != ".ico" && reg.Has(toolVipsthumbnail) {
 		resized := filepath.Join(tmpDir, "resized"+ext)
-		_, _, code, err := runCmd(tools.Vipsthumbnail, src, "--size", fmt.Sprintf("%dx>", cfg.MaxWidth), "-o", resized)
+		_, _, code, err := reg.Run(reg.Path(toolVipsthumbnail), src, "--size", fmt.Sprintf("%dx>", cfg.MaxWidth), "-o", resized)
 		if err == nil && code == 0 && fileSize(resized) < math.MaxInt64 {
 			workSrc = resized
 		}
@@ -717,15 +481,15 @@ func processFile(src, baseDir string, cfg Config, tools Tools, encThreads int) F
 
 	switch ext {
 	case ".png":
-		res.Outputs = handlePNG(src, workSrc, destDir, stem, tmpDir, res.BytesIn, cfg, tools, encThreads)
+		res.Outputs = handlePNG(src, workSrc, destDir, stem, tmpDir, res.BytesIn, cfg, reg, encThreads)
 	case ".jpg", ".jpeg":
-		res.Outputs = handleJPEG(src, workSrc, destDir, stem, ext, tmpDir, res.BytesIn, cfg, tools, encThreads)
+		res.Outputs = handleJPEG(src, workSrc, destDir, stem, ext, tmpDir, res.BytesIn, cfg, reg, encThreads)
 	case ".gif":
-		res.Outputs = handleGIF(src, workSrc, destDir, stem, tmpDir, res.BytesIn, cfg, tools)
+		res.Outputs = handleGIF(src, workSrc, destDir, stem, tmpDir, res.BytesIn, cfg, reg)
 	case ".svg":
-		res.Outputs = handleSVG(src, destDir, stem, tmpDir, res.BytesIn, cfg, tools)
+		res.Outputs = handleSVG(src, destDir, stem, tmpDir, res.BytesIn, cfg, reg)
 	case ".ico":
-		res.Outputs = handleICO(src, destDir, stem, tmpDir, res.BytesIn, cfg, tools, encThreads)
+		res.Outputs = handleICO(src, destDir, stem, tmpDir, res.BytesIn, cfg, reg, encThreads)
 	}
 	if res.Outputs == nil {
 		res.Outputs = []OutputItem{}
@@ -733,19 +497,19 @@ func processFile(src, baseDir string, cfg Config, tools Tools, encThreads int) F
 	return res
 }
 
-func handlePNG(origSrc, workSrc, destDir, stem, tmpDir string, bytesIn int64, cfg Config, t Tools, threads int) []OutputItem {
+func handlePNG(origSrc, workSrc, destDir, stem, tmpDir string, bytesIn int64, cfg Config, reg *toolRegistry, threads int) []OutputItem {
 	var outs []OutputItem
 	pngDest := filepath.Join(destDir, stem+".png")
 	webpDest := filepath.Join(destDir, stem+".webp")
 
 	if cfg.Lossless {
-		bestPNG, pipe := losslessPNG(workSrc, tmpDir, t, threads, true)
+		bestPNG, pipe := losslessPNG(workSrc, tmpDir, reg, threads, true)
 		outs = append(outs, commitOrKeep(origSrc, bestPNG, pngDest, "png", pipe, bytesIn, 0, cfg.InPlace))
 
-		if t.Cwebp != "" {
+		if reg.Has(toolCwebp) {
 			wOut := filepath.Join(tmpDir, "lossless.webp")
 			args := cwebpLosslessArgs(workSrc, wOut, 9, threads)
-			if _, _, code, err := runCmd(t.Cwebp, args...); err == nil && code == 0 && fileSize(wOut) < math.MaxInt64 {
+			if _, _, code, err := reg.Run(reg.Path(toolCwebp), args...); err == nil && code == 0 && fileSize(wOut) < math.MaxInt64 {
 				outs = append(outs, commitNew(wOut, webpDest, "webp", "cwebp-lossless-z9", bytesIn, 0))
 			}
 		}
@@ -760,21 +524,21 @@ func handlePNG(origSrc, workSrc, destDir, stem, tmpDir string, bytesIn int64, cf
 	}
 
 	var bestPNG, pngPipe string
-	if t.Pngquant != "" {
+	if reg.Has(toolPngquant) {
 		pqOut := filepath.Join(tmpDir, "pq.png")
-		_, _, code, err := runCmd(t.Pngquant, "--quality=65-85", "--speed", pqSpeed, "--force", "--output", pqOut, "--", workSrc)
+		_, _, code, err := reg.Run(reg.Path(toolPngquant), "--quality=65-85", "--speed", pqSpeed, "--force", "--output", pqOut, "--", workSrc)
 		if code == 99 {
 			photoLike = true
 		} else if err == nil && code == 0 && fileSize(pqOut) < math.MaxInt64 {
 			bestPNG, pngPipe = pqOut, "pngquant"
 			// Also test --nofs for flat graphics and keep whichever is smaller.
 			pqNoFS := filepath.Join(tmpDir, "pq-nofs.png")
-			if _, _, c2, e2 := runCmd(t.Pngquant, "--nofs", "--quality=65-85", "--speed", pqSpeed, "--force", "--output", pqNoFS, "--", workSrc); e2 == nil && c2 == 0 {
+			if _, _, c2, e2 := reg.Run(reg.Path(toolPngquant), "--nofs", "--quality=65-85", "--speed", pqSpeed, "--force", "--output", pqNoFS, "--", workSrc); e2 == nil && c2 == 0 {
 				if fileSize(pqNoFS) < fileSize(bestPNG) {
 					bestPNG, pngPipe = pqNoFS, "pngquant-nofs"
 				}
 			}
-			optPNG, optPipe := losslessPNG(bestPNG, tmpDir, t, threads, cfg.Max)
+			optPNG, optPipe := losslessPNG(bestPNG, tmpDir, reg, threads, cfg.Max)
 			if optPNG != "" && fileSize(optPNG) <= fileSize(bestPNG) {
 				bestPNG = optPNG
 				pngPipe = pngPipe + "+" + optPipe
@@ -783,18 +547,18 @@ func handlePNG(origSrc, workSrc, destDir, stem, tmpDir string, bytesIn int64, cf
 	}
 
 	if bestPNG == "" {
-		bestPNG, pngPipe = losslessPNG(workSrc, tmpDir, t, threads, cfg.Max)
+		bestPNG, pngPipe = losslessPNG(workSrc, tmpDir, reg, threads, cfg.Max)
 	}
 	outs = append(outs, commitOrKeep(origSrc, bestPNG, pngDest, "png", pngPipe, bytesIn, 0, cfg.InPlace))
 
 	if photoLike {
 		// Photographic PNG: emit photographic WebP + AVIF.
-		outs = append(outs, encodePhotoModern(workSrc, workSrc, destDir, stem, tmpDir, bytesIn, cfg, t, threads)...)
+		outs = append(outs, encodePhotoModern(workSrc, workSrc, destDir, stem, tmpDir, bytesIn, cfg, reg, threads)...)
 		return outs
 	}
 
 	// Non-photo PNG: race quantised -> lossless WebP, near-lossless WebP and pure lossless WebP.
-	if t.Cwebp != "" {
+	if reg.Has(toolCwebp) {
 		zLevel := 6
 		if cfg.Max {
 			zLevel = 9
@@ -811,14 +575,14 @@ func handlePNG(origSrc, workSrc, destDir, stem, tmpDir string, bytesIn int64, cf
 		}
 
 		// Lane 1: pngquant --nofs -> cwebp -lossless
-		if t.Pngquant != "" {
+		if reg.Has(toolPngquant) {
 			qSrc := filepath.Join(tmpDir, "pq-nofs.png")
 			if fileSize(qSrc) == math.MaxInt64 {
-				_, _, _, _ = runCmd(t.Pngquant, "--nofs", "--quality=65-85", "--speed", pqSpeed, "--force", "--output", qSrc, "--", workSrc)
+				_, _, _, _ = reg.Run(reg.Path(toolPngquant), "--nofs", "--quality=65-85", "--speed", pqSpeed, "--force", "--output", qSrc, "--", workSrc)
 			}
 			if fileSize(qSrc) < math.MaxInt64 {
 				w1 := filepath.Join(tmpDir, "pq-lossless.webp")
-				if _, _, code, err := runCmd(t.Cwebp, cwebpLosslessArgs(qSrc, w1, zLevel, threads)...); err == nil && code == 0 {
+				if _, _, code, err := reg.Run(reg.Path(toolCwebp), cwebpLosslessArgs(qSrc, w1, zLevel, threads)...); err == nil && code == 0 {
 					consider(w1, fmt.Sprintf("pngquant-nofs+cwebp-lossless-z%d", zLevel))
 				}
 			}
@@ -831,13 +595,13 @@ func handlePNG(origSrc, workSrc, destDir, stem, tmpDir string, bytesIn int64, cf
 			nlArgs = append(nlArgs, "-mt")
 		}
 		nlArgs = append(nlArgs, workSrc, "-o", w2)
-		if _, _, code, err := runCmd(t.Cwebp, nlArgs...); err == nil && code == 0 {
+		if _, _, code, err := reg.Run(reg.Path(toolCwebp), nlArgs...); err == nil && code == 0 {
 			consider(w2, fmt.Sprintf("cwebp-near-lossless-z%d", zLevel))
 		}
 
 		// Lane 3: pure cwebp -lossless
 		w3 := filepath.Join(tmpDir, "pure.webp")
-		if _, _, code, err := runCmd(t.Cwebp, cwebpLosslessArgs(workSrc, w3, zLevel, threads)...); err == nil && code == 0 {
+		if _, _, code, err := reg.Run(reg.Path(toolCwebp), cwebpLosslessArgs(workSrc, w3, zLevel, threads)...); err == nil && code == 0 {
 			consider(w3, fmt.Sprintf("cwebp-lossless-z%d", zLevel))
 		}
 
@@ -848,12 +612,12 @@ func handlePNG(origSrc, workSrc, destDir, stem, tmpDir string, bytesIn int64, cf
 	return outs
 }
 
-func losslessPNG(inFile, tmpDir string, t Tools, threads int, thorough bool) (string, string) {
+func losslessPNG(inFile, tmpDir string, reg *toolRegistry, threads int, thorough bool) (string, string) {
 	bestPath := ""
 	bestPipe := ""
 	bestSize := int64(math.MaxInt64)
 
-	if t.Oxipng != "" {
+	if reg.Has(toolOxipng) {
 		oxiOut := filepath.Join(tmpDir, "oxi.png")
 		args := []string{"--strip", "safe", "-t", strconv.Itoa(threads), "--out", oxiOut}
 		if thorough {
@@ -862,14 +626,14 @@ func losslessPNG(inFile, tmpDir string, t Tools, threads int, thorough bool) (st
 			args = append([]string{"-o", "2"}, args...)
 		}
 		args = append(args, inFile)
-		if _, _, code, err := runCmd(t.Oxipng, args...); err == nil && code == 0 {
+		if _, _, code, err := reg.Run(reg.Path(toolOxipng), args...); err == nil && code == 0 {
 			if sz := fileSize(oxiOut); sz < bestSize {
 				bestSize, bestPath, bestPipe = sz, oxiOut, "oxipng"
 			}
 		}
 	}
 
-	if t.Ect != "" {
+	if reg.Has(toolEct) {
 		ectLevel := "-3"
 		ectTag := "ect-3"
 		if thorough {
@@ -882,7 +646,7 @@ func losslessPNG(inFile, tmpDir string, t Tools, threads int, thorough bool) (st
 			srcForEct = bestPath
 		}
 		if err := copyFile(srcForEct, ectCopy); err == nil {
-			if _, _, code, err := runCmd(t.Ect, ectLevel, "-strip", "-quiet", ectCopy); err == nil && code == 0 {
+			if _, _, code, err := reg.Run(reg.Path(toolEct), ectLevel, "-strip", "-quiet", ectCopy); err == nil && code == 0 {
 				if sz := fileSize(ectCopy); sz < bestSize {
 					bestSize, bestPath = sz, ectCopy
 					if bestPipe != "" {
@@ -897,18 +661,18 @@ func losslessPNG(inFile, tmpDir string, t Tools, threads int, thorough bool) (st
 	return bestPath, bestPipe
 }
 
-func handleJPEG(origSrc, workSrc, destDir, stem, ext, tmpDir string, bytesIn int64, cfg Config, t Tools, threads int) []OutputItem {
+func handleJPEG(origSrc, workSrc, destDir, stem, ext, tmpDir string, bytesIn int64, cfg Config, reg *toolRegistry, threads int) []OutputItem {
 	var outs []OutputItem
 	jpgDest := filepath.Join(destDir, stem+ext)
 
 	if cfg.Lossless {
-		bestPath, pipe := losslessJPEG(workSrc, tmpDir, t)
+		bestPath, pipe := losslessJPEG(workSrc, tmpDir, reg)
 		outs = append(outs, commitOrKeep(origSrc, bestPath, jpgDest, "jpeg", pipe, bytesIn, 0, cfg.InPlace))
 		// Lossless JPEG XL transcode Variant, only when strictly smaller
 		// (commitNew enforces the rule against the source size).
-		if t.Cjxl != "" {
+		if reg.Has(toolCjxl) {
 			jxlOut := filepath.Join(tmpDir, "lossless.jxl")
-			if _, _, code, err := runCmd(t.Cjxl, "--lossless_jpeg=1", workSrc, jxlOut); err == nil && code == 0 && fileSize(jxlOut) < math.MaxInt64 {
+			if _, _, code, err := reg.Run(reg.Path(toolCjxl), "--lossless_jpeg=1", workSrc, jxlOut); err == nil && code == 0 && fileSize(jxlOut) < math.MaxInt64 {
 				outs = append(outs, commitNew(jxlOut, filepath.Join(destDir, stem+".jxl"), "jxl", "cjxl-lossless", bytesIn, 0))
 			}
 		}
@@ -917,22 +681,22 @@ func handleJPEG(origSrc, workSrc, destDir, stem, ext, tmpDir string, bytesIn int
 
 	// Decode reference PNG once if perceptual search is requested and a metric tool exists.
 	var refPNG string
-	if cfg.Perceptual && (t.Ssimulacra2 != "" || t.Dssim != "") {
-		refPNG = decodeToPNG(workSrc, filepath.Join(tmpDir, "ref.png"), t)
+	if cfg.Perceptual && (reg.Has(toolSsimulacra2) || reg.Has(toolDssim)) {
+		refPNG = decodeToPNG(workSrc, filepath.Join(tmpDir, "ref.png"), reg)
 	}
 
 	// 1. Optimised JPEG (suitable MozJPEG cjpeg, else the lossless
 	// jpegtran/ect race below, whose pipeline name reports the path taken).
 	var bestJPG, jpgPipe string
 	var jpgMetric float64
-	if t.Cjpeg != "" && t.CjpegSuitable {
+	if reg.Has(toolCjpeg) && reg.CjpegSuitable() {
 		if cfg.Perceptual && refPNG != "" {
-			p, q, score, ok := searchPerceptual(55, 92, 4, cfg, t, refPNG, func(q int) (string, string) {
+			p, q, score, ok := searchPerceptual(55, 92, 4, cfg, reg, refPNG, func(q int) (string, string) {
 				out := filepath.Join(tmpDir, fmt.Sprintf("jpg-q%d.jpg", q))
-				if _, _, code, err := runCmd(t.Cjpeg, cjpegArgs(strconv.Itoa(q), out, workSrc)...); err != nil || code != 0 {
+				if _, _, code, err := reg.Run(reg.Path(toolCjpeg), cjpegArgs(strconv.Itoa(q), out, workSrc)...); err != nil || code != 0 {
 					return "", ""
 				}
-				dec := decodeToPNG(out, filepath.Join(tmpDir, fmt.Sprintf("jpg-q%d.png", q)), t)
+				dec := decodeToPNG(out, filepath.Join(tmpDir, fmt.Sprintf("jpg-q%d.png", q)), reg)
 				return out, dec
 			})
 			if ok {
@@ -941,21 +705,21 @@ func handleJPEG(origSrc, workSrc, destDir, stem, ext, tmpDir string, bytesIn int
 		}
 		if bestJPG == "" {
 			out := filepath.Join(tmpDir, "moz.jpg")
-			if _, _, code, err := runCmd(t.Cjpeg, cjpegArgs("80", out, workSrc)...); err == nil && code == 0 {
+			if _, _, code, err := reg.Run(reg.Path(toolCjpeg), cjpegArgs("80", out, workSrc)...); err == nil && code == 0 {
 				bestJPG, jpgPipe = out, "mozjpeg-q80"
 			}
 		}
 	}
 	if bestJPG == "" {
-		bestJPG, jpgPipe = losslessJPEG(workSrc, tmpDir, t)
-	} else if t.Ect != "" {
+		bestJPG, jpgPipe = losslessJPEG(workSrc, tmpDir, reg)
+	} else if reg.Has(toolEct) {
 		ectLevel, ectTag := "-3", "ect-3"
 		if cfg.Max {
 			ectLevel, ectTag = "-9", "ect-9"
 		}
 		ectCopy := filepath.Join(tmpDir, "post-ect.jpg")
 		if err := copyFile(bestJPG, ectCopy); err == nil {
-			if _, _, code, err := runCmd(t.Ect, ectLevel, "-strip", "-quiet", ectCopy); err == nil && code == 0 {
+			if _, _, code, err := reg.Run(reg.Path(toolEct), ectLevel, "-strip", "-quiet", ectCopy); err == nil && code == 0 {
 				if fileSize(ectCopy) < fileSize(bestJPG) {
 					bestJPG = ectCopy
 					jpgPipe = jpgPipe + "+" + ectTag
@@ -966,26 +730,26 @@ func handleJPEG(origSrc, workSrc, destDir, stem, ext, tmpDir string, bytesIn int
 	outs = append(outs, commitOrKeep(origSrc, bestJPG, jpgDest, "jpeg", jpgPipe, bytesIn, jpgMetric, cfg.InPlace))
 
 	// 2. Photographic WebP + AVIF.
-	outs = append(outs, encodePhotoModern(workSrc, refPNG, destDir, stem, tmpDir, bytesIn, cfg, t, threads)...)
+	outs = append(outs, encodePhotoModern(workSrc, refPNG, destDir, stem, tmpDir, bytesIn, cfg, reg, threads)...)
 	return outs
 }
 
-func losslessJPEG(inFile, tmpDir string, t Tools) (string, string) {
+func losslessJPEG(inFile, tmpDir string, reg *toolRegistry) (string, string) {
 	bestPath, bestPipe := "", ""
 	bestSize := int64(math.MaxInt64)
 
-	if t.Jpegtran != "" {
+	if reg.Has(toolJpegtran) {
 		out := filepath.Join(tmpDir, "jt.jpg")
-		if _, _, code, err := runCmd(t.Jpegtran, "-copy", "none", "-optimize", "-progressive", "-outfile", out, inFile); err == nil && code == 0 {
+		if _, _, code, err := reg.Run(reg.Path(toolJpegtran), "-copy", "none", "-optimize", "-progressive", "-outfile", out, inFile); err == nil && code == 0 {
 			if sz := fileSize(out); sz < bestSize {
 				bestSize, bestPath, bestPipe = sz, out, "jpegtran"
 			}
 		}
 	}
-	if t.Ect != "" {
+	if reg.Has(toolEct) {
 		ectCopy := filepath.Join(tmpDir, "ect.jpg")
 		if err := copyFile(inFile, ectCopy); err == nil {
-			if _, _, code, err := runCmd(t.Ect, "-9", "-strip", "-quiet", ectCopy); err == nil && code == 0 {
+			if _, _, code, err := reg.Run(reg.Path(toolEct), "-9", "-strip", "-quiet", ectCopy); err == nil && code == 0 {
 				if sz := fileSize(ectCopy); sz < bestSize {
 					bestSize, bestPath, bestPipe = sz, ectCopy, "ect-9"
 				}
@@ -995,32 +759,32 @@ func losslessJPEG(inFile, tmpDir string, t Tools) (string, string) {
 	return bestPath, bestPipe
 }
 
-func encodePhotoModern(workSrc, refPNG, destDir, stem, tmpDir string, bytesIn int64, cfg Config, t Tools, threads int) []OutputItem {
+func encodePhotoModern(workSrc, refPNG, destDir, stem, tmpDir string, bytesIn int64, cfg Config, reg *toolRegistry, threads int) []OutputItem {
 	var outs []OutputItem
 	webpDest := filepath.Join(destDir, stem+".webp")
 	avifDest := filepath.Join(destDir, stem+".avif")
 
 	var webpSize int64 = math.MaxInt64
-	if t.Cwebp != "" {
+	if reg.Has(toolCwebp) {
 		m := "4"
 		if cfg.Max {
 			m = "6"
 		}
 		var bestW, pipe string
 		var metric float64
-		if cfg.Perceptual && refPNG != "" && t.Dwebp != "" {
-			p, q, score, ok := searchPerceptual(55, 92, 4, cfg, t, refPNG, func(q int) (string, string) {
+		if cfg.Perceptual && refPNG != "" && reg.Has(toolDwebp) {
+			p, q, score, ok := searchPerceptual(55, 92, 4, cfg, reg, refPNG, func(q int) (string, string) {
 				out := filepath.Join(tmpDir, fmt.Sprintf("photo-q%d.webp", q))
 				args := []string{"-q", strconv.Itoa(q), "-m", m, "-quiet"}
 				if threads > 1 {
 					args = append(args, "-mt")
 				}
 				args = append(args, workSrc, "-o", out)
-				if _, _, code, err := runCmd(t.Cwebp, args...); err != nil || code != 0 {
+				if _, _, code, err := reg.Run(reg.Path(toolCwebp), args...); err != nil || code != 0 {
 					return "", ""
 				}
 				dec := filepath.Join(tmpDir, fmt.Sprintf("photo-q%d-w.png", q))
-				if _, _, code, err := runCmd(t.Dwebp, "-quiet", out, "-o", dec); err != nil || code != 0 {
+				if _, _, code, err := reg.Run(reg.Path(toolDwebp), "-quiet", out, "-o", dec); err != nil || code != 0 {
 					return out, ""
 				}
 				return out, dec
@@ -1036,7 +800,7 @@ func encodePhotoModern(workSrc, refPNG, destDir, stem, tmpDir string, bytesIn in
 				args = append(args, "-mt")
 			}
 			args = append(args, workSrc, "-o", out)
-			if _, _, code, err := runCmd(t.Cwebp, args...); err == nil && code == 0 {
+			if _, _, code, err := reg.Run(reg.Path(toolCwebp), args...); err == nil && code == 0 {
 				bestW, pipe = out, "cwebp-q80-m"+m
 			}
 		}
@@ -1046,24 +810,24 @@ func encodePhotoModern(workSrc, refPNG, destDir, stem, tmpDir string, bytesIn in
 		}
 	}
 
-	if t.Avifenc != "" {
+	if reg.Has(toolAvifenc) {
 		speed := "6"
 		if cfg.Max {
 			speed = "4"
 		}
 		var bestA, pipe string
 		var metric float64
-		if cfg.Perceptual && refPNG != "" && t.Avifdec != "" {
+		if cfg.Perceptual && refPNG != "" && reg.Has(toolAvifdec) {
 			// Map unified q in [12, 42] to cq-level = 54 - q (higher q = lower cq = higher quality).
-			p, q, score, ok := searchPerceptual(12, 42, 4, cfg, t, refPNG, func(q int) (string, string) {
+			p, q, score, ok := searchPerceptual(12, 42, 4, cfg, reg, refPNG, func(q int) (string, string) {
 				cq := 54 - q
 				out := filepath.Join(tmpDir, fmt.Sprintf("photo-cq%d.avif", cq))
 				args := avifArgs(workSrc, out, speed, cq, threads)
-				if _, _, code, err := runCmd(t.Avifenc, args...); err != nil || code != 0 {
+				if _, _, code, err := reg.Run(reg.Path(toolAvifenc), args...); err != nil || code != 0 {
 					return "", ""
 				}
 				dec := filepath.Join(tmpDir, fmt.Sprintf("photo-cq%d-a.png", cq))
-				if _, _, code, err := runCmd(t.Avifdec, out, dec); err != nil || code != 0 {
+				if _, _, code, err := reg.Run(reg.Path(toolAvifdec), out, dec); err != nil || code != 0 {
 					return out, ""
 				}
 				return out, dec
@@ -1074,7 +838,7 @@ func encodePhotoModern(workSrc, refPNG, destDir, stem, tmpDir string, bytesIn in
 		}
 		if bestA == "" {
 			out := filepath.Join(tmpDir, "photo.avif")
-			if _, _, code, err := runCmd(t.Avifenc, avifArgs(workSrc, out, speed, 24, threads)...); err == nil && code == 0 {
+			if _, _, code, err := reg.Run(reg.Path(toolAvifenc), avifArgs(workSrc, out, speed, 24, threads)...); err == nil && code == 0 {
 				bestA, pipe = out, "avifenc-cq24-s"+speed
 			}
 		}
@@ -1096,9 +860,9 @@ func encodePhotoModern(workSrc, refPNG, destDir, stem, tmpDir string, bytesIn in
 	return outs
 }
 
-func handleGIF(origSrc, workSrc, destDir, stem, tmpDir string, bytesIn int64, cfg Config, t Tools) []OutputItem {
+func handleGIF(origSrc, workSrc, destDir, stem, tmpDir string, bytesIn int64, cfg Config, reg *toolRegistry) []OutputItem {
 	var outs []OutputItem
-	if t.Gifsicle != "" {
+	if reg.Has(toolGifsicle) {
 		out := filepath.Join(tmpDir, "opt.gif")
 		args := []string{"-O3"}
 		pipe := "gifsicle-O3"
@@ -1107,25 +871,25 @@ func handleGIF(origSrc, workSrc, destDir, stem, tmpDir string, bytesIn int64, cf
 			pipe = "gifsicle-O3-lossy30"
 		}
 		args = append(args, "-o", out, workSrc)
-		if _, _, code, err := runCmd(t.Gifsicle, args...); err == nil && code == 0 {
+		if _, _, code, err := reg.Run(reg.Path(toolGifsicle), args...); err == nil && code == 0 {
 			outs = append(outs, commitOrKeep(origSrc, out, filepath.Join(destDir, stem+".gif"), "gif", pipe, bytesIn, 0, cfg.InPlace))
 		}
 	}
-	if !cfg.Lossless && t.Gif2webp != "" {
+	if !cfg.Lossless && reg.Has(toolGif2webp) {
 		out := filepath.Join(tmpDir, "anim.webp")
-		if _, _, code, err := runCmd(t.Gif2webp, "-mixed", "-quiet", workSrc, "-o", out); err == nil && code == 0 && fileSize(out) < math.MaxInt64 {
+		if _, _, code, err := reg.Run(reg.Path(toolGif2webp), "-mixed", "-quiet", workSrc, "-o", out); err == nil && code == 0 && fileSize(out) < math.MaxInt64 {
 			outs = append(outs, commitNew(out, filepath.Join(destDir, stem+".webp"), "webp", "gif2webp-mixed", bytesIn, 0))
 		}
 	}
 	return outs
 }
 
-func handleSVG(origSrc, destDir, stem, tmpDir string, bytesIn int64, cfg Config, t Tools) []OutputItem {
-	if t.Svgo == "" {
+func handleSVG(origSrc, destDir, stem, tmpDir string, bytesIn int64, cfg Config, reg *toolRegistry) []OutputItem {
+	if !reg.Has(toolSvgo) {
 		return nil
 	}
 	out := filepath.Join(tmpDir, "opt.svg")
-	if _, _, code, err := runCmd(t.Svgo, "-q", "--input", origSrc, "--output", out); err == nil && code == 0 {
+	if _, _, code, err := reg.Run(reg.Path(toolSvgo), "-q", "--input", origSrc, "--output", out); err == nil && code == 0 {
 		return []OutputItem{commitOrKeep(origSrc, out, filepath.Join(destDir, stem+".svg"), "svg", "svgo", bytesIn, 0, cfg.InPlace)}
 	}
 	return nil
@@ -1151,12 +915,12 @@ func avifArgs(in, out, speed string, cq, threads int) []string {
 	}
 }
 
-func decodeToPNG(src, outPNG string, t Tools) string {
+func decodeToPNG(src, outPNG string, reg *toolRegistry) string {
 	if strings.EqualFold(filepath.Ext(src), ".png") {
 		return src
 	}
-	if t.Vipsthumbnail != "" {
-		if _, _, code, err := runCmd(t.Vipsthumbnail, src, "--size", "100000x>", "-o", outPNG); err == nil && code == 0 {
+	if reg.Has(toolVipsthumbnail) {
+		if _, _, code, err := reg.Run(reg.Path(toolVipsthumbnail), src, "--size", "100000x>", "-o", outPNG); err == nil && code == 0 {
 			return outPNG
 		}
 	}
@@ -1164,12 +928,12 @@ func decodeToPNG(src, outPNG string, t Tools) string {
 	return ""
 }
 
-func searchPerceptual(lo, hi, steps int, cfg Config, t Tools, refPNG string, encode func(q int) (candPath, decPNG string)) (string, int, float64, bool) {
-	if t.Ssimulacra2 == "" && t.Dssim == "" {
+func searchPerceptual(lo, hi, steps int, cfg Config, reg *toolRegistry, refPNG string, encode func(q int) (candPath, decPNG string)) (string, int, float64, bool) {
+	if !reg.Has(toolSsimulacra2) && !reg.Has(toolDssim) {
 		return "", 0, 0, false
 	}
 	// The guard above guarantees dssim is present when ssimulacra2 is not.
-	useDSSIM := t.Ssimulacra2 == ""
+	useDSSIM := !reg.Has(toolSsimulacra2)
 	target := cfg.Target
 	if useDSSIM && target >= 1.0 {
 		target = 0.005
@@ -1183,9 +947,9 @@ func searchPerceptual(lo, hi, steps int, cfg Config, t Tools, refPNG string, enc
 		var code int
 		var err error
 		if useDSSIM {
-			stdout, _, code, err = runCmd(t.Dssim, refPNG, dec)
+			stdout, _, code, err = reg.Run(reg.Path(toolDssim), refPNG, dec)
 		} else {
-			stdout, _, code, err = runCmd(t.Ssimulacra2, refPNG, dec)
+			stdout, _, code, err = reg.Run(reg.Path(toolSsimulacra2), refPNG, dec)
 		}
 		if err != nil || code != 0 {
 			return "", 0, false
@@ -1372,24 +1136,6 @@ func fileSizeOrZero(p string) int64 {
 	return st.Size()
 }
 
-func runCmd(name string, args ...string) (string, string, int, error) {
-	cmd := exec.Command(name, args...)
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	err := cmd.Run()
-	code := 0
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			code = exitErr.ExitCode()
-		} else {
-			code = -1
-		}
-	}
-	return outBuf.String(), errBuf.String(), code, err
-}
-
 type icoFrame struct {
 	Width      uint8
 	Height     uint8
@@ -1470,9 +1216,9 @@ func packICO(frames []icoFrame) []byte {
 	return out
 }
 
-func optimisePNGFrame(inPNG, frameDir string, cfg Config, t Tools, threads int) string {
+func optimisePNGFrame(inPNG, frameDir string, cfg Config, reg *toolRegistry, threads int) string {
 	if cfg.Lossless {
-		best, _ := losslessPNG(inPNG, frameDir, t, threads, true)
+		best, _ := losslessPNG(inPNG, frameDir, reg, threads, true)
 		return best
 	}
 	pqSpeed := "3"
@@ -1480,52 +1226,52 @@ func optimisePNGFrame(inPNG, frameDir string, cfg Config, t Tools, threads int) 
 		pqSpeed = "1"
 	}
 	var best string
-	if t.Pngquant != "" {
+	if reg.Has(toolPngquant) {
 		pqOut := filepath.Join(frameDir, "pq.png")
-		if _, _, code, err := runCmd(t.Pngquant, "--quality=65-85", "--speed", pqSpeed, "--force", "--output", pqOut, "--", inPNG); err == nil && code == 0 && fileSize(pqOut) < math.MaxInt64 {
+		if _, _, code, err := reg.Run(reg.Path(toolPngquant), "--quality=65-85", "--speed", pqSpeed, "--force", "--output", pqOut, "--", inPNG); err == nil && code == 0 && fileSize(pqOut) < math.MaxInt64 {
 			best = pqOut
 			pqNoFS := filepath.Join(frameDir, "pq-nofs.png")
-			if _, _, c2, e2 := runCmd(t.Pngquant, "--nofs", "--quality=65-85", "--speed", pqSpeed, "--force", "--output", pqNoFS, "--", inPNG); e2 == nil && c2 == 0 {
+			if _, _, c2, e2 := reg.Run(reg.Path(toolPngquant), "--nofs", "--quality=65-85", "--speed", pqSpeed, "--force", "--output", pqNoFS, "--", inPNG); e2 == nil && c2 == 0 {
 				if fileSize(pqNoFS) < fileSize(best) {
 					best = pqNoFS
 				}
 			}
-			if opt, _ := losslessPNG(best, frameDir, t, threads, cfg.Max); opt != "" && fileSize(opt) <= fileSize(best) {
+			if opt, _ := losslessPNG(best, frameDir, reg, threads, cfg.Max); opt != "" && fileSize(opt) <= fileSize(best) {
 				best = opt
 			}
 			return best
 		}
 	}
-	best, _ = losslessPNG(inPNG, frameDir, t, threads, cfg.Max)
+	best, _ = losslessPNG(inPNG, frameDir, reg, threads, cfg.Max)
 	return best
 }
 
-func extractBMPFrameToPNG(frame icoFrame, frameDir string, t Tools) string {
-	if t.Icotool == "" && t.Magick == "" {
+func extractBMPFrameToPNG(frame icoFrame, frameDir string, reg *toolRegistry) string {
+	if !reg.Has(toolIcotool) && !reg.Has(toolMagick) {
 		return ""
 	}
 	singlePath := filepath.Join(frameDir, "single.ico")
 	if err := os.WriteFile(singlePath, packICO([]icoFrame{frame}), 0o644); err != nil {
 		return ""
 	}
-	if t.Icotool != "" {
-		if _, _, code, err := runCmd(t.Icotool, "-x", "-o", frameDir, singlePath); err == nil && code == 0 {
+	if reg.Has(toolIcotool) {
+		if _, _, code, err := reg.Run(reg.Path(toolIcotool), "-x", "-o", frameDir, singlePath); err == nil && code == 0 {
 			matches, _ := filepath.Glob(filepath.Join(frameDir, "*.png"))
 			if len(matches) > 0 {
 				return matches[0]
 			}
 		}
 	}
-	if t.Magick != "" {
+	if reg.Has(toolMagick) {
 		outPNG := filepath.Join(frameDir, "extracted.png")
-		if _, _, code, err := runCmd(t.Magick, singlePath, outPNG); err == nil && code == 0 && fileSize(outPNG) < math.MaxInt64 {
+		if _, _, code, err := reg.Run(reg.Path(toolMagick), singlePath, outPNG); err == nil && code == 0 && fileSize(outPNG) < math.MaxInt64 {
 			return outPNG
 		}
 	}
 	return ""
 }
 
-func handleICO(origSrc, destDir, stem, tmpDir string, bytesIn int64, cfg Config, t Tools, threads int) []OutputItem {
+func handleICO(origSrc, destDir, stem, tmpDir string, bytesIn int64, cfg Config, reg *toolRegistry, threads int) []OutputItem {
 	icoDest := filepath.Join(destDir, stem+".ico")
 	raw, err := os.ReadFile(origSrc)
 	if err != nil {
@@ -1550,12 +1296,12 @@ func handleICO(origSrc, destDir, stem, tmpDir string, bytesIn int64, cfg Config,
 				continue
 			}
 		} else {
-			srcPNG = extractBMPFrameToPNG(frames[i], frameDir, t)
+			srcPNG = extractBMPFrameToPNG(frames[i], frameDir, reg)
 		}
 		if srcPNG == "" {
 			continue
 		}
-		optPath := optimisePNGFrame(srcPNG, frameDir, cfg, t, threads)
+		optPath := optimisePNGFrame(srcPNG, frameDir, cfg, reg, threads)
 		if optPath == "" {
 			continue
 		}
@@ -1693,13 +1439,6 @@ var webpFallback = map[string]string{
 var avifFallback = map[string]string{
 	"linux":  "sudo apt install libavif-bin",
 	"darwin": "brew install libavif",
-}
-
-// catalogueOrder is the discoverTools() inventory order.
-var catalogueOrder = []string{
-	"pngquant", "oxipng", "ect", "cwebp", "dwebp", "avifenc", "avifdec",
-	"cjpeg", "jpegtran", "cjxl", "vipsthumbnail", "gifsicle", "gif2webp",
-	"svgo", "ssimulacra2", "dssim", "icotool", "magick",
 }
 
 var catalogue = map[string]catalogueEntry{
