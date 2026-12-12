@@ -62,7 +62,10 @@ func (s *perceptualSession) encode(spec qualityLaneSpec) (candPath, pipe string,
 		if ref := s.ref(); ref != "" {
 			p, q, score, ok := searchPerceptual(spec.lo, spec.hi, spec.steps, s.cfg, s.reg, ref, func(q int) (string, string) {
 				out := filepath.Join(s.tmpDir, spec.candName(q))
-				if !spec.encode(q, out) || fileSize(out) == math.MaxInt64 {
+				if !spec.encode(q, out) {
+					return "", ""
+				}
+				if _, ok := nonEmptySize(out); !ok {
 					return "", ""
 				}
 				dec := filepath.Join(s.tmpDir, spec.decName(q))
@@ -77,8 +80,10 @@ func (s *perceptualSession) encode(spec qualityLaneSpec) (candPath, pipe string,
 		}
 	}
 	out := filepath.Join(s.tmpDir, spec.presetFile)
-	if spec.encode(spec.presetQ, out) && fileSize(out) < math.MaxInt64 {
-		return out, spec.pipeline(spec.presetQ), 0
+	if spec.encode(spec.presetQ, out) {
+		if _, ok := nonEmptySize(out); ok {
+			return out, spec.pipeline(spec.presetQ), 0
+		}
 	}
 	return "", "", 0
 }

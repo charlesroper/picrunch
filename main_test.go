@@ -217,3 +217,73 @@ func TestPerceptualSessionMemoizesRefAndInvertsAVIF(t *testing.T) {
 		t.Fatalf("preset fallback got (%q, %q, %v), want avifenc-cq24-s6", pPath, pPipe, pMetric)
 	}
 }
+
+func TestCommitRulesAndSummarizeRun(t *testing.T) {
+	t.Parallel()
+	tmpDir := t.TempDir()
+	orig := filepath.Join(tmpDir, "orig.png")
+	_ = os.WriteFile(orig, bytes.Repeat([]byte("x"), 100), 0o644)
+
+	larger := filepath.Join(tmpDir, "larger.png")
+	_ = os.WriteFile(larger, bytes.Repeat([]byte("y"), 120), 0o644)
+	sepDest := filepath.Join(tmpDir, "out", "orig.png")
+	_ = os.MkdirAll(filepath.Dir(sepDest), 0o755)
+	sk := commitOrKeep(orig, larger, sepDest, "png", "oxipng", 100, 0, false)
+	if sk.Status != statusSkipped || sk.BytesOut != 100 {
+		t.Fatalf("separate skip got %+v, want skipped with BytesOut=100", sk)
+	}
+
+	inPlaceSk := commitOrKeep(orig, larger, orig, "png", "oxipng", 100, 0, true)
+	if inPlaceSk.Status != statusSkipped || inPlaceSk.BytesOut != 0 {
+		t.Fatalf("in-place skip got %+v, want skipped with BytesOut=0", inPlaceSk)
+	}
+
+	avifCand := filepath.Join(tmpDir, "cand.avif")
+	_ = os.WriteFile(avifCand, bytes.Repeat([]byte("a"), 50), 0o644)
+	avifItem, ok := commitAVIF(avifCand, filepath.Join(tmpDir, "out", "orig.avif"), "avifenc-cq24-s6", 100, 40, true, 0)
+	if !ok || avifItem.Status != statusSkippedLargerWebP || avifItem.BytesOut != 0 {
+		t.Fatalf("commitAVIF larger-than-webp got (%+v, %v)", avifItem, ok)
+	}
+
+	var errBuf bytes.Buffer
+	sum := summarizeRun("fast", 1, 1, []FileResult{
+		{BytesIn: 100, Outputs: []OutputItem{sk, avifItem, {Target: "/bad", Format: "png", Status: statusErrorPrefix + "disk full"}}},
+	}, nil, &errBuf)
+	if sum.OK || sum.BytesOut != 100 || !strings.Contains(errBuf.String(), "/bad: disk full") {
+		t.Fatalf("summarizeRun got (%+v, stderr=%q)", sum, errBuf.String())
+	}
+}
+
+func TestOptimisePNGPhotoExit99AndTryECT(t *testing.T) {
+	t.Parallel()
+	tmpDir := t.TempDir()
+	src := filepath.Join(tmpDir, "photo.png")
+	_ = os.WriteFile(src, bytes.Repeat([]byte("p"), 200), 0o644)
+
+	reg := newToolRegistry("", func(name string) (string, string) {
+		switch name {
+		case toolPngquant, toolOxipng, toolEct:
+			return "/fake/" + name, "env-override"
+		}
+		return "", "missing"
+	}, func(name string, args ...string) (string, string, int, error) {
+		switch filepath.Base(name) {
+		case toolPngquant:
+			return "", "", 99, nil
+		case toolOxipng:
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == "--out" {
+					_ = os.WriteFile(args[i+1], bytes.Repeat([]byte("o"), 150), 0o644)
+				}
+			}
+		case toolEct:
+			_ = os.WriteFile(args[len(args)-1], bytes.Repeat([]byte("e"), 120), 0o644)
+		}
+		return "", "", 0, nil
+	})
+
+	best, pipe, photoLike := optimisePNG(src, tmpDir, Config{}, reg, 1)
+	if !photoLike || best == "" || pipe != "oxipng+ect-3" {
+		t.Fatalf("optimisePNG got (%q, %q, photoLike=%v)", best, pipe, photoLike)
+	}
+}
