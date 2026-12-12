@@ -352,6 +352,20 @@ func TestToolManagerCrossPlatformAndUpdateLifecycle(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(winDir, "libvips-42.dll")); err != nil {
 		t.Fatalf("expected windows companion DLL alongside vipsthumbnail.exe: %v", err)
 	}
+	winRecords, err := loadInstallRecords(winDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := winRecords["vipsthumbnail"].Files; !slices.Contains(got, "vipsthumbnail.exe") || !slices.Contains(got, "libvips-42.dll") {
+		t.Fatalf("vipsthumbnail record files=%v, want exe and companion DLL", got)
+	}
+	un := newToolManager(toolManagerOptions{dir: winDir, goos: "windows", goarch: "amd64", lookup: missingLookup}, winRecords)
+	if o := un.Uninstall("vipsthumbnail"); o.Status != "uninstalled" {
+		t.Fatalf("vipsthumbnail uninstall got %+v", o)
+	}
+	if _, err := os.Stat(filepath.Join(winDir, "libvips-42.dll")); !os.IsNotExist(err) {
+		t.Fatalf("companion DLL left after uninstall (err=%v)", err)
+	}
 
 	// Cross-platform update: darwin/arm64 dssim transitions installed -> updated -> current,
 	// and a system-path tool returns system-managed with partial exit code 2.
