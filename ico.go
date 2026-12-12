@@ -114,9 +114,9 @@ func extractBMPFrameToPNG(frame icoFrame, frameDir string, reg *toolRegistry) st
 	return ""
 }
 
-func handleICO(origSrc, _, destDir, stem, _, tmpDir string, bytesIn int64, cfg Config, reg *toolRegistry, threads int) []OutputItem {
-	icoDest := filepath.Join(destDir, stem+".ico")
-	raw, err := os.ReadFile(origSrc)
+func handleICO(task fileTask) []OutputItem {
+	icoDest := filepath.Join(task.destDir, task.stem+".ico")
+	raw, err := os.ReadFile(task.origSrc)
 	if err != nil {
 		return []OutputItem{outputError(icoDest, "ico", "", err)}
 	}
@@ -127,7 +127,7 @@ func handleICO(origSrc, _, destDir, stem, _, tmpDir string, bytesIn int64, cfg C
 
 	convertedBMP := 0
 	for i := range frames {
-		frameDir := filepath.Join(tmpDir, fmt.Sprintf("ico-%d", i))
+		frameDir := filepath.Join(task.tmpDir, fmt.Sprintf("ico-%d", i))
 		if err := os.MkdirAll(frameDir, 0o755); err != nil {
 			continue
 		}
@@ -139,12 +139,12 @@ func handleICO(origSrc, _, destDir, stem, _, tmpDir string, bytesIn int64, cfg C
 				continue
 			}
 		} else {
-			srcPNG = extractBMPFrameToPNG(frames[i], frameDir, reg)
+			srcPNG = extractBMPFrameToPNG(frames[i], frameDir, task.reg)
 		}
 		if srcPNG == "" {
 			continue
 		}
-		optPath, _, _ := optimisePNG(srcPNG, frameDir, cfg, reg, threads)
+		optPath, _, _ := optimisePNG(srcPNG, frameDir, task.cfg, task.reg, task.threads)
 		if optPath == "" {
 			continue
 		}
@@ -162,15 +162,15 @@ func handleICO(origSrc, _, destDir, stem, _, tmpDir string, bytesIn int64, cfg C
 	}
 
 	repacked := packICO(frames)
-	outPath := filepath.Join(tmpDir, "opt.ico")
+	outPath := filepath.Join(task.tmpDir, "opt.ico")
 	if err := os.WriteFile(outPath, repacked, 0o644); err != nil {
 		return []OutputItem{outputError(icoDest, "ico", "", err)}
 	}
 	pipe := "ico-png-repack"
-	if cfg.Lossless {
+	if task.cfg.Lossless {
 		pipe = "ico-lossless-repack"
 	} else if convertedBMP > 0 {
 		pipe = "ico-bmp-to-png+repack"
 	}
-	return []OutputItem{commitOrKeep(origSrc, outPath, icoDest, "ico", pipe, bytesIn, 0, cfg.InPlace)}
+	return []OutputItem{commitOrKeep(task.origSrc, outPath, icoDest, "ico", pipe, task.bytesIn, 0, task.cfg.InPlace)}
 }

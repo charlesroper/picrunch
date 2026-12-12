@@ -88,18 +88,23 @@ func userToolDir() (string, bool) {
 	return filepath.Join(cfg, "picrunch", "tools"), true
 }
 
-// installTargetDir is where install writes: the $PICRUNCH_BIN_DIR override
-// when set, else the per-user tool directory, else bin/ beside the
-// executable.
+const (
+	toolSourceEnv     = "env-override"
+	toolSourceUser    = "user-tools"
+	toolSourceLocal   = "local-bin"
+	toolSourceSystem  = "system-path"
+	toolSourceMissing = "missing"
+
+	cjpegSuitable = "suitable"
+	cjpegStock    = "stock"
+	cjpegMissing  = "missing"
+)
+
+// installTargetDir is where install writes: the first tier of toolDirs(),
+// falling back to "tools" if none resolves.
 func installTargetDir() string {
-	if dir := os.Getenv(toolDirEnv); dir != "" {
-		return dir
-	}
-	if dir, ok := userToolDir(); ok {
-		return dir
-	}
-	if exe, err := os.Executable(); err == nil {
-		return filepath.Join(filepath.Dir(exe), "bin")
+	if dirs := toolDirs(); len(dirs) > 0 {
+		return dirs[0].path
 	}
 	return "tools"
 }
@@ -110,13 +115,13 @@ func installTargetDir() string {
 func toolDirs() []toolDir {
 	var dirs []toolDir
 	if dir := os.Getenv(toolDirEnv); dir != "" {
-		dirs = append(dirs, toolDir{dir, "env-override"})
+		dirs = append(dirs, toolDir{dir, toolSourceEnv})
 	}
 	if dir, ok := userToolDir(); ok {
-		dirs = append(dirs, toolDir{dir, "user-tools"})
+		dirs = append(dirs, toolDir{dir, toolSourceUser})
 	}
 	if exe, err := os.Executable(); err == nil {
-		dirs = append(dirs, toolDir{filepath.Join(filepath.Dir(exe), "bin"), "local-bin"})
+		dirs = append(dirs, toolDir{filepath.Join(filepath.Dir(exe), "bin"), toolSourceLocal})
 	}
 	return dirs
 }
@@ -134,9 +139,9 @@ func lookTool(dirs []toolDir, name string) (string, string) {
 		}
 	}
 	if p, err := exec.LookPath(name); err == nil {
-		return p, "system-path"
+		return p, toolSourceSystem
 	}
-	return "", "missing"
+	return "", toolSourceMissing
 }
 
 type toolLookup func(name string) (path, source string)
@@ -176,14 +181,14 @@ func newToolRegistry(localBin string, lookup toolLookup, run commandRunner) *too
 		if lookup != nil {
 			p, src = lookup(name)
 		} else {
-			src = "missing"
+			src = toolSourceMissing
 		}
 		paths[name] = p
 		status[name] = ToolStatus{Path: p, Source: src}
 	}
 	var missingCore []string
 	for _, name := range coreTools {
-		if status[name].Source == "missing" {
+		if status[name].Source == toolSourceMissing {
 			missingCore = append(missingCore, name)
 		}
 	}
@@ -235,7 +240,7 @@ func (r *toolRegistry) CjpegSuitability() string {
 }
 
 func (r *toolRegistry) CjpegSuitable() bool {
-	return r.CjpegSuitability() == "suitable"
+	return r.CjpegSuitability() == cjpegSuitable
 }
 
 func (r *toolRegistry) Run(name string, args ...string) (string, string, int, error) {
@@ -289,11 +294,11 @@ func probeCjpeg(run commandRunner, path string) bool {
 func cjpegSuitability(run commandRunner, path string) string {
 	switch {
 	case path == "":
-		return "missing"
+		return cjpegMissing
 	case probeCjpeg(run, path):
-		return "suitable"
+		return cjpegSuitable
 	default:
-		return "stock"
+		return cjpegStock
 	}
 }
 
