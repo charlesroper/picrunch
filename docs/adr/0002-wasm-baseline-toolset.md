@@ -1,0 +1,46 @@
+# ADR 0002: WASM baseline toolset and `uninstall` subcommand
+
+- Status: Accepted — 2026-12-12
+- Extends: ADR 0001 (`docs/adr/0001-downloadable-tool-catalogue.md`)
+
+## Decision
+
+Users should not have to compile missing core image encoders from source (notably MozJPEG `cjpeg` on Linux, or `pngquant`/`avifenc` on `linux/arm64`). Picrunch will embed [`github.com/tetratelabs/wazero`](https://github.com/tetratelabs/wazero) as its sole non-stdlib dependency (pure Go, zero transitive dependencies, preserving `CGO_ENABLED=0` across all five platform targets) and run CI-built `wasm32-wasip1` CLI modules through the existing `commandRunner` seam when native tools are unavailable.
+
+1. **Runtime (`wazero`)**: WASI Preview 1 CLI modules execute in-process with zero host runtime dependency (no Node, no Deno, works in bare CI containers). WASI filesystem mounts are restricted to the source file's directory (read-only) and the run's `tmpDir` (read-write).
+2. **Distribution & provenance**: Native upstream prebuilts from ADR 0001 remain preferred wherever they exist. When a platform lacks an official native prebuilt, `picrunch install` / `update` automatically downloads our reproducible CI-built `.wasm` asset from `charlesroper/picrunch` GitHub Releases into the per-user tool directory (`~/.config/picrunch/tools/` or `$PICRUNCH_BIN_DIR`), reusing `installed.json` and the `PICRUNCH_API_BASE` offline test seam. `.wasm` files are not committed to `skills/picrunch/`.
+3. **Initial WASM baseline (4 tools — 100% Core-6 coverage)**:
+   - `cjpeg` (MozJPEG) — missing native prebuilts on all 5 platforms
+   - `jpegtran` (MozJPEG) — missing native prebuilts on all 5 platforms (same upstream build as `cjpeg`)
+   - `pngquant` — missing on `linux/arm64`
+   - `avifenc` — missing on `linux/arm64` and `darwin/amd64`
+   (`oxipng` and `cwebp` already have official native prebuilts on all 5 platforms.)
+4. **Lookup precedence**: Native binaries always beat WASM across all four lookup tiers (`env-override` → `user-tools` → `local-bin` → `system-path`), even if a WASM module is a newer upstream version — native performance trumps version newness. **Single exception:** `cjpeg.wasm` overrides a `stock` native `cjpeg` (e.g. Debian's `/usr/bin/cjpeg` from `libjpeg-turbo-progs`) because `stock` `cjpeg` cannot run the lossy MozJPEG lane at all. `doctor` reports `source: "wasm"` (and `cjpeg_suitability: "suitable"` for `cjpeg.wasm`).
+5. **Install behaviour**: `picrunch install` always installs the Catalogue's asset for the host platform (native prebuilt if available, else `.wasm` fallback) into `tool_dir` without introducing new status words; at runtime, any suitable native tool on `PATH` still wins over `.wasm`.
+6. **Manifest compatibility**: Manifest `pipeline` strings stay identical (`"mozjpeg-q80"`, `"pngquant-nofs+oxipng"`, etc.); `doctor` is the surface that distinguishes native vs `wasm`.
+7. **`uninstall` subcommand**: Add `picrunch uninstall <tool>...` and `picrunch uninstall -all` reusing `runToolSubcommand` / `toolManager` in `toolmanager.go`. Bare `picrunch uninstall` with no arguments is a usage error (exit 1). `installed.json` records a `files` list per tool so `uninstall` removes only `tool_dir` files installed by picrunch (`.wasm`, binaries, companion DLLs) and deletes their `installed.json` entries — never touching system `PATH` binaries (reporting `system-managed` if a named tool only exists on `PATH`).
+
+## Considered Options
+
+- **Keep Go stdlib-only / shell out to Node + `@jsquash/*`**: Rejected — requires Node/npm on the host, breaks bare CI containers, and forces JS wrapper scripts outside `commandRunner`.
+- **Embed `.wasm` modules inside each Go binary (`//go:embed`)**: Rejected — multiplies ~5–10 MB of WASM blobs by 5× across the five committed platform binaries in `skills/picrunch/`.
+- **Commit `.wasm` files once in `skills/picrunch/wasm/`**: Rejected — `picrunch install` already uses the network; downloading on demand keeps the git repository lean and reuses `update`/`installed.json`.
+- **Third-party Go/WASM codec wrappers (`gen2brain/webp`, `gen2brain/avif`)**: Rejected — does not cover MozJPEG `cjpeg` or `pngquant` CLI flags and requires replacing `commandRunner` with per-codec Go APIs.
+
+## Consequences
+
+- **Relaxation of v1 constraints**: `go.mod` gains one external dependency (`github.com/tetratelabs/wazero`, adding ~2–4 MB per binary), and ADR 0001's "official upstream prebuilt only" rule is extended to allow our own reproducible CI-built `wasm32-wasip1` releases hosted on `charlesroper/picrunch`.
+- **Single-threaded WASM guests**: `wazero` does not support WASI threads (`pthreads`). All `.wasm` encoders must be compiled single-threaded. Multi-file runs still parallelise across Go workers; single large AVIF encodes in WASM will be slower than native.
+- **CI build workflow required**: A GitHub Actions workflow in `charlesroper/picrunch` must compile pinned upstream tags (`mozilla/mozjpeg`, `kornelski/pngquant`, `AOMediaCodec/libavif`) to `wasm32-wasip1` and publish reproducible release assets + checksums.
+
+## Follow-up WASM tools (deferred, add later on the same pipeline)
+
+Record these so future sessions do not lose track of them once the initial 4 tools are proven:
+
+- `gifsicle` (0/5 native prebuilts; small C codebase)
+- `dssim` (missing on `linux/amd64` and `linux/arm64`; Rust — unlocks `-perceptual` everywhere)
+- `ect` (missing on `linux/amd64` and `linux/arm64`; C++)
+- `cjxl` (no stdlib-extractable prebuilts; lossless JPEG XL Variant)
+- `avifdec` (missing on `linux/arm64` and `darwin/amd64`; needed for `-perceptual` AVIF)
+- `ssimulacra2` (no stdlib-extractable prebuilts)
+- `icotool` (0/5 native prebuilts; small C codebase)
