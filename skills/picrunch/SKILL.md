@@ -74,7 +74,7 @@ If `missing_core` is non-empty, or the task needs an optional tool that is missi
 - A tool with no official prebuilt returns `"status": "unavailable"` with a `fallback` command. Give that command to the user to run themselves; never run it for them.
 - Downloads land in the per-user tool directory (`local_bin` in `doctor`), outside the skill folder, so skill updates keep them.
 - `<picrunch> update` updates recorded tools to their latest release. Current tools are skipped; tools resolved from the system `PATH` are reported `system-managed` and are never overwritten. Use `<picrunch> update <tool>...` for selected tools.
-- `<picrunch> uninstall <tool>...` removes the files picrunch recorded for the named tools and deletes their records; `<picrunch> uninstall -all` does this for every recorded tool. Only files inside the tool directory are removed; tools resolved from the system `PATH` are reported `system-managed` and never touched. Bare `uninstall` (no names, no `-all`) is a usage error.
+- `<picrunch> uninstall <tool>...` removes the files picrunch recorded for the named tools and deletes their records; `<picrunch> uninstall -all` does this for every recorded tool. Each removed tool is reported `uninstalled`. Only files inside the tool directory are removed; tools resolved from the system `PATH` are reported `system-managed` and never touched. Bare `uninstall` (no names, no `-all`) is a usage error.
 
 Re-run `doctor` after installing, updating or uninstalling tools, and after updating this skill: the binary and its expected tools may have changed.
 

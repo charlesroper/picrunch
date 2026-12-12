@@ -645,8 +645,10 @@ func (m *toolManager) Update(name string) installOutcome {
 // Uninstall removes the files recorded for name from the tool directory and
 // drops its version record. Only recorded basenames inside the tool
 // directory are touched; a legacy record without a file list falls back to
-// the catalogued filenames. A tool with no record that exists only on the
-// system PATH is reported system-managed and never touched.
+// the catalogued filenames (archive-scanned companions such as the
+// vipsthumbnail DLLs are not recoverable from those records). A record is
+// always cleared when its tool is named, even if the files are already
+// gone; only a tool with no record can be system-managed.
 func (m *toolManager) Uninstall(name string) installOutcome {
 	rec, recorded := m.records[name]
 	if !recorded {
@@ -675,10 +677,9 @@ func (m *toolManager) Uninstall(name string) installOutcome {
 			next[k] = v
 		}
 	}
-	if err := saveInstallRecords(m.dir, next); err != nil {
+	if err := m.commitRecords(next); err != nil {
 		return installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}
 	}
-	m.records = next
 	return installOutcome{Tool: name, Status: toolStatusUninstalled, Version: rec.Version}
 }
 
@@ -783,17 +784,24 @@ func (m *toolManager) commitToolFiles(name, status string, fetched fetchedTool) 
 		InstalledAt: m.now().UTC().Format(time.RFC3339),
 		Files:       names,
 	}
-	if err := saveInstallRecords(m.dir, next); err != nil {
+	if err := m.commitRecords(next); err != nil {
 		return installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}
 	}
-	m.records = next
 	return installOutcome{
 		Tool: name, Status: status, Version: fetched.version, Asset: fetched.asset,
 		Path: filepath.Join(m.dir, fetched.src.files[0]),
 	}
 }
 
-// sourceLocation resolves (version, asset name, download URL) for src.
+// commitRecords persists next and adopts it only after the write succeeds,
+// so a failed save never leaves a phantom in-memory record.
+func (m *toolManager) commitRecords(next map[string]installRecord) error {
+	if err := saveInstallRecords(m.dir, next); err != nil {
+		return err
+	}
+	m.records = next
+	return nil
+} // sourceLocation resolves (version, asset name, download URL) for src.
 func (m *toolManager) sourceLocation(src installSource) (string, string, string, error) {
 	if src.repo == "" {
 		u := strings.ReplaceAll(src.url, "{v}", src.ver)

@@ -1366,6 +1366,20 @@ func TestUninstallBareIsUsageErrorAndDeletesNothing(t *testing.T) {
 	if _, ok := readInstallRecords(t, dir)["oxipng"]; !ok {
 		t.Fatalf("bare uninstall removed the oxipng record")
 	}
+
+	stdout, stderr, code = runCLI(t, dir, "", "", "", "uninstall", "-all", "oxipng")
+	if code != 1 || !strings.Contains(stderr, "usage: picrunch uninstall") {
+		t.Fatalf("-all with a name exit=%d stderr=%q, want usage error", code, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("-all with a name stdout=%q, want no report", stdout)
+	}
+	if _, err := os.Stat(bin); err != nil {
+		t.Fatalf("-all with a name removed a tool file: %v", err)
+	}
+	if _, ok := readInstallRecords(t, dir)["oxipng"]; !ok {
+		t.Fatalf("-all with a name removed the oxipng record")
+	}
 }
 
 func TestUninstallUnknownToolRejectsWholeRequest(t *testing.T) {
@@ -1382,6 +1396,9 @@ func TestUninstallUnknownToolRejectsWholeRequest(t *testing.T) {
 	rep, stderr, code := runInstallCLI(t, dir, "", "", "uninstall", "bogus", "oxipng")
 	if code != 1 {
 		t.Fatalf("exit=%d, want 1\nreport=%+v stderr=%q", code, rep, stderr)
+	}
+	if rep.OK {
+		t.Fatalf("report ok=true after rejected request")
 	}
 	if o := findOutcome(t, rep, "oxipng"); o.Status != "error" || !strings.Contains(o.Error, "not removed") {
 		t.Fatalf("known tool outcome=%+v, want blocked error", o)
@@ -1458,6 +1475,9 @@ func TestUninstallSystemManagedToolUntouched(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("exit=%d, want 2 (system-managed)\nreport=%+v stderr=%q", code, rep, stderr)
 	}
+	if rep.OK {
+		t.Fatalf("report ok=true with a system-managed tool")
+	}
 	o := findOutcome(t, rep, "gifsicle")
 	if o.Status != "system-managed" || o.Path != systemBin {
 		t.Fatalf("outcome=%+v, want system-managed at %q", o, systemBin)
@@ -1467,6 +1487,39 @@ func TestUninstallSystemManagedToolUntouched(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "installed.json")); !os.IsNotExist(err) {
 		t.Fatalf("uninstall of a system-managed tool wrote records (err=%v)", err)
+	}
+}
+
+// TestUninstallRejectsEscapingRecordedFile: a hand-edited record can never
+// delete outside the tool directory; the failure reaches the report and the
+// record stays so a corrected run can retry.
+func TestUninstallRejectsEscapingRecordedFile(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	dir := filepath.Join(root, "tools")
+	victim := filepath.Join(root, "victim.txt")
+	if err := os.WriteFile(victim, []byte("do not delete\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seedRecords(t, dir, map[string]installedRecord{
+		"oxipng": {Asset: "x", InstalledAt: "2026-01-01T00:00:00Z", Files: []string{"../victim.txt"}},
+	})
+
+	rep, stderr, code := runInstallCLI(t, dir, "", "", "uninstall", "oxipng")
+	if code != 2 {
+		t.Fatalf("exit=%d, want 2\nreport=%+v stderr=%q", code, rep, stderr)
+	}
+	if rep.OK {
+		t.Fatalf("report ok=true after escaping filename")
+	}
+	if o := findOutcome(t, rep, "oxipng"); o.Status != "error" || !strings.Contains(o.Error, "plain filename") {
+		t.Fatalf("outcome=%+v, want escaping-filename error", o)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("file outside the tool directory was deleted: %v", err)
+	}
+	if _, ok := readInstallRecords(t, dir)["oxipng"]; !ok {
+		t.Fatalf("record removed despite failed uninstall")
 	}
 }
 

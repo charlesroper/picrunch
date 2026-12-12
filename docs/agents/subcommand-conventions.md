@@ -46,7 +46,11 @@ contract (as built)", "Update contract (as built)") and ADR 0002
   companion libraries). Named tools and `-all` delete only those
   basenames inside the tool directory, ignore files already gone, and
   drop the records by atomic write. Legacy records without `files` fall
-  back to the catalogued filenames for the platform.
+  back to the catalogued filenames for the platform; archive-scanned
+  companions (Windows `vipsthumbnail` DLLs) are not recoverable from
+  those records. A named recorded tool always has its record cleared,
+  even when its files are already gone; only a tool with no record that
+  resolves from the system `PATH` is `system-managed`.
 - Status words: `uninstalled`, `system-managed`, `error`. A named tool
   with no record that resolves only from the system `PATH` is
   `system-managed` with its path, never deleted. Unknown names reject
