@@ -36,8 +36,8 @@ Per-subcommand detail lives in ADR 0001 ("Installer contract (as built)",
 
 ## Adding a subcommand
 
-- Reuse the shared scaffolding (installer construction, unknown-name
-  rejection, records loading/reporting in `main.go`); extend it rather
-  than cloning it per subcommand.
+- Reuse the shared scaffolding (shared runner, unknown-name
+  rejection, records loading/reporting in `toolmanager.go`); extend
+  `runToolSubcommand` / `toolManager` rather than cloning per subcommand.
 - Record the as-built contract in ADR 0001 (or its successor) in the
   same commit, and point the AGENTS.md Codebase section at it.

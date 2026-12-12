@@ -53,8 +53,12 @@ func (s *perceptualSession) ref() string {
 	return s.refPNG
 }
 
+func (s *perceptualSession) hasTool(name string) bool {
+	return s.reg.Has(name)
+}
+
 func (s *perceptualSession) hasMetricTool() bool {
-	return s.reg.Has(toolSsimulacra2) || s.reg.Has(toolDssim)
+	return s.hasTool(toolSsimulacra2) || s.hasTool(toolDssim)
 }
 
 func (s *perceptualSession) encode(spec qualityLaneSpec) (candPath, pipe string, metric float64) {

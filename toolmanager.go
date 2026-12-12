@@ -42,6 +42,13 @@ const (
 	apiBaseEnv       = "PICRUNCH_API_BASE"
 	githubTokenEnv   = "GITHUB_TOKEN"
 	installedRecords = "installed.json"
+
+	toolStatusInstalled     = "installed"
+	toolStatusCurrent       = "current"
+	toolStatusUpdated       = "updated"
+	toolStatusSystemManaged = "system-managed"
+	toolStatusUnavailable   = "unavailable"
+	toolStatusError         = "error"
 )
 
 type installRecord struct {
@@ -458,16 +465,16 @@ func runToolSubcommand(spec toolSubcommandSpec, args []string, opts toolManagerO
 	for _, name := range requested {
 		o := spec.apply(mgr, name)
 		switch o.Status {
-		case "installed", "current", "updated":
-		case "system-managed":
+		case toolStatusInstalled, toolStatusCurrent, toolStatusUpdated:
+		case toolStatusSystemManaged:
 			anyPartial = true
 			rep.OK = false
 			fmt.Fprintf(errOut, "picrunch %s: %s: system-managed: %s\n", spec.verb, name, o.Fallback)
-		case "unavailable":
+		case toolStatusUnavailable:
 			anyPartial = true
 			rep.OK = false
 			fmt.Fprintf(errOut, "picrunch %s: %s: unavailable: %s\n", spec.verb, name, o.Fallback)
-		default: // error
+		default: // toolStatusError
 			anyPartial = true
 			rep.OK = false
 			fmt.Fprintf(errOut, "picrunch %s: %s: %s\n", spec.verb, name, o.Error)
@@ -502,7 +509,7 @@ func rejectUnknownTools(verb, dir, blocked string, names []string, errOut io.Wri
 		if _, known := catalogue[name]; !known {
 			msg = fmt.Sprintf("unknown tool %q", name)
 		}
-		rep.Tools = append(rep.Tools, installOutcome{Tool: name, Status: "error", Error: msg})
+		rep.Tools = append(rep.Tools, installOutcome{Tool: name, Status: toolStatusError, Error: msg})
 		fmt.Fprintf(errOut, "picrunch %s: %s: %s\n", verb, name, msg)
 	}
 	return rep, true
@@ -513,7 +520,7 @@ func rejectUnknownTools(verb, dir, blocked string, names []string, errOut io.Wri
 func toolErrorReport(verb, dir string, names []string, err error, errOut io.Writer) installReport {
 	rep := installReport{ToolDir: dir, OK: false}
 	for _, name := range names {
-		rep.Tools = append(rep.Tools, installOutcome{Tool: name, Status: "error", Error: err.Error()})
+		rep.Tools = append(rep.Tools, installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()})
 		fmt.Fprintf(errOut, "picrunch %s: %s: %v\n", verb, name, err)
 	}
 	return rep
@@ -537,13 +544,13 @@ func (m *toolManager) Install(name string) installOutcome {
 	if done != nil {
 		return *done
 	}
-	return m.commitToolFiles(name, "installed", fetched)
+	return m.commitToolFiles(name, toolStatusInstalled, fetched)
 }
 
 func (m *toolManager) Update(name string) installOutcome {
 	entry, known := catalogue[name]
 	if !known {
-		return installOutcome{Tool: name, Status: "error", Error: fmt.Sprintf("unknown tool %q", name)}
+		return installOutcome{Tool: name, Status: toolStatusError, Error: fmt.Sprintf("unknown tool %q", name)}
 	}
 	// A tool resolved from the system PATH has no picrunch-managed copy
 	// in any tool directory (they are searched first): it is the
@@ -551,19 +558,19 @@ func (m *toolManager) Update(name string) installOutcome {
 	// covers recorded tools whose tool-dir binary is gone too; a
 	// recorded binary still present resolves from the tool directory
 	// and is managed below.
-	if p, source := m.lookup(name); source == "system-path" {
-		return installOutcome{Tool: name, Status: "system-managed", Path: p, Fallback: m.upgradeGuidance(name, entry)}
+	if p, source := m.lookup(name); source == toolSourceSystem {
+		return installOutcome{Tool: name, Status: toolStatusSystemManaged, Path: p, Fallback: m.upgradeGuidance(name, entry)}
 	}
 	rec, recorded := m.records[name]
 	src, hasSrc := entry.sources[m.platform()]
 	if !recorded {
 		if !hasSrc {
-			return installOutcome{Tool: name, Status: "unavailable", Fallback: m.platformFallback(entry)}
+			return installOutcome{Tool: name, Status: toolStatusUnavailable, Fallback: m.platformFallback(entry)}
 		}
 		return m.Install(name)
 	}
 	if !hasSrc {
-		return installOutcome{Tool: name, Status: "unavailable", Version: rec.Version, Fallback: m.platformFallback(entry)}
+		return installOutcome{Tool: name, Status: toolStatusUnavailable, Version: rec.Version, Fallback: m.platformFallback(entry)}
 	}
 	// Current check: the latest resolvable version equals the record and
 	// every catalogued file is present as a regular file in the tool
@@ -572,13 +579,13 @@ func (m *toolManager) Update(name string) installOutcome {
 	if src.repo != "" {
 		rel, err := m.fetchRelease(src.repo)
 		if err != nil {
-			return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+			return installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}
 		}
 		latest = rel.TagName
 	}
 	binPath := filepath.Join(m.dir, src.files[0])
 	if latest != "" && rec.Version == latest && m.toolFilesPresent(src) {
-		return installOutcome{Tool: name, Status: "current", Version: latest, Asset: rec.Asset, Path: binPath}
+		return installOutcome{Tool: name, Status: toolStatusCurrent, Version: latest, Asset: rec.Asset, Path: binPath}
 	}
 	// Outdated (or the recorded binary is missing): fetch first, so a
 	// failed download leaves the existing binary and record untouched.
@@ -589,9 +596,9 @@ func (m *toolManager) Update(name string) installOutcome {
 	// Unversioned direct sources (pngquant) have no latest version to
 	// compare: byte-identical downloads are current and stay unwritten.
 	if src.repo == "" && src.ver == "" && filesMatchDisk(m.dir, fetched.files) {
-		return installOutcome{Tool: name, Status: "current", Version: rec.Version, Asset: fetched.asset, Path: binPath}
+		return installOutcome{Tool: name, Status: toolStatusCurrent, Version: rec.Version, Asset: fetched.asset, Path: binPath}
 	}
-	return m.commitToolFiles(name, "updated", fetched)
+	return m.commitToolFiles(name, toolStatusUpdated, fetched)
 }
 
 // resolveSource resolves name in the Catalogue for the current platform,
@@ -599,12 +606,12 @@ func (m *toolManager) Update(name string) installOutcome {
 func (m *toolManager) resolveSource(name string) (installSource, *installOutcome) {
 	entry, known := catalogue[name]
 	if !known {
-		o := installOutcome{Tool: name, Status: "error", Error: fmt.Sprintf("unknown tool %q", name)}
+		o := installOutcome{Tool: name, Status: toolStatusError, Error: fmt.Sprintf("unknown tool %q", name)}
 		return installSource{}, &o
 	}
 	src, has := entry.sources[m.platform()]
 	if !has {
-		o := installOutcome{Tool: name, Status: "unavailable", Fallback: m.platformFallback(entry)}
+		o := installOutcome{Tool: name, Status: toolStatusUnavailable, Fallback: m.platformFallback(entry)}
 		return installSource{}, &o
 	}
 	return src, nil
@@ -642,17 +649,17 @@ type fetchedTool struct {
 func (m *toolManager) fetchSource(name string, src installSource) (fetchedTool, *installOutcome) {
 	ver, asset, downloadURL, err := m.sourceLocation(src)
 	if err != nil {
-		o := installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		o := installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}
 		return fetchedTool{}, &o
 	}
 	data, err := m.fetchArchive(downloadURL, src.repo != "")
 	if err != nil {
-		o := installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		o := installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}
 		return fetchedTool{}, &o
 	}
 	files, err := extractWanted(data, asset, src)
 	if err != nil {
-		o := installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		o := installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}
 		return fetchedTool{}, &o
 	}
 	return fetchedTool{src: src, version: ver, asset: asset, files: files}, nil
@@ -663,7 +670,7 @@ func (m *toolManager) fetchSource(name string, src installSource) (fetchedTool, 
 // after installed.json commits to disk).
 func (m *toolManager) commitToolFiles(name, status string, fetched fetchedTool) installOutcome {
 	if err := os.MkdirAll(m.dir, 0o755); err != nil {
-		return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		return installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}
 	}
 	names := make([]string, 0, len(fetched.files))
 	for base := range fetched.files {
@@ -672,7 +679,7 @@ func (m *toolManager) commitToolFiles(name, status string, fetched fetchedTool) 
 	sort.Strings(names)
 	for _, base := range names {
 		if err := writeFileAtomic(filepath.Join(m.dir, base), fetched.files[base], 0o755); err != nil {
-			return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+			return installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}
 		}
 	}
 	next := make(map[string]installRecord, len(m.records)+1)
@@ -685,7 +692,7 @@ func (m *toolManager) commitToolFiles(name, status string, fetched fetchedTool) 
 		InstalledAt: m.now().UTC().Format(time.RFC3339),
 	}
 	if err := saveInstallRecords(m.dir, next); err != nil {
-		return installOutcome{Tool: name, Status: "error", Error: err.Error()}
+		return installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}
 	}
 	m.records = next
 	return installOutcome{

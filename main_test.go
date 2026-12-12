@@ -287,9 +287,9 @@ func TestOptimisePNGPhotoExit99AndTryECT(t *testing.T) {
 		return "", "", 0, nil
 	})
 
-	best, pipe, photoLike := optimisePNG(src, tmpDir, Config{}, reg, 1)
-	if !photoLike || best == "" || pipe != "oxipng+ect-3" {
-		t.Fatalf("optimisePNG got (%q, %q, photoLike=%v)", best, pipe, photoLike)
+	best, pipe, photographic := optimisePNG(src, tmpDir, Config{}, reg, 1)
+	if !photographic || best == "" || pipe != "oxipng+ect-3" {
+		t.Fatalf("optimisePNG got (%q, %q, photographic=%v)", best, pipe, photographic)
 	}
 }
 

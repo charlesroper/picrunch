@@ -6,12 +6,14 @@ only the judgement calls a reviewer must check.
 
 - **Sibling subcommands share scaffolding.** A new subcommand mirroring
   `install`/`update` must reuse (or extract) the shared construction,
-  rejection and reporting helpers in `main.go`. Cloned request/report
-  loops are a finding: every later change becomes shotgun surgery.
-- **Cleanup lives in the shared path.** Error-path state restore (e.g.
-  version records in `writeToolFiles`) belongs in the shared write
-  helper, never in one caller only — asymmetric cleanup lets a later
-  tool's save persist state the failed tool never landed.
+  rejection and reporting helpers (`runToolSubcommand` / `toolManager`)
+  in `toolmanager.go`. Cloned request/report loops are a finding: every
+  later change becomes shotgun surgery.
+- **Cleanup lives in the shared path.** Error-path state consistency
+  (e.g. transactional version records in `commitToolFiles`) belongs in
+  the shared write helper, never in one caller only — asymmetric
+  cleanup lets a later tool's save persist state the failed tool never
+  landed.
 - **Every failure path reaches the report.** A per-output error must
   set `ok=false` and the exit code (2), never only log or be dropped;
   a new error branch in a handler needs a test that checks both.

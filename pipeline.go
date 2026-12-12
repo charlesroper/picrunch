@@ -18,9 +18,22 @@ const (
 	statusErrorPrefix       = "error: "
 )
 
+type fileTask struct {
+	origSrc string
+	workSrc string
+	destDir string
+	stem    string
+	ext     string
+	tmpDir  string
+	bytesIn int64
+	cfg     Config
+	reg     *toolRegistry
+	threads int
+}
+
 type formatSpec struct {
 	targets func(destDir, stem, ext string, cfg Config, reg *toolRegistry) []string
-	run     func(origSrc, workSrc, destDir, stem, ext, tmpDir string, bytesIn int64, cfg Config, reg *toolRegistry, threads int) []OutputItem
+	run     func(task fileTask) []OutputItem
 }
 
 var jpegFormatSpec = formatSpec{
@@ -191,7 +204,18 @@ func processFile(src, baseDir string, cfg Config, reg *toolRegistry, encThreads 
 	}
 
 	if spec, ok := formatSpecs[ext]; ok {
-		res.Outputs = spec.run(src, workSrc, destDir, stem, ext, tmpDir, res.BytesIn, cfg, reg, encThreads)
+		res.Outputs = spec.run(fileTask{
+			origSrc: src,
+			workSrc: workSrc,
+			destDir: destDir,
+			stem:    stem,
+			ext:     ext,
+			tmpDir:  tmpDir,
+			bytesIn: res.BytesIn,
+			cfg:     cfg,
+			reg:     reg,
+			threads: encThreads,
+		})
 	}
 	if res.Outputs == nil {
 		res.Outputs = []OutputItem{}
@@ -252,8 +276,8 @@ func ectLevelFor(cfg Config) string {
 }
 
 // optimisePNG runs the Optimised output PNG Lane shared by PNG files and ICO
-// PNG frames. Under default/max Mode it reports photoLike when pngquant exits 99.
-func optimisePNG(workSrc, tmpDir string, cfg Config, reg *toolRegistry, threads int) (bestPath, pipe string, photoLike bool) {
+// PNG frames. Under default/max Mode it reports photographic when pngquant exits 99.
+func optimisePNG(workSrc, tmpDir string, cfg Config, reg *toolRegistry, threads int) (bestPath, pipe string, photographic bool) {
 	if cfg.Lossless {
 		best, p := losslessPNG(workSrc, tmpDir, reg, threads, true)
 		return best, p, false
@@ -269,7 +293,7 @@ func optimisePNG(workSrc, tmpDir string, cfg Config, reg *toolRegistry, threads 
 		pqOut := filepath.Join(tmpDir, "pq.png")
 		_, _, code, err := reg.Run(reg.Path(toolPngquant), "--quality=65-85", "--speed", pqSpeed, "--force", "--output", pqOut, "--", workSrc)
 		if code == 99 {
-			photoLike = true
+			photographic = true
 		} else if err == nil && code == 0 {
 			r.consider(pqOut, "pngquant")
 			if r.path != "" {
@@ -291,75 +315,75 @@ func optimisePNG(workSrc, tmpDir string, cfg Config, reg *toolRegistry, threads 
 	if r.path == "" {
 		r.path, r.pipe = losslessPNG(workSrc, tmpDir, reg, threads, cfg.Max)
 	}
-	return r.path, r.pipe, photoLike
+	return r.path, r.pipe, photographic
 }
 
-func handlePNG(origSrc, workSrc, destDir, stem, _, tmpDir string, bytesIn int64, cfg Config, reg *toolRegistry, threads int) []OutputItem {
+func handlePNG(task fileTask) []OutputItem {
 	var outs []OutputItem
-	pngDest := filepath.Join(destDir, stem+".png")
-	webpDest := filepath.Join(destDir, stem+".webp")
+	pngDest := filepath.Join(task.destDir, task.stem+".png")
+	webpDest := filepath.Join(task.destDir, task.stem+".webp")
 
-	bestPNG, pngPipe, photoLike := optimisePNG(workSrc, tmpDir, cfg, reg, threads)
-	outs = append(outs, commitOrKeep(origSrc, bestPNG, pngDest, "png", pngPipe, bytesIn, 0, cfg.InPlace))
+	bestPNG, pngPipe, photographic := optimisePNG(task.workSrc, task.tmpDir, task.cfg, task.reg, task.threads)
+	outs = append(outs, commitOrKeep(task.origSrc, bestPNG, pngDest, "png", pngPipe, task.bytesIn, 0, task.cfg.InPlace))
 
-	if cfg.Lossless {
-		wOut := filepath.Join(tmpDir, "lossless.webp")
-		if runToFile(reg, wOut, toolCwebp, cwebpLosslessArgs(workSrc, wOut, 9, threads)...) {
-			outs = append(outs, commitNew(wOut, webpDest, "webp", "cwebp-lossless-z9", bytesIn, 0))
+	if task.cfg.Lossless {
+		wOut := filepath.Join(task.tmpDir, "lossless.webp")
+		if runToFile(task.reg, wOut, toolCwebp, cwebpLosslessArgs(task.workSrc, wOut, 9, task.threads)...) {
+			outs = append(outs, commitNew(wOut, webpDest, "webp", "cwebp-lossless-z9", task.bytesIn, 0))
 		}
 		return outs
 	}
 
-	if photoLike {
+	if photographic {
 		// Photographic PNG: emit photographic WebP + AVIF.
-		sess := newPerceptualSession(cfg, reg, workSrc, tmpDir)
-		outs = append(outs, encodePhotoModern(sess, destDir, stem, bytesIn, threads)...)
+		sess := newPerceptualSession(task.cfg, task.reg, task.workSrc, task.tmpDir)
+		outs = append(outs, encodePhotoModern(sess, task.destDir, task.stem, task.bytesIn, task.threads)...)
 		return outs
 	}
 
 	// Non-photo PNG: race quantised -> lossless WebP, near-lossless WebP and pure lossless WebP.
-	if reg.Has(toolCwebp) {
+	if task.reg.Has(toolCwebp) {
 		zLevel := 6
 		pqSpeed := "3"
-		if cfg.Max {
+		if task.cfg.Max {
 			zLevel = 9
 			pqSpeed = "1"
 		}
 		var wRace laneRace
 
 		// Lane 1: pngquant --nofs -> cwebp -lossless
-		if reg.Has(toolPngquant) {
-			qSrc := filepath.Join(tmpDir, "pq-nofs.png")
+		if task.reg.Has(toolPngquant) {
+			qSrc := filepath.Join(task.tmpDir, "pq-nofs.png")
 			if _, ok := nonEmptySize(qSrc); !ok {
-				_, _, _, _ = reg.Run(reg.Path(toolPngquant), "--nofs", "--quality=65-85", "--speed", pqSpeed, "--force", "--output", qSrc, "--", workSrc)
+				_, _, _, _ = task.reg.Run(task.reg.Path(toolPngquant), "--nofs", "--quality=65-85", "--speed", pqSpeed, "--force", "--output", qSrc, "--", task.workSrc)
 			}
 			if _, ok := nonEmptySize(qSrc); ok {
-				w1 := filepath.Join(tmpDir, "pq-lossless.webp")
-				if runToFile(reg, w1, toolCwebp, cwebpLosslessArgs(qSrc, w1, zLevel, threads)...) {
+				w1 := filepath.Join(task.tmpDir, "pq-lossless.webp")
+				if runToFile(task.reg, w1, toolCwebp, cwebpLosslessArgs(qSrc, w1, zLevel, task.threads)...) {
 					wRace.consider(w1, fmt.Sprintf("pngquant-nofs+cwebp-lossless-z%d", zLevel))
 				}
 			}
 		}
 
 		// Lane 2: cwebp -near_lossless 60
-		w2 := filepath.Join(tmpDir, "near.webp")
+		w2 := filepath.Join(task.tmpDir, "near.webp")
 		nlArgs := []string{"-near_lossless", "60", "-z", strconv.Itoa(zLevel), "-quiet"}
-		if threads > 1 {
+		if task.threads > 1 {
 			nlArgs = append(nlArgs, "-mt")
 		}
-		nlArgs = append(nlArgs, workSrc, "-o", w2)
-		if runToFile(reg, w2, toolCwebp, nlArgs...) {
+		nlArgs = append(nlArgs, task.workSrc, "-o", w2)
+		if runToFile(task.reg, w2, toolCwebp, nlArgs...) {
 			wRace.consider(w2, fmt.Sprintf("cwebp-near-lossless-z%d", zLevel))
 		}
 
 		// Lane 3: pure cwebp -lossless
-		w3 := filepath.Join(tmpDir, "pure.webp")
-		if runToFile(reg, w3, toolCwebp, cwebpLosslessArgs(workSrc, w3, zLevel, threads)...) {
+		w3 := filepath.Join(task.tmpDir, "pure.webp")
+		if runToFile(task.reg, w3, toolCwebp, cwebpLosslessArgs(task.workSrc, w3, zLevel, task.threads)...) {
 			wRace.consider(w3, fmt.Sprintf("cwebp-lossless-z%d", zLevel))
 		}
 
 		if wRace.path != "" {
-			outs = append(outs, commitNew(wRace.path, webpDest, "webp", wRace.pipe, bytesIn, 0))
+			outs = append(outs, commitNew(wRace.path, webpDest, "webp", wRace.pipe, task.bytesIn, 0))
 		}
 	}
 	return outs
@@ -395,41 +419,41 @@ func losslessPNG(inFile, tmpDir string, reg *toolRegistry, threads int, thorough
 	return r.path, r.pipe
 }
 
-func handleJPEG(origSrc, workSrc, destDir, stem, ext, tmpDir string, bytesIn int64, cfg Config, reg *toolRegistry, threads int) []OutputItem {
+func handleJPEG(task fileTask) []OutputItem {
 	var outs []OutputItem
-	jpgDest := filepath.Join(destDir, stem+ext)
+	jpgDest := filepath.Join(task.destDir, task.stem+task.ext)
 
-	if cfg.Lossless {
-		bestPath, pipe := losslessJPEG(workSrc, tmpDir, reg)
-		outs = append(outs, commitOrKeep(origSrc, bestPath, jpgDest, "jpeg", pipe, bytesIn, 0, cfg.InPlace))
+	if task.cfg.Lossless {
+		bestPath, pipe := losslessJPEG(task.workSrc, task.tmpDir, task.reg)
+		outs = append(outs, commitOrKeep(task.origSrc, bestPath, jpgDest, "jpeg", pipe, task.bytesIn, 0, task.cfg.InPlace))
 		// Lossless JPEG XL transcode Variant, only when strictly smaller.
-		jxlOut := filepath.Join(tmpDir, "lossless.jxl")
-		if runToFile(reg, jxlOut, toolCjxl, "--lossless_jpeg=1", workSrc, jxlOut) {
-			outs = append(outs, commitNew(jxlOut, filepath.Join(destDir, stem+".jxl"), "jxl", "cjxl-lossless", bytesIn, 0))
+		jxlOut := filepath.Join(task.tmpDir, "lossless.jxl")
+		if runToFile(task.reg, jxlOut, toolCjxl, "--lossless_jpeg=1", task.workSrc, jxlOut) {
+			outs = append(outs, commitNew(jxlOut, filepath.Join(task.destDir, task.stem+".jxl"), "jxl", "cjxl-lossless", task.bytesIn, 0))
 		}
 		return outs
 	}
 
-	sess := newPerceptualSession(cfg, reg, workSrc, tmpDir)
+	sess := newPerceptualSession(task.cfg, task.reg, task.workSrc, task.tmpDir)
 
 	// 1. Optimised JPEG (suitable MozJPEG cjpeg, else the lossless
 	// jpegtran/ect race below, whose pipeline name reports the path taken).
 	var bestJPG, jpgPipe string
 	var jpgMetric float64
-	if reg.Has(toolCjpeg) && reg.CjpegSuitable() {
+	if task.reg.Has(toolCjpeg) && task.reg.CjpegSuitable() {
 		bestJPG, jpgPipe, jpgMetric = sess.encode(sess.mozjpegSpec())
 	}
 	if bestJPG == "" {
-		bestJPG, jpgPipe = losslessJPEG(workSrc, tmpDir, reg)
+		bestJPG, jpgPipe = losslessJPEG(task.workSrc, task.tmpDir, task.reg)
 	} else if bestSz, ok := nonEmptySize(bestJPG); ok {
-		if p, pipe, sz, ok := tryECT(reg, bestJPG, filepath.Join(tmpDir, "post-ect.jpg"), jpgPipe, ectLevelFor(cfg)); ok && sz < bestSz {
+		if p, pipe, sz, ok := tryECT(task.reg, bestJPG, filepath.Join(task.tmpDir, "post-ect.jpg"), jpgPipe, ectLevelFor(task.cfg)); ok && sz < bestSz {
 			bestJPG, jpgPipe = p, pipe
 		}
 	}
-	outs = append(outs, commitOrKeep(origSrc, bestJPG, jpgDest, "jpeg", jpgPipe, bytesIn, jpgMetric, cfg.InPlace))
+	outs = append(outs, commitOrKeep(task.origSrc, bestJPG, jpgDest, "jpeg", jpgPipe, task.bytesIn, jpgMetric, task.cfg.InPlace))
 
 	// 2. Photographic WebP + AVIF.
-	outs = append(outs, encodePhotoModern(sess, destDir, stem, bytesIn, threads)...)
+	outs = append(outs, encodePhotoModern(sess, task.destDir, task.stem, task.bytesIn, task.threads)...)
 	return outs
 }
 
@@ -452,7 +476,7 @@ func encodePhotoModern(sess *perceptualSession, destDir, stem string, bytesIn in
 
 	var webpSize int64
 	var hasWebP bool
-	if sess.reg.Has(toolCwebp) {
+	if sess.hasTool(toolCwebp) {
 		bestW, pipe, metric := sess.encode(sess.photoWebpSpec(threads))
 		if sz, ok := nonEmptySize(bestW); ok {
 			webpSize, hasWebP = sz, true
@@ -460,7 +484,7 @@ func encodePhotoModern(sess *perceptualSession, destDir, stem string, bytesIn in
 		}
 	}
 
-	if sess.reg.Has(toolAvifenc) {
+	if sess.hasTool(toolAvifenc) {
 		bestA, pipe, metric := sess.encode(sess.photoAvifSpec(threads))
 		if item, ok := commitAVIF(bestA, avifDest, pipe, bytesIn, webpSize, hasWebP, metric); ok {
 			outs = append(outs, item)
@@ -469,37 +493,37 @@ func encodePhotoModern(sess *perceptualSession, destDir, stem string, bytesIn in
 	return outs
 }
 
-func handleGIF(origSrc, workSrc, destDir, stem, _, tmpDir string, bytesIn int64, cfg Config, reg *toolRegistry, _ int) []OutputItem {
+func handleGIF(task fileTask) []OutputItem {
 	var outs []OutputItem
-	if reg.Has(toolGifsicle) {
-		out := filepath.Join(tmpDir, "opt.gif")
+	if task.reg.Has(toolGifsicle) {
+		out := filepath.Join(task.tmpDir, "opt.gif")
 		args := []string{"-O3"}
 		pipe := "gifsicle-O3"
-		if !cfg.Lossless {
+		if !task.cfg.Lossless {
 			args = append(args, "--lossy=30")
 			pipe = "gifsicle-O3-lossy30"
 		}
-		args = append(args, "-o", out, workSrc)
-		if _, _, code, err := reg.Run(reg.Path(toolGifsicle), args...); err == nil && code == 0 {
-			outs = append(outs, commitOrKeep(origSrc, out, filepath.Join(destDir, stem+".gif"), "gif", pipe, bytesIn, 0, cfg.InPlace))
+		args = append(args, "-o", out, task.workSrc)
+		if _, _, code, err := task.reg.Run(task.reg.Path(toolGifsicle), args...); err == nil && code == 0 {
+			outs = append(outs, commitOrKeep(task.origSrc, out, filepath.Join(task.destDir, task.stem+".gif"), "gif", pipe, task.bytesIn, 0, task.cfg.InPlace))
 		}
 	}
-	if !cfg.Lossless {
-		out := filepath.Join(tmpDir, "anim.webp")
-		if runToFile(reg, out, toolGif2webp, "-mixed", "-quiet", workSrc, "-o", out) {
-			outs = append(outs, commitNew(out, filepath.Join(destDir, stem+".webp"), "webp", "gif2webp-mixed", bytesIn, 0))
+	if !task.cfg.Lossless {
+		out := filepath.Join(task.tmpDir, "anim.webp")
+		if runToFile(task.reg, out, toolGif2webp, "-mixed", "-quiet", task.workSrc, "-o", out) {
+			outs = append(outs, commitNew(out, filepath.Join(task.destDir, task.stem+".webp"), "webp", "gif2webp-mixed", task.bytesIn, 0))
 		}
 	}
 	return outs
 }
 
-func handleSVG(origSrc, _, destDir, stem, _, tmpDir string, bytesIn int64, cfg Config, reg *toolRegistry, _ int) []OutputItem {
-	if !reg.Has(toolSvgo) {
+func handleSVG(task fileTask) []OutputItem {
+	if !task.reg.Has(toolSvgo) {
 		return nil
 	}
-	out := filepath.Join(tmpDir, "opt.svg")
-	if _, _, code, err := reg.Run(reg.Path(toolSvgo), "-q", "--input", origSrc, "--output", out); err == nil && code == 0 {
-		return []OutputItem{commitOrKeep(origSrc, out, filepath.Join(destDir, stem+".svg"), "svg", "svgo", bytesIn, 0, cfg.InPlace)}
+	out := filepath.Join(task.tmpDir, "opt.svg")
+	if _, _, code, err := task.reg.Run(task.reg.Path(toolSvgo), "-q", "--input", task.origSrc, "--output", out); err == nil && code == 0 {
+		return []OutputItem{commitOrKeep(task.origSrc, out, filepath.Join(task.destDir, task.stem+".svg"), "svg", "svgo", task.bytesIn, 0, task.cfg.InPlace)}
 	}
 	return nil
 }
@@ -514,6 +538,21 @@ func cwebpLosslessArgs(in, out string, zLevel, threads int) []string {
 
 func outputError(target, format, pipe string, err error) OutputItem {
 	return OutputItem{Target: target, Format: format, Pipeline: pipe, Status: statusErrorPrefix + err.Error()}
+}
+
+func commitSmaller(candPath, destPath, format, pipe string, bytesIn, candSize int64, metric float64) OutputItem {
+	if err := atomicCommit(candPath, destPath); err != nil {
+		return outputError(destPath, format, pipe, err)
+	}
+	return OutputItem{
+		Target:   destPath,
+		Format:   format,
+		Pipeline: pipe,
+		BytesOut: candSize,
+		SavedPct: savedPct(bytesIn, candSize),
+		Metric:   metric,
+		Status:   statusOptimised,
+	}
 }
 
 func commitOrKeep(origSrc, candPath, destPath, format, pipe string, bytesIn int64, metric float64, inPlace bool) OutputItem {
@@ -538,18 +577,7 @@ func commitOrKeep(origSrc, candPath, destPath, format, pipe string, bytesIn int6
 			Status:   statusSkipped,
 		}
 	}
-	if err := atomicCommit(candPath, destPath); err != nil {
-		return outputError(destPath, format, pipe, err)
-	}
-	return OutputItem{
-		Target:   destPath,
-		Format:   format,
-		Pipeline: pipe,
-		BytesOut: candSize,
-		SavedPct: savedPct(bytesIn, candSize),
-		Metric:   metric,
-		Status:   statusOptimised,
-	}
+	return commitSmaller(candPath, destPath, format, pipe, bytesIn, candSize, metric)
 }
 
 func commitNew(candPath, destPath, format, pipe string, bytesIn int64, metric float64) OutputItem {
@@ -565,18 +593,7 @@ func commitNew(candPath, destPath, format, pipe string, bytesIn int64, metric fl
 			Status:   statusSkipped,
 		}
 	}
-	if err := atomicCommit(candPath, destPath); err != nil {
-		return outputError(destPath, format, pipe, err)
-	}
-	return OutputItem{
-		Target:   destPath,
-		Format:   format,
-		Pipeline: pipe,
-		BytesOut: candSize,
-		SavedPct: savedPct(bytesIn, candSize),
-		Metric:   metric,
-		Status:   statusOptimised,
-	}
+	return commitSmaller(candPath, destPath, format, pipe, bytesIn, candSize, metric)
 }
 
 func commitAVIF(candPath, destPath, pipe string, bytesIn, webpSize int64, hasWebP bool, metric float64) (OutputItem, bool) {
