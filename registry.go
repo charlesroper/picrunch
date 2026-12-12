@@ -93,6 +93,7 @@ const (
 	toolSourceUser    = "user-tools"
 	toolSourceLocal   = "local-bin"
 	toolSourceSystem  = "system-path"
+	toolSourceWasm    = "wasm"
 	toolSourceMissing = "missing"
 
 	cjpegSuitable = "suitable"
@@ -144,6 +145,28 @@ func lookTool(dirs []toolDir, name string) (string, string) {
 	return "", toolSourceMissing
 }
 
+// lookWasmTool finds <tool>.wasm across the tool directories
+// (env-override, user-tools, local-bin — never system PATH).
+func lookWasmTool(dirs []toolDir, name string) (string, string) {
+	for _, d := range dirs {
+		c := filepath.Join(d.path, name+".wasm")
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c, toolSourceWasm
+		}
+	}
+	return "", toolSourceMissing
+}
+
+// lookToolNativeThenWasm resolves native binaries across all four
+// tiers first (lookTool); only when none exists does it fall back to
+// <tool>.wasm in a tool directory. Native always beats WASM.
+func lookToolNativeThenWasm(dirs []toolDir, name string) (string, string) {
+	if p, src := lookTool(dirs, name); src != toolSourceMissing {
+		return p, src
+	}
+	return lookWasmTool(dirs, name)
+}
+
 type toolLookup func(name string) (path, source string)
 
 // toolRegistry holds resolved tool paths, Mode-aware missing-tool notes,
@@ -155,6 +178,10 @@ type toolRegistry struct {
 	localBin    string
 	run         commandRunner
 
+	// cjpegWasmPath is the installed cjpeg.wasm candidate (if any),
+	// consulted lazily when a native cjpeg probes as stock.
+	cjpegWasmPath string
+
 	cjpegOnce sync.Once
 	cjpegSuit string
 }
@@ -165,14 +192,25 @@ func discoverToolRegistry(run commandRunner) *toolRegistry {
 	if len(dirs) > 0 {
 		localBin = dirs[0].path
 	}
-	return newToolRegistry(localBin, func(name string) (string, string) {
-		return lookTool(dirs, name)
+	reg := newToolRegistry(localBin, func(name string) (string, string) {
+		return lookToolNativeThenWasm(dirs, name)
 	}, run)
+	reg.cjpegWasmPath, _ = lookWasmTool(dirs, toolCjpeg)
+	return reg
 }
 
 func newToolRegistry(localBin string, lookup toolLookup, run commandRunner) *toolRegistry {
 	if run == nil {
 		run = runCmd
+	}
+	// .wasm paths dispatch to the wazero runner; everything else
+	// (native binaries, injected test fakes) uses the given runner.
+	baseRun := run
+	run = func(name string, args ...string) (string, string, int, error) {
+		if isWasmPath(name) {
+			return runWasmModule(name, args...)
+		}
+		return baseRun(name, args...)
 	}
 	paths := make(map[string]string, len(catalogueOrder))
 	status := make(map[string]ToolStatus, len(catalogueOrder))
@@ -234,7 +272,17 @@ func (r *toolRegistry) MissingFor(cfg Config) []string {
 // returns "suitable", "stock", or "missing".
 func (r *toolRegistry) CjpegSuitability() string {
 	r.cjpegOnce.Do(func() {
-		r.cjpegSuit = cjpegSuitability(r.run, r.Path(toolCjpeg))
+		path := r.Path(toolCjpeg)
+		suit := cjpegSuitability(r.run, path)
+		// Single exception to native-over-WASM: a stock native cjpeg
+		// cannot run the lossy lane, so an installed cjpeg.wasm wins
+		// and is itself probed (through wazero) for suitability.
+		if suit == cjpegStock && r.cjpegWasmPath != "" && r.cjpegWasmPath != path {
+			r.paths[toolCjpeg] = r.cjpegWasmPath
+			r.status[toolCjpeg] = ToolStatus{Path: r.cjpegWasmPath, Source: toolSourceWasm}
+			suit = cjpegSuitability(r.run, r.cjpegWasmPath)
+		}
+		r.cjpegSuit = suit
 	})
 	return r.cjpegSuit
 }
@@ -316,6 +364,8 @@ type doctorReportData struct {
 }
 
 func buildDoctorReport(reg *toolRegistry) doctorReportData {
+	// Probe first: the stock-cjpeg swap updates path/status in place.
+	suitability := reg.CjpegSuitability()
 	return doctorReportData{
 		Version:          version,
 		OS:               runtime.GOOS,
@@ -324,7 +374,7 @@ func buildDoctorReport(reg *toolRegistry) doctorReportData {
 		LocalBin:         reg.LocalBin(),
 		MissingCore:      reg.MissingFor(Config{}),
 		Tools:            reg.Status(),
-		CjpegSuitability: reg.CjpegSuitability(),
+		CjpegSuitability: suitability,
 	}
 }
 
