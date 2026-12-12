@@ -18,11 +18,13 @@ type qualityLaneSpec struct {
 	steps      int
 	presetQ    int
 	canDecode  func(reg *toolRegistry) bool
-	candName   func(q int) string
-	decName    func(q int) string
-	encode     func(q int, out string) bool
-	decode     func(cand, outPNG string) bool
-	pipeline   func(q int) string
+	// Temp filenames (ref.png, jpg-q%d.png, photo-q%d-w.png, photo-cq%d-a.png)
+	// are keyed by blackbox_test.go's metricByCandidate fake.
+	candName func(q int) string
+	decName  func(q int) string
+	encode   func(q int, out string) bool
+	decode   func(cand, outPNG string) bool
+	pipeline func(q int) string
 }
 
 // perceptualSession owns reference-PNG decoding, metric tool selection,
