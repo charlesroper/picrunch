@@ -103,7 +103,7 @@ func TestWasmRunnerCopyAcrossMounts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stdout, _, code, err := wasmRunner()(wasm, "--output", out, "--", in)
+	stdout, _, code, err := runWasmModule(wasm, "--output", out, "--", in)
 	if err != nil || code != 0 {
 		t.Fatalf("run code=%d err=%v stdout=%q", code, err, stdout)
 	}
@@ -120,7 +120,7 @@ func TestWasmRunnerCopyAcrossMounts(t *testing.T) {
 	staged := filepath.Join(tmpDir, "staged.bin")
 	writeTestFile(t, staged, "staged bytes")
 	out2 := filepath.Join(tmpDir, "out2.bin")
-	_, _, code, err = wasmRunner()(wasm, "--output", out2, "--", staged)
+	_, _, code, err = runWasmModule(wasm, "--output", out2, "--", staged)
 	if err != nil || code != 0 {
 		t.Fatalf("staging-input run code=%d err=%v", code, err)
 	}
@@ -146,7 +146,7 @@ func TestWasmRunnerArgvRewritingAndSingleThreaded(t *testing.T) {
 	}
 
 	// avifenc positional shape with thread flags the host would pass natively.
-	_, _, code, err := wasmRunner()(wasm, "-s", "6", "--jobs", "4", "-mt", in, out)
+	_, _, code, err := runWasmModule(wasm, "-s", "6", "--jobs", "4", "-mt", in, out)
 	if err != nil || code != 0 {
 		t.Fatalf("run code=%d err=%v", code, err)
 	}
@@ -183,7 +183,7 @@ func TestWasmRunnerReadOnlySourceMount(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, code, err := wasmRunner()(wasm, "-outfile", out, in)
+	_, _, code, err := runWasmModule(wasm, "-outfile", out, in)
 	if err != nil || code != 0 {
 		t.Fatalf("run code=%d err=%v, want 0 (guest write to source must fail silently)", code, err)
 	}
@@ -207,7 +207,7 @@ func TestWasmRunnerExitCodePropagation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, code, err := wasmRunner()(wasm, "-outfile", out, in)
+	_, _, code, err := runWasmModule(wasm, "-outfile", out, in)
 	if code != 7 || err == nil {
 		t.Fatalf("run code=%d err=%v, want 7 from proc_exit", code, err)
 	}
@@ -243,7 +243,7 @@ func TestWasmRunnerConcurrentWorkers(t *testing.T) {
 				errs <- err
 				return
 			}
-			_, _, code, err := wasmRunner()(wasm, "--output", out, "--", in)
+			_, _, code, err := runWasmModule(wasm, "--output", out, "--", in)
 			if err != nil || code != 0 {
 				errs <- err
 				return
@@ -267,7 +267,8 @@ func TestWasmRunnerConcurrentWorkers(t *testing.T) {
 
 // TestLookToolNativeThenWasmPrecedence: every native tier (including
 // system PATH) beats a .wasm module in any tool directory; .wasm is
-// only a fallback when no native binary exists anywhere.
+// only a fallback when no native binary exists anywhere. Not parallel:
+// it isolates PATH with t.Setenv.
 func TestLookToolNativeThenWasmPrecedence(t *testing.T) {
 	// Isolate system PATH so no host tool leaks into the earlier tiers.
 	t.Setenv("PATH", t.TempDir())

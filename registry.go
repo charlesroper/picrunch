@@ -181,6 +181,11 @@ type toolRegistry struct {
 	// cjpegWasmPath is the installed cjpeg.wasm candidate (if any),
 	// consulted lazily when a native cjpeg probes as stock.
 	cjpegWasmPath string
+	// cjpegWasmResolved is the candidate selected by the lazy probe.
+	// paths/status stay immutable after construction so parallel
+	// workers can read them while the probe swaps this field inside
+	// cjpegOnce (visibility ordered by the Once itself).
+	cjpegWasmResolved string
 
 	cjpegOnce sync.Once
 	cjpegSuit string
@@ -240,6 +245,9 @@ func newToolRegistry(localBin string, lookup toolLookup, run commandRunner) *too
 }
 
 func (r *toolRegistry) Path(name string) string {
+	if name == toolCjpeg && r.cjpegWasmResolved != "" {
+		return r.cjpegWasmResolved
+	}
 	return r.paths[name]
 }
 
@@ -248,7 +256,15 @@ func (r *toolRegistry) Has(name string) bool {
 }
 
 func (r *toolRegistry) Status() map[string]ToolStatus {
-	return r.status
+	if r.cjpegWasmResolved == "" {
+		return r.status
+	}
+	out := make(map[string]ToolStatus, len(r.status))
+	for name, st := range r.status {
+		out[name] = st
+	}
+	out[toolCjpeg] = ToolStatus{Path: r.cjpegWasmResolved, Source: toolSourceWasm}
+	return out
 }
 
 func (r *toolRegistry) LocalBin() string {
@@ -278,8 +294,7 @@ func (r *toolRegistry) CjpegSuitability() string {
 		// cannot run the lossy lane, so an installed cjpeg.wasm wins
 		// and is itself probed (through wazero) for suitability.
 		if suit == cjpegStock && r.cjpegWasmPath != "" && r.cjpegWasmPath != path {
-			r.paths[toolCjpeg] = r.cjpegWasmPath
-			r.status[toolCjpeg] = ToolStatus{Path: r.cjpegWasmPath, Source: toolSourceWasm}
+			r.cjpegWasmResolved = r.cjpegWasmPath
 			suit = cjpegSuitability(r.run, r.cjpegWasmPath)
 		}
 		r.cjpegSuit = suit
@@ -364,7 +379,7 @@ type doctorReportData struct {
 }
 
 func buildDoctorReport(reg *toolRegistry) doctorReportData {
-	// Probe first: the stock-cjpeg swap updates path/status in place.
+	// Probe first: resolving suitability selects any cjpeg.wasm override.
 	suitability := reg.CjpegSuitability()
 	return doctorReportData{
 		Version:          version,

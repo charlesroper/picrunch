@@ -7,9 +7,11 @@ package main
 // parallel workers can share one compiled module safely.
 //
 // Filesystem scope: only directories named by argv file paths are
-// mounted — input directories read-only at /src…, output directories
-// read-write at /tmp… — and argv paths are rewritten to those virtual
-// POSIX paths, so POSIX and Windows host paths behave identically.
+// mounted. For picrunch's lanes those are exactly the source
+// directory (inputs, read-only at /src…) and the staging directory
+// (outputs, read-write at /tmp…); argv paths are rewritten to those
+// virtual POSIX paths, so POSIX and Windows host paths behave
+// identically.
 
 import (
 	"bytes"
@@ -40,13 +42,6 @@ func wasmToolName(modulePath string) string {
 	return strings.TrimSuffix(base, ".exe")
 }
 
-// wasmRunner returns the commandRunner that executes .wasm modules via
-// wazero. The tool registry wraps this around the native runner: a
-// resolved .wasm path dispatches here instead of exec.
-func wasmRunner() commandRunner {
-	return runWasmModule
-}
-
 var (
 	wasmRuntimeOnce sync.Once
 	wasmRuntimeInst wazero.Runtime
@@ -66,9 +61,17 @@ func wasmRuntime() wazero.Runtime {
 
 // wasmCompiled caches one compiled module per .wasm path. Compile
 // failures are not cached, so a replaced file can succeed on retry.
-var wasmCompiled sync.Map // path -> wazero.CompiledModule
+// The mutex serializes compilation: concurrent compiles of the same
+// bytes share one engine entry in wazero, so a duplicate must never
+// be compiled (closing it would uncompile the cached winner).
+var (
+	wasmCompiled  sync.Map // path -> wazero.CompiledModule
+	wasmCompileMu sync.Mutex
+)
 
 func compileWasmModule(ctx context.Context, modulePath string) (wazero.CompiledModule, error) {
+	wasmCompileMu.Lock()
+	defer wasmCompileMu.Unlock()
 	if v, ok := wasmCompiled.Load(modulePath); ok {
 		return v.(wazero.CompiledModule), nil
 	}
@@ -80,8 +83,8 @@ func compileWasmModule(ctx context.Context, modulePath string) (wazero.CompiledM
 	if err != nil {
 		return nil, err
 	}
-	actual, _ := wasmCompiled.LoadOrStore(modulePath, compiled)
-	return actual.(wazero.CompiledModule), nil
+	wasmCompiled.Store(modulePath, compiled)
+	return compiled, nil
 }
 
 // rewriteSingleThreaded pins known thread-count flags to 1 for WASM
@@ -125,9 +128,9 @@ var outputFlags = map[string]bool{
 }
 
 // positionalOutputTools take their output as the final positional
-// argument (avifenc in/out, magick in/out, cjxl in/out, ect in place).
+// argument (avifenc/avifdec/magick/cjxl in/out, ect in place).
 var positionalOutputTools = map[string]bool{
-	toolAvifenc: true, toolMagick: true, toolCjxl: true, toolEct: true,
+	toolAvifenc: true, toolAvifdec: true, toolMagick: true, toolCjxl: true, toolEct: true,
 }
 
 type wasmMount struct {
@@ -176,8 +179,7 @@ func planWasmMounts(tool string, args []string) ([]string, []wasmMount) {
 	}
 
 	// Collect mount dirs: output wins read-write over read-only input.
-	type dirMode struct{ readOnly bool }
-	dirs := map[string]*dirMode{}
+	dirs := map[string]bool{} // dir -> readOnly
 	absOf := make([]string, len(args))
 	for i, a := range args {
 		if !isPathArg(a) {
@@ -192,20 +194,18 @@ func planWasmMounts(tool string, args []string) ([]string, []wasmMount) {
 		if st, err := os.Stat(abs); err != nil || !st.IsDir() {
 			dir = filepath.Dir(abs)
 		}
-		m, ok := dirs[dir]
-		if !ok {
-			m = &dirMode{readOnly: true}
-			dirs[dir] = m
+		if _, ok := dirs[dir]; !ok {
+			dirs[dir] = true
 		}
 		if isOutput[i] {
-			m.readOnly = false
+			dirs[dir] = false
 		}
 	}
 
 	// Assign guest roots deterministically: /src, /src2… and /tmp, /tmp2….
 	var roDirs, rwDirs []string
-	for d, m := range dirs {
-		if m.readOnly {
+	for d, readOnly := range dirs {
+		if readOnly {
 			roDirs = append(roDirs, d)
 		} else {
 			rwDirs = append(rwDirs, d)

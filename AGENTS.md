@@ -19,12 +19,13 @@ Parent spec snapshot (#1): `docs/picrunch-spec-issue.md`. If the snapshot and Gi
 ### Codebase
 
 - CLI entry & config: `main.go`.
-- Tool inventory, lookup tiers & `doctor`: `registry.go`.
+- Tool inventory, lookup tiers & `doctor`: `registry.go`. WASM (`<tool>.wasm`) fallback execution: `wasm.go`.
+- Wazero runner & lookup tests: `wasm_test.go` (tiny WASI fixture in `testdata/wasmfixture/`).
 - Format pipeline, collision preflight, Lane racing & commit rules: `pipeline.go`.
 - ICO framing: `ico.go`; perceptual search & presets: `perceptual.go`.
 - Installer/updater & frozen Catalogue: `toolmanager.go` (contracts in ADR 0001 and `docs/agents/subcommand-conventions.md`).
 - Tests: black-box harness in `blackbox_test.go` with fake tools in `testdata/fake/` (builds are content-hash cached, so batch targeted runs in one `-run 'A|B'`). Real-encoder integration: `realencoder_test.go`. Installer tests (`PICRUNCH_API_BASE`, live oxipng via `PICRUNCH_LIVE_INSTALL=1`): `install_test.go`.
-- Test parallelism: black-box/install/unit tests call `t.Parallel()`; do not parallelize `TestBlackBoxDoctorUsesToolDirOverride` (mutates `bin/` beside the shared cached binary) or the real-encoder suites.
+- Test parallelism: black-box/install/unit tests call `t.Parallel()`; do not parallelize `TestBlackBoxDoctorUsesToolDirOverride` (mutates `bin/` beside the shared cached binary), `TestLookToolNativeThenWasmPrecedence` (isolates `PATH` via `t.Setenv`), or the real-encoder suites.
 - Release: `./release.sh [version]` (contract in its header) builds the committed binaries in `skills/picrunch/`; regenerate them once after the session's last production Go source change, including code-review fixes, then commit `skills/picrunch/`, and run `picrunch-<os>-<arch>` for the host arch if checking `doctor` locally. Between releases, pass the currently stamped version (do not bump or tag unless asked to cut a release; when cutting one in `0.x`, bump patch for fixes and minor for new features). Tests: `release_test.go` behind build tag `release`; run `make check-release` locally.
 - Installable skill and docs: `skills/picrunch/SKILL.md` and `README.md`. `TestBlackBoxHelpMatchesSkillDefinition` guards flags, subcommands, tool names and exit codes against `-h`.
 - Checks: `make check` before committing; on the phone `make check-fast` is the local gate and full `make check` runs in CI. When adding, removing, or moving modules, sync Codebase pointers in `AGENTS.md`, `CODING_STANDARDS.md`, and `docs/agents/` in the same commit.
