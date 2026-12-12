@@ -7,7 +7,6 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -280,7 +279,11 @@ func probeCjpeg(run commandRunner, path string) bool {
 	}
 	out := filepath.Join(dir, "probe-out.jpg")
 	_, _, code, err := run(path, cjpegArgs("80", out, src)...)
-	return err == nil && code == 0 && fileSize(out) != math.MaxInt64
+	if err != nil || code != 0 {
+		return false
+	}
+	_, ok := nonEmptySize(out)
+	return ok
 }
 
 func cjpegSuitability(run commandRunner, path string) string {
