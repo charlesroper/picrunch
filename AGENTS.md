@@ -21,6 +21,7 @@ Parent spec snapshot (#1): `docs/picrunch-spec-issue.md`. If the snapshot and Gi
 - CLI entry & config: `main.go`.
 - Tool inventory, lookup tiers & `doctor`: `registry.go`. WASM (`<tool>.wasm`) fallback execution: `wasm.go`.
 - Wazero runner & lookup tests: `wasm_test.go` (tiny WASI fixture in `testdata/wasmfixture/`).
+- WASI module builds (pinned MozJPEG → `cjpeg.wasm`/`jpegtran.wasm` release assets + smoke): `.github/workflows/wasi.yml` (ADR 0002; pngquant/avifenc follow in #18).
 - Format pipeline, collision preflight, Lane racing & commit rules: `pipeline.go`.
 - ICO framing: `ico.go`; perceptual search & presets: `perceptual.go`.
 - Installer/updater & frozen Catalogue: `toolmanager.go` (contracts in ADR 0001 and `docs/agents/subcommand-conventions.md`).

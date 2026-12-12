@@ -2,17 +2,18 @@ name: WASI modules
 
 # Reproducible wasm32-wasip1 builds of pinned upstream encoders (ADR 0002),
 # published as checksummed assets on charlesroper/picrunch Releases for the
-# `install`/`update` WASM fallback. Tag pushes (v*) publish to that tag's
-# release; manual dispatch builds and smoke-tests only unless a publish tag
-# is given. Every download is SHA-256 verified against a pin below, and the
-# MozJPEG build stamp is fixed (-DBUILD=wasm) so rebuilds are byte-stable:
-# stripped modules hash identically from different build paths.
+# `install`/`update` WASM fallback. Publishes on v* tag pushes and on manual
+# dispatch from a tag (or with a publish_tag input); dispatch from a branch
+# builds and smoke-tests only. Every download is SHA-256 verified against a
+# pin below, and the MozJPEG build stamp is fixed (-DBUILD=wasm) so rebuilds
+# are byte-stable: stripped modules hash identically from different build
+# paths.
 
 on:
   workflow_dispatch:
     inputs:
       publish_tag:
-        description: "Release tag to publish assets to (blank = build + smoke only)"
+        description: "Release tag to publish assets to (blank = build + smoke only, unless dispatched from a tag)"
         required: false
         type: string
   push:
@@ -41,7 +42,11 @@ jobs:
     permissions:
       contents: write # publish step creates/uploads release assets
     steps:
+      # No persisted checkout credentials: the write-scoped token stays out
+      # of the build steps that compile upstream code; publish uses GH_TOKEN.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -51,15 +56,19 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/wasi-build"
           mkdir -p "$work/dist"
-          curl -fsSL -o "$work/wasi-sdk.tar.gz" \
-            "https://github.com/WebAssembly/wasi-sdk/releases/download/${WASI_SDK_RELEASE}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz"
-          echo "${WASI_SDK_SHA256}  $work/wasi-sdk.tar.gz" | sha256sum -c -
-          curl -fsSL -o "$work/cmake.tar.gz" \
-            "https://cmake.org/files/v3.31/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz"
-          echo "${CMAKE_SHA256}  $work/cmake.tar.gz" | sha256sum -c -
-          curl -fsSL -o "$work/mozjpeg.tar.gz" \
-            "https://github.com/mozilla/mozjpeg/archive/refs/tags/${MOZJPEG_VERSION}.tar.gz"
-          echo "${MOZJPEG_SHA256}  $work/mozjpeg.tar.gz" | sha256sum -c -
+          fetch() { # fetch <file> <url> <sha256>
+            curl -fsSL -o "$work/$1" "$2"
+            echo "$3  $work/$1" | sha256sum -c -
+          }
+          fetch wasi-sdk.tar.gz \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/${WASI_SDK_RELEASE}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz" \
+            "$WASI_SDK_SHA256"
+          fetch cmake.tar.gz \
+            "https://cmake.org/files/v${CMAKE_VERSION%.*}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" \
+            "$CMAKE_SHA256"
+          fetch mozjpeg.tar.gz \
+            "https://github.com/mozilla/mozjpeg/archive/refs/tags/${MOZJPEG_VERSION}.tar.gz" \
+            "$MOZJPEG_SHA256"
           tar -xzf "$work/wasi-sdk.tar.gz" -C "$work"
           tar -xzf "$work/cmake.tar.gz" -C "$work"
           tar -xzf "$work/mozjpeg.tar.gz" -C "$work"
@@ -88,8 +97,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/wasi-build/dist"
-          LC_ALL=C sha256sum cjpeg.wasm jpegtran.wasm > wasm-checksums.txt
-          cat wasm-checksums.txt
+          LC_ALL=C sha256sum cjpeg.wasm jpegtran.wasm > mozjpeg-checksums.txt
+          cat mozjpeg-checksums.txt
 
       - name: Upload modules as workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -142,23 +151,29 @@ jobs:
           print("smoke: mozjpeg-q80 and jpegtran outputs smaller, exit 0")
           PY
 
+      # No --clobber: re-publishing over existing assets fails loudly rather
+      # than silently mutating a published, checksummed release.
       - name: Publish assets to GitHub Release
-        if: ${{ github.event_name == 'push' || inputs.publish_tag != '' }}
+        if: ${{ github.event_name == 'push' || github.ref_type == 'tag' || inputs.publish_tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLISH_TAG: ${{ inputs.publish_tag || github.ref_name }}
         run: |
           set -euo pipefail
+          if [[ ! $PUBLISH_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "publish tag '$PUBLISH_TAG' is not a vX.Y.Z release tag" >&2
+            exit 1
+          fi
           dist="$RUNNER_TEMP/wasi-build/dist"
-          assets=("$dist/cjpeg.wasm" "$dist/jpegtran.wasm" "$dist/wasm-checksums.txt")
+          assets=("$dist/cjpeg.wasm" "$dist/jpegtran.wasm" "$dist/mozjpeg-checksums.txt")
           if gh release view "$PUBLISH_TAG" >/dev/null 2>&1; then
-            gh release upload "$PUBLISH_TAG" "${assets[@]}" --clobber
+            gh release upload "$PUBLISH_TAG" "${assets[@]}"
           else
             notes=$(cat <<EOF
           WASI Preview 1 fallback modules, built by the WASI workflow from pinned sources.
           - MozJPEG ${MOZJPEG_VERSION} (cjpeg.wasm, jpegtran.wasm): single-threaded wasm32-wasip1, SIMD off, stripped
           - wasi-sdk ${WASI_SDK_VERSION}, CMake ${CMAKE_VERSION}
-          Verify downloads with: sha256sum -c wasm-checksums.txt
+          Verify downloads with: sha256sum -c mozjpeg-checksums.txt
           EOF
           )
             gh release create "$PUBLISH_TAG" --title "$PUBLISH_TAG" --notes "$notes" "${assets[@]}"
