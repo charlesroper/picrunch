@@ -44,7 +44,7 @@ Below, `<picrunch>` is the path to the selected binary.
 
 Run `<picrunch> doctor`. It prints JSON with `version`, `os`, `arch`, `cores`, `local_bin`, `tools` (each with `path` when found and `source`), `missing_core` (omitted when empty), and `cjpeg_suitability`.
 
-`source` is one of `env-override`, `user-tools`, `local-bin`, `system-path` or `missing`. `missing_core` lists absent core tools. `cjpeg_suitability` is `suitable` (MozJPEG), `stock` (stock libjpeg; the JPEG lane falls back to the lossless `jpegtran`/`ect` race) or `missing`.
+`source` is one of `env-override`, `user-tools`, `local-bin`, `system-path`, `wasm` (a `<tool>.wasm` module in a tool directory, used only when no native binary exists) or `missing`. `missing_core` lists absent core tools. `cjpeg_suitability` is `suitable` (MozJPEG), `stock` (stock libjpeg; the JPEG lane falls back to the lossless `jpegtran`/`ect` race) or `missing`.
 
 | Tool | Used for |
 | --- | --- |
