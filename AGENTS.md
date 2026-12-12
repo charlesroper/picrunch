@@ -18,7 +18,7 @@ Parent spec snapshot (#1): `docs/picrunch-spec-issue.md`. If the snapshot and Gi
 
 ### Codebase
 
-Tool inventory (every encoder binary picrunch resolves): `discoverTools()` in `main.go`.
+Tool inventory (every encoder binary picrunch resolves): `catalogueOrder` / `toolRegistry` in `registry.go` (`commandRunner` seam, lazy `cjpeg` probe, `runDoctor`).
 
 - Commit rules (strictly-smaller, manifest bytes): `commitNew()` / `commitOrKeep()` in `main.go`; AVIF-vs-WebP: `encodePhotoModern()`.
 - Handlers per format: `handlePNG`, `handleJPEG`, `handleGIF`, `handleSVG`, `handleICO` in `main.go`.

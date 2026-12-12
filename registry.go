@@ -1,0 +1,327 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sync"
+)
+
+const (
+	toolPngquant      = "pngquant"
+	toolOxipng        = "oxipng"
+	toolEct           = "ect"
+	toolCwebp         = "cwebp"
+	toolDwebp         = "dwebp"
+	toolAvifenc       = "avifenc"
+	toolAvifdec       = "avifdec"
+	toolCjpeg         = "cjpeg"
+	toolJpegtran      = "jpegtran"
+	toolCjxl          = "cjxl"
+	toolVipsthumbnail = "vipsthumbnail"
+	toolGifsicle      = "gifsicle"
+	toolGif2webp      = "gif2webp"
+	toolSvgo          = "svgo"
+	toolSsimulacra2   = "ssimulacra2"
+	toolDssim         = "dssim"
+	toolIcotool       = "icotool"
+	toolMagick        = "magick"
+)
+
+// catalogueOrder is the single 18-tool inventory order shared by tool
+// discovery, doctor, install, update, and test fakes.
+var catalogueOrder = []string{
+	toolPngquant, toolOxipng, toolEct, toolCwebp, toolDwebp, toolAvifenc, toolAvifdec,
+	toolCjpeg, toolJpegtran, toolCjxl, toolVipsthumbnail, toolGifsicle, toolGif2webp,
+	toolSvgo, toolSsimulacra2, toolDssim, toolIcotool, toolMagick,
+}
+
+var coreTools = []string{
+	toolPngquant, toolOxipng, toolCwebp, toolAvifenc, toolCjpeg, toolJpegtran,
+}
+
+type commandRunner func(name string, args ...string) (stdout, stderr string, code int, err error)
+
+func runCmd(name string, args ...string) (string, string, int, error) {
+	cmd := exec.Command(name, args...)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			code = exitErr.ExitCode()
+		} else {
+			code = -1
+		}
+	}
+	return outBuf.String(), errBuf.String(), code, err
+}
+
+type ToolStatus struct {
+	Path   string `json:"path,omitempty"`
+	Source string `json:"source"`
+}
+
+// toolDirEnv overrides the tool directory (first in lookup order).
+const toolDirEnv = "PICRUNCH_BIN_DIR"
+
+type toolDir struct{ path, source string }
+
+// userToolDir is the per-user tool directory under the OS user-config
+// location: where install downloads tools, outside the skill folder so
+// skill updates cannot clobber them.
+func userToolDir() (string, bool) {
+	cfg, err := os.UserConfigDir()
+	if err != nil || cfg == "" {
+		return "", false
+	}
+	return filepath.Join(cfg, "picrunch", "tools"), true
+}
+
+// installTargetDir is where install writes: the $PICRUNCH_BIN_DIR override
+// when set, else the per-user tool directory, else bin/ beside the
+// executable.
+func installTargetDir() string {
+	if dir := os.Getenv(toolDirEnv); dir != "" {
+		return dir
+	}
+	if dir, ok := userToolDir(); ok {
+		return dir
+	}
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Join(filepath.Dir(exe), "bin")
+	}
+	return "tools"
+}
+
+// toolDirs lists the tool directories tried in order, before system PATH:
+// the $PICRUNCH_BIN_DIR override, then the per-user tool directory, then
+// bin/ beside the executable.
+func toolDirs() []toolDir {
+	var dirs []toolDir
+	if dir := os.Getenv(toolDirEnv); dir != "" {
+		dirs = append(dirs, toolDir{dir, "env-override"})
+	}
+	if dir, ok := userToolDir(); ok {
+		dirs = append(dirs, toolDir{dir, "user-tools"})
+	}
+	if exe, err := os.Executable(); err == nil {
+		dirs = append(dirs, toolDir{filepath.Join(filepath.Dir(exe), "bin"), "local-bin"})
+	}
+	return dirs
+}
+
+func lookTool(dirs []toolDir, name string) (string, string) {
+	for _, d := range dirs {
+		candidates := []string{filepath.Join(d.path, name)}
+		if runtime.GOOS == "windows" {
+			candidates = append([]string{filepath.Join(d.path, name+".exe")}, candidates...)
+		}
+		for _, c := range candidates {
+			if st, err := os.Stat(c); err == nil && !st.IsDir() {
+				return c, d.source
+			}
+		}
+	}
+	if p, err := exec.LookPath(name); err == nil {
+		return p, "system-path"
+	}
+	return "", "missing"
+}
+
+type toolLookup func(name string) (path, source string)
+
+// toolRegistry holds resolved tool paths, Mode-aware missing-tool notes,
+// lazy memoized cjpeg probing, and the external command runner seam.
+type toolRegistry struct {
+	paths       map[string]string
+	status      map[string]ToolStatus
+	missingCore []string
+	localBin    string
+	run         commandRunner
+
+	cjpegOnce sync.Once
+	cjpegSuit string
+}
+
+func discoverToolRegistry(run commandRunner) *toolRegistry {
+	dirs := toolDirs()
+	localBin := ""
+	if len(dirs) > 0 {
+		localBin = dirs[0].path
+	}
+	return newToolRegistry(localBin, func(name string) (string, string) {
+		return lookTool(dirs, name)
+	}, run)
+}
+
+func newToolRegistry(localBin string, lookup toolLookup, run commandRunner) *toolRegistry {
+	if run == nil {
+		run = runCmd
+	}
+	paths := make(map[string]string, len(catalogueOrder))
+	status := make(map[string]ToolStatus, len(catalogueOrder))
+	for _, name := range catalogueOrder {
+		var p, src string
+		if lookup != nil {
+			p, src = lookup(name)
+		} else {
+			src = "missing"
+		}
+		paths[name] = p
+		status[name] = ToolStatus{Path: p, Source: src}
+	}
+	var missingCore []string
+	for _, name := range coreTools {
+		if status[name].Source == "missing" {
+			missingCore = append(missingCore, name)
+		}
+	}
+	return &toolRegistry{
+		paths:       paths,
+		status:      status,
+		missingCore: missingCore,
+		localBin:    localBin,
+		run:         run,
+	}
+}
+
+func (r *toolRegistry) Path(name string) string {
+	return r.paths[name]
+}
+
+func (r *toolRegistry) Has(name string) bool {
+	return r.paths[name] != ""
+}
+
+func (r *toolRegistry) Status() map[string]ToolStatus {
+	return r.status
+}
+
+func (r *toolRegistry) LocalBin() string {
+	return r.localBin
+}
+
+// MissingFor reports missing core tools plus Mode-specific optional tools
+// (cjxl under -lossless; ssimulacra2/dssim when both are absent under -perceptual).
+func (r *toolRegistry) MissingFor(cfg Config) []string {
+	missing := append([]string(nil), r.missingCore...)
+	if cfg.Lossless && !r.Has(toolCjxl) {
+		missing = append(missing, toolCjxl)
+	}
+	if cfg.Perceptual && !r.Has(toolSsimulacra2) && !r.Has(toolDssim) {
+		missing = append(missing, toolSsimulacra2, toolDssim)
+	}
+	return missing
+}
+
+// CjpegSuitability lazily probes the resolved cjpeg once across workers and
+// returns "suitable", "stock", or "missing".
+func (r *toolRegistry) CjpegSuitability() string {
+	r.cjpegOnce.Do(func() {
+		r.cjpegSuit = cjpegSuitability(r.run, r.Path(toolCjpeg))
+	})
+	return r.cjpegSuit
+}
+
+func (r *toolRegistry) CjpegSuitable() bool {
+	return r.CjpegSuitability() == "suitable"
+}
+
+func (r *toolRegistry) Run(name string, args ...string) (string, string, int, error) {
+	return r.run(name, args...)
+}
+
+// cjpegArgs is the MozJPEG lane's argument shape, shared by the probe, the
+// quality-80 path, and the perceptual search so they cannot drift apart.
+func cjpegArgs(quality, out, in string) []string {
+	return []string{"-quality", quality, "-progressive", "-outfile", out, in}
+}
+
+// probeCjpeg reports whether the cjpeg at path is suitable for the lossy
+// JPEG lane. Detection method (also documented in -h): encode a tiny JPEG
+// with the lane's own arguments. A MozJPEG cjpeg accepting JPEG input
+// succeeds; stock libjpeg cjpeg only accepts PPM/BMP/GIF/Targa input and
+// rejects JPEG. Any probe failure (including a binary that cannot run)
+// reports stock: the lane cannot use such a cjpeg either way.
+func probeCjpeg(run commandRunner, path string) bool {
+	if run == nil {
+		run = runCmd
+	}
+	dir, err := os.MkdirTemp("", "picrunch-cjpeg-probe-*")
+	if err != nil {
+		return false
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	src := filepath.Join(dir, "probe.jpg")
+	f, err := os.Create(src)
+	if err != nil {
+		return false
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.White)
+	if err := jpeg.Encode(f, img, nil); err != nil {
+		_ = f.Close()
+		return false
+	}
+	if err := f.Close(); err != nil {
+		return false
+	}
+	out := filepath.Join(dir, "probe-out.jpg")
+	_, _, code, err := run(path, cjpegArgs("80", out, src)...)
+	return err == nil && code == 0 && fileSize(out) != math.MaxInt64
+}
+
+func cjpegSuitability(run commandRunner, path string) string {
+	switch {
+	case path == "":
+		return "missing"
+	case probeCjpeg(run, path):
+		return "suitable"
+	default:
+		return "stock"
+	}
+}
+
+type doctorReportData struct {
+	Version     string                `json:"version"`
+	OS          string                `json:"os"`
+	Arch        string                `json:"arch"`
+	Cores       int                   `json:"cores"`
+	LocalBin    string                `json:"local_bin"`
+	MissingCore []string              `json:"missing_core,omitempty"`
+	Tools       map[string]ToolStatus `json:"tools"`
+	// CjpegSuitability: "suitable" (MozJPEG, accepts JPEG input),
+	// "stock" (stock libjpeg cjpeg), or "missing". See probeCjpeg.
+	CjpegSuitability string `json:"cjpeg_suitability"`
+}
+
+func buildDoctorReport(reg *toolRegistry) doctorReportData {
+	return doctorReportData{
+		Version:          version,
+		OS:               runtime.GOOS,
+		Arch:             runtime.GOARCH,
+		Cores:            runtime.NumCPU(),
+		LocalBin:         reg.LocalBin(),
+		MissingCore:      reg.MissingFor(Config{}),
+		Tools:            reg.Status(),
+		CjpegSuitability: reg.CjpegSuitability(),
+	}
+}
+
+func runDoctor(reg *toolRegistry) {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(buildDoctorReport(reg))
+}

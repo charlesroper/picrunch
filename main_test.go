@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"math"
+	"os"
+	"slices"
 	"testing"
 )
 
@@ -88,5 +90,42 @@ func TestICORoundTrip(t *testing.T) {
 	}
 	if !bytes.Equal(got[0].Payload, pngPayload) || !bytes.Equal(got[1].Payload, bmpPayload) {
 		t.Fatalf("payload round-trip mismatch")
+	}
+}
+
+func TestToolRegistryMissingAndLazyCjpegProbe(t *testing.T) {
+	t.Parallel()
+	probes := 0
+	reg := newToolRegistry("/fake/bin", func(name string) (string, string) {
+		if name == toolCjpeg {
+			return "/fake/bin/cjpeg", "env-override"
+		}
+		return "", "missing"
+	}, func(name string, args ...string) (string, string, int, error) {
+		probes++
+		// Write non-empty probe output to the -outfile arg.
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "-outfile" {
+				_ = os.WriteFile(args[i+1], []byte("jpg"), 0o644)
+			}
+		}
+		return "", "", 0, nil
+	})
+
+	if probes != 0 {
+		t.Fatalf("cjpeg probed eagerly (%d times)", probes)
+	}
+	if got := reg.MissingFor(Config{Lossless: true}); !slices.Contains(got, toolCjxl) || slices.Contains(got, toolSsimulacra2) {
+		t.Fatalf("MissingFor(lossless)=%v", got)
+	}
+	if got := reg.MissingFor(Config{Perceptual: true}); !slices.Contains(got, toolSsimulacra2) || !slices.Contains(got, toolDssim) {
+		t.Fatalf("MissingFor(perceptual)=%v", got)
+	}
+	if !reg.CjpegSuitable() || !reg.CjpegSuitable() || probes != 1 {
+		t.Fatalf("expected 1 memoized cjpeg probe returning suitable, got probes=%d suit=%s", probes, reg.CjpegSuitability())
+	}
+	rep := buildDoctorReport(reg)
+	if rep.LocalBin != "/fake/bin" || rep.CjpegSuitability != "suitable" || len(rep.Tools) != len(catalogueOrder) {
+		t.Fatalf("doctor report mismatch: %+v", rep)
 	}
 }
