@@ -1,4 +1,4 @@
-.PHONY: guards check check-fast check-release
+.PHONY: guards check check-fast check-release lint-workflows
 guards:
 	@test -z "$$(gofmt -l .)"
 	@! grep -rniwE 'routes?|tracks?|photo[-_]?like' --include='*.go' .
@@ -17,3 +17,11 @@ check-fast: guards
 # cross-compiles on the maintainer's phone); CI's release job runs them.
 check-release:
 	go test -tags=release -run TestRelease -count=1 .
+
+# Workflow lint mirroring CI's check job: same actionlint pin, derived
+# from ci.yml so it stays single-sourced there. Not part of `guards`:
+# it installs over the network, keeping the phone gate offline.
+lint-workflows:
+	ver=$$(grep -o 'actionlint@v[0-9.]*' .github/workflows/ci.yml | head -1 | cut -d@ -f2); \
+	bin=$$(mktemp -d); trap 'rm -rf "$$bin"' EXIT; \
+	test -n "$$ver" && GOBIN="$$bin" go install github.com/rhysd/actionlint/cmd/actionlint@$$ver && "$$bin/actionlint"
