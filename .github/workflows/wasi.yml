@@ -7,7 +7,9 @@ name: WASI modules
 # builds and smoke-tests only. Every download is SHA-256 verified against a
 # pin below, and the MozJPEG build stamp is fixed (-DBUILD=wasm) so rebuilds
 # are byte-stable: stripped modules hash identically from different build
-# paths.
+# paths. For a local smoke test, download the `mozjpeg-wasm` artifact (or
+# the Release assets) instead of rebuilding the toolchain; rebuild only
+# when changing pins.
 
 on:
   workflow_dispatch:

@@ -30,3 +30,21 @@ only the judgement calls a reviewer must check.
   that seeds X proves only the reader; for example, install a
   multi-file tool and assert its version record lists the companion
   files, rather than hand-seeding `files` to test uninstall.
+
+## CI workflows
+
+Judgement calls for changes under `.github/workflows/` (syntax itself is
+machine-checked by the actionlint step in `ci.yml`):
+
+- **Pins single-sourced.** A version env var must drive its download URL
+  (derive it, e.g. `v${VAR%.*}`); the same version written in two places
+  drifts silently.
+- **Published assets are immutable.** A release upload step must not
+  overwrite existing assets (`--clobber` is a finding): a re-run should
+  fail loudly, not mutate checksummed files already published.
+- **Least-privilege tokens.** Job-level `contents: write` only where a
+  step publishes, and `persist-credentials: false` on checkout when later
+  steps compile upstream code.
+- **Name manifests after their contents.** A checksum file listing one
+  tool's assets is `<tool>-checksums.txt` until an aggregated manifest
+  exists; a generic name collides when the next tool joins the workflow.
