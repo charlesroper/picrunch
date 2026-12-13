@@ -8,7 +8,9 @@
 // Every invocation is appended to the log as "tool\targ1\targ2...".
 // Sequence indexing counts prior log lines, so it is exact for single-file
 // runs; prefer by_output for parallel lanes. The harness truncates the log
-// whenever it rewrites the config, restarting sequences.
+// whenever it rewrites the config, restarting sequences. Adding a new
+// invocation of a sequenced tool shifts later entries, so prefer
+// by_output for new calls (it keys on the output the call writes).
 package main
 
 import (

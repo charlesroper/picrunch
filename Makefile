@@ -1,8 +1,11 @@
 .PHONY: guards check check-fast check-release lint-workflows
+# guards: gofmt, glossary terms, toolchain pin vs ci.yml, and t.Parallel()
+# on every black-box test (allowlisted: TestBlackBoxDoctorUsesToolDirOverride).
 guards:
 	@test -z "$$(gofmt -l .)"
 	@! grep -rniwE 'routes?|tracks?|photo[-_]?like' --include='*.go' .
 	@test "$$(awk '/^toolchain /{print $$2}' go.mod | sed 's/^go//')" = "$$(grep -o 'go-version: "[^"]*"' .github/workflows/ci.yml | head -1 | cut -d'"' -f2)"
+	@test -z "$$(awk '/^func TestBlackBox/ { if (name != "" && !seen && name != "TestBlackBoxDoctorUsesToolDirOverride") print name; name=$$2; sub(/\(.*/, "", name); seen=0 } index($$0, "t.Parallel()") { seen=1 } END { if (name != "" && !seen && name != "TestBlackBoxDoctorUsesToolDirOverride") print name }' blackbox_test.go)"
 	go vet ./...
 
 check: guards
