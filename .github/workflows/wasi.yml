@@ -16,7 +16,8 @@ name: WASI modules
 # so rebuilds are byte-stable: stripped modules hash identically from
 # different build paths. For a local smoke test, download the workflow
 # artifacts (or the Release assets) instead of rebuilding the toolchain;
-# rebuild only when changing pins.
+# rebuild only when changing pins. On the maintainer's arm64 machine the
+# wasi-sdk/CMake downloads are cached in /tmp/opencode/wasmtest.
 #
 # Setjmp note: wazero has no WebAssembly exception-handling support, so
 # the modules are built setjmp-free. libpng is configured with
@@ -266,6 +267,24 @@ jobs:
           sed -i 's/if (setjmp(mainprog_ptr->jmpbuf)) {/if (0) {/' rwpng.c
           sed -i 's/longjmp(mainprog_ptr->jmpbuf, 1);/exit(1);/' rwpng.c
           sed -i '/#include <setjmp.h>/d; /jmp_buf jmpbuf;/d' rwpng.h
+          # Assert the rewrites landed (sed no-match is silent).
+          if grep -q 'PNG_SETJMP_SUPPORTED\|PNG_SIMPLIFIED_READ_SUPPORTED\|PNG_SIMPLIFIED_WRITE_SUPPORTED' \
+              "$CARGO_HOME"/registry/src/*/libpng-sys-*/vendor/scripts/pnglibconf.h.prebuilt; then
+            echo "assertion failed: libpng-sys pnglibconf still claims setjmp" >&2
+            exit 1
+          fi
+          if grep -q 'setjmp(mainprog_ptr->jmpbuf)' rwpng.c; then
+            echo "assertion failed: rwpng.c setjmp guard still present" >&2
+            exit 1
+          fi
+          if grep -q 'longjmp(mainprog_ptr->jmpbuf, 1)' rwpng.c; then
+            echo "assertion failed: rwpng.c longjmp still present" >&2
+            exit 1
+          fi
+          if grep -q 'jmp_buf jmpbuf;' rwpng.h; then
+            echo "assertion failed: rwpng.h jmp_buf field still present" >&2
+            exit 1
+          fi
           # static features: lcms2 and libpng (and zlib via z-static) are
           # built from the vendored C sources with the wasi-sdk clang.
           cargo build --release --target wasm32-wasip1 \
@@ -389,6 +408,14 @@ jobs:
           mv "$work/libjpeg-turbo-${LIBJPEG_TURBO_VERSION}" "$av/ext/libjpeg-turbo"
           mv "$work/libargparse-${LIBARGPARSE_COMMIT}" "$av/ext/libargparse"
           mv "$work/aom-src" "$av/ext/aom"
+          # Assert the seeded trees landed: an empty ext/aom would pass
+          # libavif's EXISTS check and silently FetchContent-clone aom
+          # from git instead of using the pinned archive.
+          test -f "$av/ext/aom/CMakeLists.txt"
+          test -f "$av/ext/zlib/CMakeLists.txt"
+          test -f "$av/ext/libpng/CMakeLists.txt"
+          test -f "$av/ext/libjpeg-turbo/CMakeLists.txt"
+          test -f "$av/ext/libargparse/CMakeLists.txt"
 
       - name: Build libjpeg-turbo (libavif LOCAL prebuilt slot)
         run: |
@@ -426,6 +453,19 @@ jobs:
           # PNG read/write guards (libpng built without setjmp) drop out.
           sed -i '/#include <setjmp.h>/d; /jmp_buf setjmp_buffer;/d; s/longjmp(myerr->setjmp_buffer, 1);/exit(1);/; s/if (setjmp(jerr.setjmp_buffer)) {/if (0) {/' apps/shared/avifjpeg.c
           sed -i 's/if (setjmp(png_jmpbuf(png))) {/if (0) {/' apps/shared/avifpng.c
+          # Assert the rewrites landed (sed no-match is silent).
+          if grep -q '#include <setjmp.h>' ext/aom/aom/internal/aom_codec_internal.h ext/aom/av1/av1_cx_iface.c; then
+            echo "assertion failed: aom still includes <setjmp.h>" >&2
+            exit 1
+          fi
+          if grep -q 'jmp_buf jmp;' ext/aom/aom/internal/aom_codec_internal.h; then
+            echo "assertion failed: aom jmp_buf field still present" >&2
+            exit 1
+          fi
+          if grep -q 'longjmp(info->jmp' ext/aom/aom/src/aom_codec.c; then
+            echo "assertion failed: aom_codec.c longjmp still present" >&2
+            exit 1
+          fi
 
       - name: Build libavif (avifenc) WASI module
         run: |
@@ -456,6 +496,10 @@ jobs:
           # simplified API, which requires it) — see header note.
           conf=$(find "$work/build" -name pnglibconf.h -print -quit)
           sed -i 's/#define PNG_SETJMP_SUPPORTED//; s/#define PNG_SIMPLIFIED_READ_SUPPORTED//; s/#define PNG_SIMPLIFIED_WRITE_SUPPORTED//' "$conf"
+          if grep -q 'PNG_SETJMP_SUPPORTED\|PNG_SIMPLIFIED_READ_SUPPORTED\|PNG_SIMPLIFIED_WRITE_SUPPORTED' "$conf"; then
+            echo "assertion failed: generated pnglibconf.h still claims setjmp" >&2
+            exit 1
+          fi
           "$cmake" --build "$work/build" --target avifenc --parallel
           cp "$work/build/avifenc" "$work/dist/avifenc.wasm"
           "$sdk/bin/llvm-strip" "$work/dist/avifenc.wasm"

@@ -48,3 +48,10 @@ machine-checked by the actionlint step in `ci.yml`):
 - **Name manifests after their contents.** A checksum file listing one
   tool's assets is `<tool>-checksums.txt` until an aggregated manifest
   exists; a generic name collides when the next tool joins the workflow.
+- **Hashes name relative paths.** Tree/checksum hashes are computed over
+  paths relative to a fixed directory; an absolute path in `find` or
+  `sha256sum` output makes the pin differ per runner.
+- **Assert build-time patches landed.** A `sed` rewrite of pinned
+  upstream source that matches nothing is silent; follow it with a
+  `grep` presence/absence assertion naming the pattern, so drift fails
+  at the patch step rather than as a downstream compile mystery.
