@@ -568,6 +568,175 @@ func TestBlackBoxPhotographicPNG(t *testing.T) {
 	assertFileSize(t, avifOut.Target, 300)
 }
 
+func TestBlackBoxForcedPhotographicPNG(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	src := h.copyFixture("flat.png")
+
+	// The quantiser would accept this graphic PNG, but -photographic
+	// must not call it at all: lossless PNG + photographic WebP/AVIF.
+	h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Size: int64p(100)}})
+	h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(200)}})
+	h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+	h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+
+	sum := h.runOK("-photographic", src)
+	pngOut := findOutput(t, sum, "png")
+	if pngOut.Status != "optimised" || pngOut.BytesOut != 200 || strings.Contains(pngOut.Pipeline, "pngquant") {
+		t.Fatalf("png output=%+v, want lossless-lane optimised at 200 bytes without pngquant", pngOut)
+	}
+	webpOut := findOutput(t, sum, "webp")
+	if webpOut.Status != "optimised" || webpOut.BytesOut != 500 || !strings.Contains(webpOut.Pipeline, "cwebp-q80") {
+		t.Fatalf("webp output=%+v, want photographic cwebp-q80 at 500 bytes", webpOut)
+	}
+	avifOut := findOutput(t, sum, "avif")
+	if avifOut.Status != "optimised" || avifOut.BytesOut != 300 || !strings.Contains(avifOut.Pipeline, "avifenc-cq24-s6") {
+		t.Fatalf("avif output=%+v, want photographic avifenc-cq24-s6 at 300 bytes", avifOut)
+	}
+	log, err := os.ReadFile(h.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(log), "pngquant\t") {
+		t.Fatalf("pngquant was invoked under -photographic:\n%s", log)
+	}
+}
+
+func TestBlackBoxBorderlinePNG(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		photoWebP  int64
+		wantWebP   int64
+		wantWebpIn string
+	}{
+		{"photo webp smaller", 380, 380, "cwebp-q80"},
+		{"graphic webp smaller", 500, 450, "near-lossless"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			src := h.copyFixture("flat.png")
+
+			// Quantiser accepts at 65-85 but refuses the strict probe
+			// (keyed by its output name): borderline classification.
+			h.setFake("pngquant", fakeCfg{
+				Sequence: []fakeResult{{Size: int64p(400)}, {Size: int64p(300)}},
+				ByOutput: map[string]fakeResult{"pq-probe.png": {Exit: intp(99)}},
+			})
+			h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(250)}})
+			h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(200)}})
+			h.setFake("cwebp", fakeCfg{ByOutput: map[string]fakeResult{
+				"pq-lossless.webp": {Size: int64p(600)},
+				"near.webp":        {Size: int64p(450)},
+				"pure.webp":        {Size: int64p(550)},
+				"photo.webp":       {Size: int64p(tc.photoWebP)},
+			}})
+			h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+
+			sum := h.runOK(src)
+			pngOut := findOutput(t, sum, "png")
+			if pngOut.Status != "optimised" || pngOut.BytesOut != 200 || !strings.Contains(pngOut.Pipeline, "pngquant-nofs") {
+				t.Fatalf("png output=%+v, want quantised optimised at 200 bytes", pngOut)
+			}
+			webpOut := findOutput(t, sum, "webp")
+			if webpOut.Status != "optimised" || webpOut.BytesOut != tc.wantWebP || !strings.Contains(webpOut.Pipeline, tc.wantWebpIn) {
+				t.Fatalf("webp output=%+v, want %s at %d bytes", webpOut, tc.wantWebpIn, tc.wantWebP)
+			}
+			avifOut := findOutput(t, sum, "avif")
+			if avifOut.Status != "optimised" || avifOut.BytesOut != 300 || !strings.Contains(avifOut.Pipeline, "avifenc-cq24-s6") {
+				t.Fatalf("avif output=%+v, want avifenc-cq24-s6 optimised at 300 bytes", avifOut)
+			}
+			log, err := os.ReadFile(h.logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(log), "--quality=85-100") {
+				t.Fatalf("borderline probe (--quality=85-100) not run:\n%s", log)
+			}
+		})
+	}
+}
+
+func TestBlackBoxForcedGraphicPNG(t *testing.T) {
+	t.Run("overrides pngquant refusal", func(t *testing.T) {
+		h := newHarness(t)
+		src := h.copyFixture("photographic.png")
+
+		// Quantiser refuses every invocation; -graphic must still take
+		// the graphic branch (lossless PNG fallback + lossless-family
+		// WebP race) and never emit photo WebP or AVIF.
+		h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Exit: intp(99)}})
+		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+		h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(200)}})
+		h.setFake("cwebp", fakeCfg{ByOutput: map[string]fakeResult{
+			"near.webp": {Size: int64p(450)},
+			"pure.webp": {Size: int64p(550)},
+		}})
+		h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+
+		sum := h.runOK("-graphic", src)
+		pngOut := findOutput(t, sum, "png")
+		if pngOut.Status != "optimised" || pngOut.BytesOut != 200 || strings.Contains(pngOut.Pipeline, "pngquant") {
+			t.Fatalf("png output=%+v, want lossless-lane optimised at 200 bytes without pngquant", pngOut)
+		}
+		webpOut := findOutput(t, sum, "webp")
+		if webpOut.Status != "optimised" || webpOut.BytesOut != 450 || !strings.Contains(webpOut.Pipeline, "near-lossless") {
+			t.Fatalf("webp output=%+v, want graphic near-lossless at 450 bytes", webpOut)
+		}
+		for _, o := range sum.Items[0].Outputs {
+			if o.Format == "avif" {
+				t.Fatalf("avif output=%+v emitted under -graphic", o)
+			}
+		}
+	})
+
+	t.Run("suppresses borderline probe", func(t *testing.T) {
+		h := newHarness(t)
+		src := h.copyFixture("flat.png")
+
+		h.setFake("pngquant", fakeCfg{
+			Sequence: []fakeResult{{Size: int64p(400)}, {Size: int64p(300)}},
+			ByOutput: map[string]fakeResult{"pq-probe.png": {Exit: intp(99)}},
+		})
+		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(250)}})
+		h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(200)}})
+		h.setFake("cwebp", fakeCfg{ByOutput: map[string]fakeResult{
+			"pq-lossless.webp": {Size: int64p(600)},
+			"near.webp":        {Size: int64p(450)},
+			"pure.webp":        {Size: int64p(550)},
+		}})
+		h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+
+		sum := h.runOK("-graphic", src)
+		pngOut := findOutput(t, sum, "png")
+		if pngOut.Status != "optimised" || !strings.Contains(pngOut.Pipeline, "pngquant-nofs") {
+			t.Fatalf("png output=%+v, want quantised pngquant-nofs lane", pngOut)
+		}
+		for _, o := range sum.Items[0].Outputs {
+			if o.Format == "avif" {
+				t.Fatalf("avif output=%+v emitted under -graphic", o)
+			}
+		}
+		log, err := os.ReadFile(h.logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(log), "--quality=85-100") {
+			t.Fatalf("borderline probe ran under -graphic:\n%s", log)
+		}
+	})
+}
+
+func TestBlackBoxPhotographicGraphicConflict(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	src := h.copyFixture("flat.png")
+	_, stderr, code := h.run("-photographic", "-graphic", src)
+	if code != 1 {
+		t.Fatalf("exit=%d, want usage error 1 (stderr=%q)", code, stderr)
+	}
+}
+
 // stockCjpeg configures the cjpeg fake to reject every invocation, as
 // stock libjpeg cjpeg rejects JPEG input.
 func stockCjpeg(h *harness) {

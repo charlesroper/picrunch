@@ -25,7 +25,7 @@ The operating preset of a run — fast, lossless, max, perceptual, or perceptual
 _Avoid_: configuration, settings
 
 **Photographic PNG**:
-A PNG whose continuous-tone content cannot be palette-quantised while staying within the quality band required for graphic images. Detected operationally by the quantiser refusing the image.
+A PNG whose continuous-tone content cannot be palette-quantised while staying within the quality band required for graphic images. Detected operationally by the quantiser refusing the image at the default quality floor; a stricter probe marks borderline images (both branch families race), and `-photographic` / `-graphic` force the classification either way.
 _Avoid_: photo-like, PNG photo
 
 **Catalogue**:

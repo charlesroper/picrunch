@@ -65,9 +65,11 @@ var formatSpecs = map[string]formatSpec{
 			if reg.Has(toolCwebp) {
 				targets = append(targets, filepath.Join(destDir, stem+".webp"))
 			}
-			// Whether pngquant refuses the image (exit 99) is only known after
-			// it runs, so preflight assumes the AVIF Variant may be emitted.
-			if !cfg.Lossless && reg.Has(toolPngquant) && reg.Has(toolAvifenc) {
+			// Whether the image takes the photographic lane (pngquant
+			// exit 99, borderline probe, or -photographic) is only known
+			// after classification, so preflight assumes the AVIF
+			// Variant may be emitted unless -graphic forbids it.
+			if !cfg.Lossless && !cfg.Graphic && reg.Has(toolAvifenc) && (cfg.Photographic || reg.Has(toolPngquant)) {
 				targets = append(targets, filepath.Join(destDir, stem+".avif"))
 			}
 			return targets
@@ -277,10 +279,28 @@ func ectLevelFor(cfg Config) string {
 
 // optimisePNG runs the Optimised output PNG Lane shared by PNG files and ICO
 // PNG frames. Under default/max Mode it reports photographic when pngquant exits 99.
-func optimisePNG(workSrc, tmpDir string, cfg Config, reg *toolRegistry, threads int) (bestPath, pipe string, photographic bool) {
+// pngClass is how a PNG is classified for its WebP/AVIF Variants:
+// graphic gets the quantised PNG plus the lossless-family WebP race,
+// borderline races both branch families and commits the smallest per
+// format, photographic gets lossless-only PNG plus photo WebP/AVIF.
+type pngClass int
+
+const (
+	pngGraphic pngClass = iota
+	pngBorderline
+	pngPhotographic
+)
+
+func optimisePNG(workSrc, tmpDir string, cfg Config, reg *toolRegistry, threads int) (bestPath, pipe string, class pngClass) {
 	if cfg.Lossless {
 		best, p := losslessPNG(workSrc, tmpDir, reg, threads, true)
-		return best, p, false
+		return best, p, pngGraphic
+	}
+	if cfg.Photographic {
+		// User-asserted photographic: quantisation is not attempted,
+		// exactly as after a natural pngquant refusal (exit 99).
+		best, p := losslessPNG(workSrc, tmpDir, reg, threads, cfg.Max)
+		return best, p, pngPhotographic
 	}
 
 	pqSpeed := "3"
@@ -288,12 +308,15 @@ func optimisePNG(workSrc, tmpDir string, cfg Config, reg *toolRegistry, threads 
 		pqSpeed = "1"
 	}
 
+	class = pngGraphic
 	var r laneRace
 	if reg.Has(toolPngquant) {
 		pqOut := filepath.Join(tmpDir, "pq.png")
 		_, _, code, err := reg.Run(reg.Path(toolPngquant), "--quality=65-85", "--speed", pqSpeed, "--force", "--output", pqOut, "--", workSrc)
 		if code == 99 {
-			photographic = true
+			if !cfg.Graphic {
+				class = pngPhotographic
+			}
 		} else if err == nil && code == 0 {
 			r.consider(pqOut, "pngquant")
 			if r.path != "" {
@@ -308,6 +331,15 @@ func optimisePNG(workSrc, tmpDir string, cfg Config, reg *toolRegistry, threads 
 						r.pipe = r.pipe + "+" + optPipe
 					}
 				}
+				// Borderline probe: refusal at a stricter quality floor
+				// while accepted at 65-85 races both branch families
+				// (see handleBorderlinePNG). Probe output is discarded.
+				if !cfg.Graphic {
+					probeOut := filepath.Join(tmpDir, "pq-probe.png")
+					if _, _, code, _ := reg.Run(reg.Path(toolPngquant), "--quality=85-100", "--speed", pqSpeed, "--force", "--output", probeOut, "--", workSrc); code == 99 {
+						class = pngBorderline
+					}
+				}
 			}
 		}
 	}
@@ -315,7 +347,7 @@ func optimisePNG(workSrc, tmpDir string, cfg Config, reg *toolRegistry, threads 
 	if r.path == "" {
 		r.path, r.pipe = losslessPNG(workSrc, tmpDir, reg, threads, cfg.Max)
 	}
-	return r.path, r.pipe, photographic
+	return r.path, r.pipe, class
 }
 
 func handlePNG(task fileTask) []OutputItem {
@@ -323,7 +355,7 @@ func handlePNG(task fileTask) []OutputItem {
 	pngDest := filepath.Join(task.destDir, task.stem+".png")
 	webpDest := filepath.Join(task.destDir, task.stem+".webp")
 
-	bestPNG, pngPipe, photographic := optimisePNG(task.workSrc, task.tmpDir, task.cfg, task.reg, task.threads)
+	bestPNG, pngPipe, class := optimisePNG(task.workSrc, task.tmpDir, task.cfg, task.reg, task.threads)
 	outs = append(outs, commitOrKeep(task.origSrc, bestPNG, pngDest, "png", pngPipe, task.bytesIn, 0, task.cfg.InPlace))
 
 	if task.cfg.Lossless {
@@ -334,57 +366,98 @@ func handlePNG(task fileTask) []OutputItem {
 		return outs
 	}
 
-	if photographic {
+	if class == pngPhotographic {
 		// Photographic PNG: emit photographic WebP + AVIF.
 		sess := newPerceptualSession(task.cfg, task.reg, task.workSrc, task.tmpDir)
 		outs = append(outs, encodePhotoModern(sess, task.destDir, task.stem, task.bytesIn, task.threads)...)
 		return outs
 	}
 
-	// Non-photo PNG: race quantised -> lossless WebP, near-lossless WebP and pure lossless WebP.
-	if task.reg.Has(toolCwebp) {
-		zLevel := 6
-		pqSpeed := "3"
-		if task.cfg.Max {
-			zLevel = 9
-			pqSpeed = "1"
-		}
-		var wRace laneRace
+	if class == pngBorderline {
+		return append(outs, handleBorderlinePNG(task)...)
+	}
 
-		// Lane 1: pngquant --nofs -> cwebp -lossless
-		if task.reg.Has(toolPngquant) {
-			qSrc := filepath.Join(task.tmpDir, "pq-nofs.png")
-			if _, ok := nonEmptySize(qSrc); !ok {
-				_, _, _, _ = task.reg.Run(task.reg.Path(toolPngquant), "--nofs", "--quality=65-85", "--speed", pqSpeed, "--force", "--output", qSrc, "--", task.workSrc)
+	if path, pipe := graphicWebpCandidate(task); path != "" {
+		outs = append(outs, commitNew(path, webpDest, "webp", pipe, task.bytesIn, 0))
+	}
+	return outs
+}
+
+// graphicWebpCandidate races the graphic-branch WebP lanes (quantised
+// -> lossless, near-lossless, pure lossless) and returns the smallest
+// candidate without committing it.
+func graphicWebpCandidate(task fileTask) (string, string) {
+	if !task.reg.Has(toolCwebp) {
+		return "", ""
+	}
+	zLevel := 6
+	pqSpeed := "3"
+	if task.cfg.Max {
+		zLevel = 9
+		pqSpeed = "1"
+	}
+	var wRace laneRace
+
+	// Lane 1: pngquant --nofs -> cwebp -lossless
+	if task.reg.Has(toolPngquant) {
+		qSrc := filepath.Join(task.tmpDir, "pq-nofs.png")
+		if _, ok := nonEmptySize(qSrc); !ok {
+			_, _, _, _ = task.reg.Run(task.reg.Path(toolPngquant), "--nofs", "--quality=65-85", "--speed", pqSpeed, "--force", "--output", qSrc, "--", task.workSrc)
+		}
+		if _, ok := nonEmptySize(qSrc); ok {
+			w1 := filepath.Join(task.tmpDir, "pq-lossless.webp")
+			if runToFile(task.reg, w1, toolCwebp, cwebpLosslessArgs(qSrc, w1, zLevel, task.threads)...) {
+				wRace.consider(w1, fmt.Sprintf("pngquant-nofs+cwebp-lossless-z%d", zLevel))
 			}
-			if _, ok := nonEmptySize(qSrc); ok {
-				w1 := filepath.Join(task.tmpDir, "pq-lossless.webp")
-				if runToFile(task.reg, w1, toolCwebp, cwebpLosslessArgs(qSrc, w1, zLevel, task.threads)...) {
-					wRace.consider(w1, fmt.Sprintf("pngquant-nofs+cwebp-lossless-z%d", zLevel))
-				}
-			}
 		}
+	}
 
-		// Lane 2: cwebp -near_lossless 60
-		w2 := filepath.Join(task.tmpDir, "near.webp")
-		nlArgs := []string{"-near_lossless", "60", "-z", strconv.Itoa(zLevel), "-quiet"}
-		if task.threads > 1 {
-			nlArgs = append(nlArgs, "-mt")
-		}
-		nlArgs = append(nlArgs, task.workSrc, "-o", w2)
-		if runToFile(task.reg, w2, toolCwebp, nlArgs...) {
-			wRace.consider(w2, fmt.Sprintf("cwebp-near-lossless-z%d", zLevel))
-		}
+	// Lane 2: cwebp -near_lossless 60
+	w2 := filepath.Join(task.tmpDir, "near.webp")
+	nlArgs := []string{"-near_lossless", "60", "-z", strconv.Itoa(zLevel), "-quiet"}
+	if task.threads > 1 {
+		nlArgs = append(nlArgs, "-mt")
+	}
+	nlArgs = append(nlArgs, task.workSrc, "-o", w2)
+	if runToFile(task.reg, w2, toolCwebp, nlArgs...) {
+		wRace.consider(w2, fmt.Sprintf("cwebp-near-lossless-z%d", zLevel))
+	}
 
-		// Lane 3: pure cwebp -lossless
-		w3 := filepath.Join(task.tmpDir, "pure.webp")
-		if runToFile(task.reg, w3, toolCwebp, cwebpLosslessArgs(task.workSrc, w3, zLevel, task.threads)...) {
-			wRace.consider(w3, fmt.Sprintf("cwebp-lossless-z%d", zLevel))
-		}
+	// Lane 3: pure cwebp -lossless
+	w3 := filepath.Join(task.tmpDir, "pure.webp")
+	if runToFile(task.reg, w3, toolCwebp, cwebpLosslessArgs(task.workSrc, w3, zLevel, task.threads)...) {
+		wRace.consider(w3, fmt.Sprintf("cwebp-lossless-z%d", zLevel))
+	}
 
-		if wRace.path != "" {
-			outs = append(outs, commitNew(wRace.path, webpDest, "webp", wRace.pipe, task.bytesIn, 0))
+	return wRace.path, wRace.pipe
+}
+
+// handleBorderlinePNG races both branch families for a borderline PNG:
+// the smallest WebP candidate (graphic lossless race vs photographic
+// lossy) is committed, and the AVIF Variant is judged against it by the
+// usual commitAVIF rule. The PNG Optimised output is already committed.
+func handleBorderlinePNG(task fileTask) []OutputItem {
+	var outs []OutputItem
+	sess := newPerceptualSession(task.cfg, task.reg, task.workSrc, task.tmpDir)
+	photo := collectPhotoCandidates(sess, task.threads)
+
+	webpPath, webpPipe, webpMetric := photo.webpPath, photo.webpPipe, photo.webpMetric
+	if gPath, gPipe := graphicWebpCandidate(task); gPath != "" {
+		if sz, ok := nonEmptySize(gPath); ok && (webpPath == "" || sz < photo.webpSize) {
+			webpPath, webpPipe, webpMetric = gPath, gPipe, 0
 		}
+	}
+
+	var webpSize int64
+	var hasWebP bool
+	if webpPath != "" {
+		if sz, ok := nonEmptySize(webpPath); ok {
+			webpSize, hasWebP = sz, true
+			outs = append(outs, commitNew(webpPath, filepath.Join(task.destDir, task.stem+".webp"), "webp", webpPipe, task.bytesIn, webpMetric))
+		}
+	}
+	if item, ok := commitAVIF(photo.avifPath, filepath.Join(task.destDir, task.stem+".avif"), photo.avifPipe, task.bytesIn, webpSize, hasWebP, photo.avifMetric); ok {
+		outs = append(outs, item)
 	}
 	return outs
 }
@@ -469,26 +542,50 @@ func losslessJPEG(inFile, tmpDir string, reg *toolRegistry) (string, string) {
 	return r.path, r.pipe
 }
 
+type photoCandidates struct {
+	webpPath, webpPipe string
+	webpSize           int64
+	webpMetric         float64
+	avifPath, avifPipe string
+	avifMetric         float64
+}
+
+// collectPhotoCandidates encodes the photographic WebP and AVIF
+// candidates without committing them, so borderline PNGs can race the
+// WebP against the graphic branch before committing.
+func collectPhotoCandidates(sess *perceptualSession, threads int) photoCandidates {
+	var c photoCandidates
+	if sess.hasTool(toolCwebp) {
+		if p, pipe, metric := sess.encode(sess.photoWebpSpec(threads)); p != "" {
+			if sz, ok := nonEmptySize(p); ok {
+				c.webpPath, c.webpPipe, c.webpSize, c.webpMetric = p, pipe, sz, metric
+			}
+		}
+	}
+	if sess.hasTool(toolAvifenc) {
+		if p, pipe, metric := sess.encode(sess.photoAvifSpec(threads)); p != "" {
+			if _, ok := nonEmptySize(p); ok {
+				c.avifPath, c.avifPipe, c.avifMetric = p, pipe, metric
+			}
+		}
+	}
+	return c
+}
+
 func encodePhotoModern(sess *perceptualSession, destDir, stem string, bytesIn int64, threads int) []OutputItem {
 	var outs []OutputItem
 	webpDest := filepath.Join(destDir, stem+".webp")
 	avifDest := filepath.Join(destDir, stem+".avif")
 
+	c := collectPhotoCandidates(sess, threads)
 	var webpSize int64
 	var hasWebP bool
-	if sess.hasTool(toolCwebp) {
-		bestW, pipe, metric := sess.encode(sess.photoWebpSpec(threads))
-		if sz, ok := nonEmptySize(bestW); ok {
-			webpSize, hasWebP = sz, true
-			outs = append(outs, commitNew(bestW, webpDest, "webp", pipe, bytesIn, metric))
-		}
+	if c.webpPath != "" {
+		webpSize, hasWebP = c.webpSize, true
+		outs = append(outs, commitNew(c.webpPath, webpDest, "webp", c.webpPipe, bytesIn, c.webpMetric))
 	}
-
-	if sess.hasTool(toolAvifenc) {
-		bestA, pipe, metric := sess.encode(sess.photoAvifSpec(threads))
-		if item, ok := commitAVIF(bestA, avifDest, pipe, bytesIn, webpSize, hasWebP, metric); ok {
-			outs = append(outs, item)
-		}
+	if item, ok := commitAVIF(c.avifPath, avifDest, c.avifPipe, bytesIn, webpSize, hasWebP, c.avifMetric); ok {
+		outs = append(outs, item)
 	}
 	return outs
 }

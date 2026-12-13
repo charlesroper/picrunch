@@ -17,16 +17,18 @@ import (
 var version = "dev"
 
 type Config struct {
-	InPath     string
-	OutDir     string
-	InPlace    bool
-	Lossless   bool
-	Max        bool
-	Perceptual bool
-	Target     float64
-	MaxWidth   int
-	Jobs       int
-	DryRun     bool
+	InPath       string
+	OutDir       string
+	InPlace      bool
+	Lossless     bool
+	Max          bool
+	Perceptual   bool
+	Target       float64
+	MaxWidth     int
+	Jobs         int
+	DryRun       bool
+	Photographic bool
+	Graphic      bool
 }
 
 type OutputItem struct {
@@ -75,6 +77,10 @@ func main() {
 	cfg := parseFlags()
 	if cfg.Lossless && cfg.Perceptual {
 		fmt.Fprintln(os.Stderr, "picrunch: -lossless and -perceptual cannot be combined: -lossless guarantees no lossy encoding step runs")
+		os.Exit(1)
+	}
+	if cfg.Photographic && cfg.Graphic {
+		fmt.Fprintln(os.Stderr, "picrunch: -photographic and -graphic cannot be combined: they force opposite PNG classifications")
 		os.Exit(1)
 	}
 	if cfg.InPath == "" {
@@ -157,7 +163,7 @@ Usage:
 
 Outputs by input type (default fast mode):
   .png       -> optimised .png (pngquant -> oxipng -> ect -3) + smallest quantised .webp
-                (photographic PNGs where pngquant exits 99 take the photographic pipeline: lossless .png + photo .webp + .avif)
+                (photographic PNGs where pngquant exits 99 take the photographic pipeline: lossless .png + photo .webp + .avif; -photographic forces it, -graphic forbids it)
   .jpg/.jpeg -> optimised .jpg (cjpeg -> ect -3) + photo .webp + photo .avif (dropped if > webp)
   .ico       -> pure-Go frame unpack/repack (optimises PNG frames; races BMP frames if icotool/magick present)
   .gif/.svg  -> gifsicle (+ gif2webp) / svgo
@@ -166,6 +172,9 @@ Modes:
   default     fast perceptual presets, safe output to -out ./optimised
   -perceptual 4-step binary search on JPEG/WebP/AVIF via ssimulacra2 (-target 82) or dssim (-target 0.005)
   -max        thorough encoder presets (pngquant --speed 1, oxipng -o max -Z, ect -9, cwebp -z 9/-m 6, avifenc -s 4)
+  -photographic treat PNGs as photographic (lossless .png + photo .webp + .avif; pngquant not run)
+  -graphic    treat PNGs as graphic (never photographic: no photo .webp or .avif Variant)
+                -photographic and -graphic cannot be combined (usage error, exit 1)
   -lossless   strict lossless only (oxipng -o max -Z + ect -9 + lossless .webp; jpegtran vs ect -9 + cjxl .jxl)
                 -lossless and -perceptual cannot be combined (usage error, exit 1); each combines with -max
 
@@ -209,6 +218,8 @@ Exit codes:
 	flag.IntVar(&cfg.MaxWidth, "max-width", 0, "optional maximum width in pixels via vipsthumbnail (never upscales)")
 	flag.IntVar(&cfg.Jobs, "jobs", 0, "parallel file workers (0 = auto based on CPU cores)")
 	flag.BoolVar(&cfg.DryRun, "dry-run", false, "report planned actions without encoding or writing files")
+	flag.BoolVar(&cfg.Photographic, "photographic", false, "treat PNGs as photographic (lossless PNG + lossy WebP/AVIF Variants; pngquant is not run)")
+	flag.BoolVar(&cfg.Graphic, "graphic", false, "treat PNGs as graphic (never photographic: no photo WebP or AVIF Variant)")
 	flag.Parse()
 	if flag.NArg() > 0 {
 		cfg.InPath = flag.Arg(0)
