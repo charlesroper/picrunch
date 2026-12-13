@@ -47,6 +47,33 @@ Record these so future sessions do not lose track of them once the initial 4 too
 - `ssimulacra2` (no stdlib-extractable prebuilts)
 - `icotool` (0/5 native prebuilts; small C codebase)
 
+## Catalogue WASM fallback wiring (as built)
+
+Ticket #19 wired the four published modules into the Catalogue:
+
+- `cjpeg`, `jpegtran`, `pngquant`, and `avifenc` declare a
+  platform-independent WASM fallback source: the bare `<tool>.wasm`
+  asset on the latest `charlesroper/picrunch` GitHub Release, resolved
+  through the existing release client and `PICRUNCH_API_BASE` seam.
+  `sourceForPlatform` prefers the official native source where one
+  exists for the host platform and falls back to the `.wasm` asset
+  only where none does — so every Core 6 tool has a downloadable
+  source on all five platforms.
+- Bare modules are not archives: extraction recognises the `\0asm`
+  magic and returns the whole download as the single catalogued
+  `.wasm` file. Version records carry the release tag, the `.wasm`
+  asset name, and `files: ["<tool>.wasm"]` like any native install.
+- `update` manages a recorded `.wasm` module present in the tool
+  directory even when a native copy resolves from the system `PATH`
+  (the stock-`cjpeg` case in acceptance); an absent module, or a
+  recorded native tool gone from the tool directory, keeps the
+  existing `system-managed` behaviour. Legacy uninstall records
+  without `files` fall back to the recorded `.wasm` asset name.
+- Offline tests cover the cells through the fake release server
+  (`linux/arm64` pngquant/avifenc, `darwin/amd64` avifenc wasm with
+  pngquant native, `windows/amd64` cjpeg wasm, native-over-WASM
+  preference, and stock-`cjpeg` update/uninstall).
+
 ## Uninstall contract (as built)
 
 Ticket #15 implemented decision 7 on the shared runner:

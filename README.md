@@ -47,17 +47,18 @@ Run `<picrunch> -h` for the complete reference. Exit codes are 0 (success), 1 (u
 
 ## Encoder tools
 
-picrunch does not bundle the encoders. `picrunch doctor` reports each tool's path and source, `picrunch install` downloads tools with an official prebuilt into the per-user tool directory without administrator rights, `picrunch update` refreshes recorded tools, and `picrunch uninstall <tool>...` (or `picrunch uninstall -all`) removes the files picrunch installed. Uninstall only touches recorded files in the tool directory; system-managed packages on `PATH` are never modified. Tools without an official prebuilt are reported as unavailable with the command below; picrunch never runs these commands and never prompts for a password.
+picrunch does not bundle the encoders. `picrunch doctor` reports each tool's path and source, `picrunch install` downloads tools with an official prebuilt into the per-user tool directory without administrator rights, `picrunch update` refreshes recorded tools, and `picrunch uninstall <tool>...` (or `picrunch uninstall -all`) removes the files picrunch installed. Uninstall only touches recorded files in the tool directory; system-managed packages on `PATH` are never modified. Where a platform has no official native prebuilt but picrunch publishes a WASM fallback — `cjpeg` and `jpegtran` on every platform, `pngquant` on linux/arm64, `avifenc` on linux/arm64 and darwin/amd64 — install and update download the bare `<tool>.wasm` module from picrunch's GitHub releases instead, and native prebuilts remain preferred where they exist. Remaining tools without a downloadable source are reported as unavailable with the command below; picrunch never runs these commands and never prompts for a password.
 
 | Tool | Debian/Ubuntu | macOS (Homebrew) | Windows |
 | --- | --- | --- | --- |
-| `pngquant` | `sudo apt install pngquant` | `picrunch install pngquant` | `picrunch install pngquant` |
+| `pngquant` | `picrunch install pngquant` | `picrunch install pngquant` | `picrunch install pngquant` |
 | `oxipng` | `picrunch install oxipng` | `picrunch install oxipng` | `picrunch install oxipng` |
 | `ect` | source build\* | `picrunch install ect` | `picrunch install ect` |
 | `cwebp`, `dwebp`, `gif2webp` | `sudo apt install webp` | `brew install webp` | `scoop install webp` |
-| `avifenc`, `avifdec` | `sudo apt install libavif-bin` | `brew install libavif` | `picrunch install avifenc avifdec` |
-| `cjpeg` | source build\* | `brew install mozjpeg` | `scoop install mozjpeg` |
-| `jpegtran` | `sudo apt install libjpeg-turbo-progs` | `brew install mozjpeg` | `scoop install mozjpeg` |
+| `avifenc` | `picrunch install avifenc` | `picrunch install avifenc` | `picrunch install avifenc` |
+| `avifdec` | `sudo apt install libavif-bin` | `brew install libavif` | `picrunch install avifdec` |
+| `cjpeg` | `picrunch install cjpeg` | `picrunch install cjpeg` | `picrunch install cjpeg` |
+| `jpegtran` | `picrunch install jpegtran` | `picrunch install jpegtran` | `picrunch install jpegtran` |
 | `cjxl` | `sudo apt install libjxl-tools` | `brew install jpeg-xl` | `scoop install libjxl` (or `winget install libjxl.libjxl`) |
 | `vipsthumbnail` | `sudo apt install libvips-tools` | `brew install vips` | `picrunch install vipsthumbnail` |
 | `gifsicle` | `sudo apt install gifsicle` | `brew install gifsicle` | `scoop install gifsicle` |
@@ -70,7 +71,6 @@ picrunch does not bundle the encoders. `picrunch doctor` reports each tool's pat
 \* Source-build instructions:
 
 - `ect`: `git clone --recursive https://github.com/fhanau/Efficient-Compression-Tool.git && mkdir build && cd build && cmake ../src && make` (requires nasm).
-- Linux `cjpeg`: build MozJPEG from source per <https://github.com/mozilla/mozjpeg/blob/master/BUILDING.md>. No distro package provides a suitable `cjpeg`; stock libjpeg `cjpeg` is unsuitable.
 - `ssimulacra2`: build from source per <https://github.com/cloudinary/ssimulacra2/blob/main/README.md>.
 - Linux `dssim`: `cargo` build from source per <https://github.com/kornelski/dssim/blob/main/README.md>.
 - Windows `icotool`: build icoutils from source per <https://www.gnu.org/software/icoutils/>.
