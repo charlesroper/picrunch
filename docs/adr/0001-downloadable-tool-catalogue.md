@@ -420,3 +420,8 @@ fetch/write halves, report shape and exit-code rules:
   and is never overwritten, downloaded over or prompted for. This
   includes a recorded tool whose tool-directory binary is gone; a
   recorded binary still present shadows PATH and stays managed.
+  One exception, added by ADR 0002's WASM fallback: a recorded
+  `cjpeg.wasm` module present in the tool directory stays
+  picrunch-managed on update even when a stock `cjpeg` resolves from
+  PATH — `lookTool` never reports the `.wasm` copy, and stock `cjpeg`
+  cannot run the MozJPEG lane.

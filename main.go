@@ -194,9 +194,9 @@ Successful installs are recorded in installed.json beside the tools.
 Where a platform has no official native prebuilt but picrunch publishes a
 WASM fallback (cjpeg, jpegtran, pngquant, avifenc), install and update
 download the bare <tool>.wasm module from the picrunch GitHub release
-instead; native prebuilts win where they exist. A recorded .wasm module
-present in the tool directory is managed by update even when a stock
-native tool (e.g. cjpeg) resolves from the system PATH.
+instead; native prebuilts win where they exist. A recorded cjpeg.wasm
+module present in the tool directory is managed by update even when a
+stock cjpeg resolves from the system PATH.
 Update compares each recorded tool's version against its latest release:
 equal is reported current and left unwritten, newer is downloaded and
 replaced (a failed download keeps the existing binary and record), and an
