@@ -287,7 +287,7 @@ func TestOptimisePNGPhotoExit99AndTryECT(t *testing.T) {
 		return "", "", 0, nil
 	})
 
-	best, pipe, class := optimisePNG(src, tmpDir, Config{}, reg, 1)
+	best, pipe, class := optimisePNG(src, tmpDir, Config{}, reg, 1, true)
 	if class != pngPhotographic || best == "" || pipe != "oxipng+ect-3" {
 		t.Fatalf("optimisePNG got (%q, %q, class=%v)", best, pipe, class)
 	}

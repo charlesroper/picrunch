@@ -604,14 +604,21 @@ func TestBlackBoxForcedPhotographicPNG(t *testing.T) {
 }
 
 func TestBlackBoxBorderlinePNG(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		photoWebP  int64
-		wantWebP   int64
-		wantWebpIn string
+		name          string
+		photoWebP     int64
+		avifSize      int64
+		wantWebP      int64
+		wantWebpIn    string
+		wantAvifStat  string
+		wantAvifBytes int64
 	}{
-		{"photo webp smaller", 380, 380, "cwebp-q80"},
-		{"graphic webp smaller", 500, 450, "near-lossless"},
+		{"photo webp smaller", 380, 300, 380, "cwebp-q80", "optimised", 300},
+		{"graphic webp smaller", 500, 300, 450, "near-lossless", "optimised", 300},
+		// AVIF (420) sits between the winning photo WebP (380) and the
+		// graphic WebP (450): judged against the committed winner.
+		{"avif larger than winning webp", 380, 420, 380, "cwebp-q80", "skipped-larger-than-webp", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -631,7 +638,7 @@ func TestBlackBoxBorderlinePNG(t *testing.T) {
 				"pure.webp":        {Size: int64p(550)},
 				"photo.webp":       {Size: int64p(tc.photoWebP)},
 			}})
-			h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+			h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(tc.avifSize)}})
 
 			sum := h.runOK(src)
 			pngOut := findOutput(t, sum, "png")
@@ -643,8 +650,8 @@ func TestBlackBoxBorderlinePNG(t *testing.T) {
 				t.Fatalf("webp output=%+v, want %s at %d bytes", webpOut, tc.wantWebpIn, tc.wantWebP)
 			}
 			avifOut := findOutput(t, sum, "avif")
-			if avifOut.Status != "optimised" || avifOut.BytesOut != 300 || !strings.Contains(avifOut.Pipeline, "avifenc-cq24-s6") {
-				t.Fatalf("avif output=%+v, want avifenc-cq24-s6 optimised at 300 bytes", avifOut)
+			if avifOut.Status != tc.wantAvifStat || avifOut.BytesOut != tc.wantAvifBytes || !strings.Contains(avifOut.Pipeline, "avifenc-cq24-s6") {
+				t.Fatalf("avif output=%+v, want avifenc-cq24-s6 %s at %d bytes", avifOut, tc.wantAvifStat, tc.wantAvifBytes)
 			}
 			log, err := os.ReadFile(h.logPath)
 			if err != nil {
@@ -658,6 +665,7 @@ func TestBlackBoxBorderlinePNG(t *testing.T) {
 }
 
 func TestBlackBoxForcedGraphicPNG(t *testing.T) {
+	t.Parallel()
 	t.Run("overrides pngquant refusal", func(t *testing.T) {
 		h := newHarness(t)
 		src := h.copyFixture("photographic.png")

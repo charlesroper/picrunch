@@ -291,7 +291,7 @@ const (
 	pngPhotographic
 )
 
-func optimisePNG(workSrc, tmpDir string, cfg Config, reg *toolRegistry, threads int) (bestPath, pipe string, class pngClass) {
+func optimisePNG(workSrc, tmpDir string, cfg Config, reg *toolRegistry, threads int, probe bool) (bestPath, pipe string, class pngClass) {
 	if cfg.Lossless {
 		best, p := losslessPNG(workSrc, tmpDir, reg, threads, true)
 		return best, p, pngGraphic
@@ -334,7 +334,8 @@ func optimisePNG(workSrc, tmpDir string, cfg Config, reg *toolRegistry, threads 
 				// Borderline probe: refusal at a stricter quality floor
 				// while accepted at 65-85 races both branch families
 				// (see handleBorderlinePNG). Probe output is discarded.
-				if !cfg.Graphic {
+				// Skipped when probe is false (ICO frames discard class).
+				if probe && !cfg.Graphic {
 					probeOut := filepath.Join(tmpDir, "pq-probe.png")
 					if _, _, code, _ := reg.Run(reg.Path(toolPngquant), "--quality=85-100", "--speed", pqSpeed, "--force", "--output", probeOut, "--", workSrc); code == 99 {
 						class = pngBorderline
@@ -355,7 +356,7 @@ func handlePNG(task fileTask) []OutputItem {
 	pngDest := filepath.Join(task.destDir, task.stem+".png")
 	webpDest := filepath.Join(task.destDir, task.stem+".webp")
 
-	bestPNG, pngPipe, class := optimisePNG(task.workSrc, task.tmpDir, task.cfg, task.reg, task.threads)
+	bestPNG, pngPipe, class := optimisePNG(task.workSrc, task.tmpDir, task.cfg, task.reg, task.threads, true)
 	outs = append(outs, commitOrKeep(task.origSrc, bestPNG, pngDest, "png", pngPipe, task.bytesIn, 0, task.cfg.InPlace))
 
 	if task.cfg.Lossless {
@@ -437,7 +438,6 @@ func graphicWebpCandidate(task fileTask) (string, string) {
 // lossy) is committed, and the AVIF Variant is judged against it by the
 // usual commitAVIF rule. The PNG Optimised output is already committed.
 func handleBorderlinePNG(task fileTask) []OutputItem {
-	var outs []OutputItem
 	sess := newPerceptualSession(task.cfg, task.reg, task.workSrc, task.tmpDir)
 	photo := collectPhotoCandidates(sess, task.threads)
 
@@ -448,18 +448,7 @@ func handleBorderlinePNG(task fileTask) []OutputItem {
 		}
 	}
 
-	var webpSize int64
-	var hasWebP bool
-	if webpPath != "" {
-		if sz, ok := nonEmptySize(webpPath); ok {
-			webpSize, hasWebP = sz, true
-			outs = append(outs, commitNew(webpPath, filepath.Join(task.destDir, task.stem+".webp"), "webp", webpPipe, task.bytesIn, webpMetric))
-		}
-	}
-	if item, ok := commitAVIF(photo.avifPath, filepath.Join(task.destDir, task.stem+".avif"), photo.avifPipe, task.bytesIn, webpSize, hasWebP, photo.avifMetric); ok {
-		outs = append(outs, item)
-	}
-	return outs
+	return commitPhotoOutputs(photo, webpPath, webpPipe, webpMetric, task.destDir, task.stem, task.bytesIn)
 }
 
 func losslessPNG(inFile, tmpDir string, reg *toolRegistry, threads int, thorough bool) (string, string) {
@@ -573,18 +562,24 @@ func collectPhotoCandidates(sess *perceptualSession, threads int) photoCandidate
 }
 
 func encodePhotoModern(sess *perceptualSession, destDir, stem string, bytesIn int64, threads int) []OutputItem {
-	var outs []OutputItem
-	webpDest := filepath.Join(destDir, stem+".webp")
-	avifDest := filepath.Join(destDir, stem+".avif")
-
 	c := collectPhotoCandidates(sess, threads)
+	return commitPhotoOutputs(c, c.webpPath, c.webpPipe, c.webpMetric, destDir, stem, bytesIn)
+}
+
+// commitPhotoOutputs commits the chosen WebP candidate (against the
+// photographic candidates in c) and then the AVIF candidate, judged
+// against the committed WebP size by the usual rule.
+func commitPhotoOutputs(c photoCandidates, webpPath, webpPipe string, webpMetric float64, destDir, stem string, bytesIn int64) []OutputItem {
+	var outs []OutputItem
 	var webpSize int64
 	var hasWebP bool
-	if c.webpPath != "" {
-		webpSize, hasWebP = c.webpSize, true
-		outs = append(outs, commitNew(c.webpPath, webpDest, "webp", c.webpPipe, bytesIn, c.webpMetric))
+	if webpPath != "" {
+		if sz, ok := nonEmptySize(webpPath); ok {
+			webpSize, hasWebP = sz, true
+			outs = append(outs, commitNew(webpPath, filepath.Join(destDir, stem+".webp"), "webp", webpPipe, bytesIn, webpMetric))
+		}
 	}
-	if item, ok := commitAVIF(c.avifPath, avifDest, c.avifPipe, bytesIn, webpSize, hasWebP, c.avifMetric); ok {
+	if item, ok := commitAVIF(c.avifPath, filepath.Join(destDir, stem+".avif"), c.avifPipe, bytesIn, webpSize, hasWebP, c.avifMetric); ok {
 		outs = append(outs, item)
 	}
 	return outs

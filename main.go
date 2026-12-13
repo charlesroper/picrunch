@@ -218,8 +218,8 @@ Exit codes:
 	flag.IntVar(&cfg.MaxWidth, "max-width", 0, "optional maximum width in pixels via vipsthumbnail (never upscales)")
 	flag.IntVar(&cfg.Jobs, "jobs", 0, "parallel file workers (0 = auto based on CPU cores)")
 	flag.BoolVar(&cfg.DryRun, "dry-run", false, "report planned actions without encoding or writing files")
-	flag.BoolVar(&cfg.Photographic, "photographic", false, "treat PNGs as photographic (lossless PNG + lossy WebP/AVIF Variants; pngquant is not run)")
-	flag.BoolVar(&cfg.Graphic, "graphic", false, "treat PNGs as graphic (never photographic: no photo WebP or AVIF Variant)")
+	flag.BoolVar(&cfg.Photographic, "photographic", false, "treat PNGs as photographic (lossless PNG + lossy WebP/AVIF Variants; pngquant is not run; ignored with -lossless)")
+	flag.BoolVar(&cfg.Graphic, "graphic", false, "treat PNGs as graphic (never photographic: no photo WebP or AVIF Variant; ignored with -lossless)")
 	flag.Parse()
 	if flag.NArg() > 0 {
 		cfg.InPath = flag.Arg(0)
