@@ -88,7 +88,8 @@ type installSource struct {
 }
 
 type catalogueEntry struct {
-	sources  map[string]installSource // keyed "goos/goarch"; absent = unavailable
+	sources  map[string]installSource // keyed "goos/goarch"; absent = no native prebuilt
+	wasm     installSource            // platform-independent WASM fallback; zero = none
 	fallback map[string]string        // keyed by GOOS; "" key = generic
 }
 
@@ -98,6 +99,15 @@ func ghSource(repo, asset string, files ...string) installSource {
 
 func directSource(url, ver string, files ...string) installSource {
 	return installSource{url: url, ver: ver, files: files}
+}
+
+// wasmSource is the platform-independent WASM fallback for tool: the bare
+// <tool>.wasm module published on the charlesroper/picrunch GitHub Release
+// by the WASI workflow (ADR 0002), used only where no native source above
+// exists for the platform.
+func wasmSource(tool string) installSource {
+	file := tool + ".wasm"
+	return ghSource("charlesroper/picrunch", file, file)
 }
 
 // shortcut: libwebp version is the frozen 1.6.0 from ADR 0001, not resolved
@@ -148,6 +158,7 @@ var catalogue = map[string]catalogueEntry{
 			"darwin/amd64":  directSource("https://pngquant.org/pngquant.tar.bz2", "", "pngquant"),
 			"darwin/arm64":  directSource("https://pngquant.org/pngquant.tar.bz2", "", "pngquant"),
 		},
+		wasm:     wasmSource("pngquant"), // linux/arm64 has no official prebuilt
 		fallback: map[string]string{"linux": "sudo apt install pngquant"},
 	},
 	"oxipng": {
@@ -173,9 +184,10 @@ var catalogue = map[string]catalogueEntry{
 	"cwebp":    {sources: webpSources("cwebp"), fallback: webpFallback},
 	"dwebp":    {sources: webpSources("dwebp"), fallback: webpFallback},
 	"gif2webp": {sources: webpSources("gif2webp"), fallback: webpFallback},
-	"avifenc":  {sources: avifSources("avifenc", "avifenc.exe"), fallback: avifFallback},
+	"avifenc":  {sources: avifSources("avifenc", "avifenc.exe"), wasm: wasmSource("avifenc"), fallback: avifFallback}, // no prebuilt on linux/arm64, darwin/amd64
 	"avifdec":  {sources: avifSources("avifdec", "avifdec.exe"), fallback: avifFallback},
 	"cjpeg": {
+		wasm: wasmSource("cjpeg"), // MozJPEG publishes no prebuilt on any platform
 		fallback: map[string]string{
 			"linux":   "build MozJPEG from source per https://github.com/mozilla/mozjpeg/blob/master/BUILDING.md (no distro package provides a suitable cjpeg; stock libjpeg cjpeg is unsuitable)",
 			"darwin":  "brew install mozjpeg",
@@ -184,6 +196,7 @@ var catalogue = map[string]catalogueEntry{
 		},
 	},
 	"jpegtran": {
+		wasm: wasmSource("jpegtran"), // MozJPEG publishes no prebuilt on any platform
 		fallback: map[string]string{
 			"linux":   "sudo apt install libjpeg-turbo-progs",
 			"darwin":  "brew install mozjpeg",
@@ -353,6 +366,19 @@ func newToolManager(opts toolManagerOptions, records map[string]installRecord) *
 
 func (m *toolManager) platform() string {
 	return m.goos + "/" + m.goarch
+}
+
+// sourceForPlatform is the download source for entry on this platform:
+// the official native prebuilt where one exists, else the entry's WASM
+// fallback. Native always prefers over WASM (ADR 0002).
+func (m *toolManager) sourceForPlatform(entry catalogueEntry) (installSource, bool) {
+	if src, ok := entry.sources[m.platform()]; ok {
+		return src, true
+	}
+	if entry.wasm.repo != "" {
+		return entry.wasm, true
+	}
+	return installSource{}, false
 }
 
 // catalogueFallback returns the entry's recorded fallback for this OS:
@@ -593,17 +619,20 @@ func (m *toolManager) Update(name string) installOutcome {
 	if !known {
 		return installOutcome{Tool: name, Status: toolStatusError, Error: fmt.Sprintf("unknown tool %q", name)}
 	}
+	rec, recorded := m.records[name]
 	// A tool resolved from the system PATH has no picrunch-managed copy
 	// in any tool directory (they are searched first): it is the
 	// distro's to upgrade — never downloaded over or prompted for. This
 	// covers recorded tools whose tool-dir binary is gone too; a
 	// recorded binary still present resolves from the tool directory
-	// and is managed below.
-	if p, source := m.lookup(name); source == toolSourceSystem {
+	// and is managed below. Exception: a recorded .wasm module present
+	// in the tool directory is picrunch-managed even when a native tool
+	// (e.g. stock cjpeg) resolves from PATH, because lookTool never
+	// reports the .wasm copy — update manages the module instead (#19).
+	if p, source := m.lookup(name); source == toolSourceSystem && !m.recordedWasmPresent(rec, recorded) {
 		return installOutcome{Tool: name, Status: toolStatusSystemManaged, Path: p, Fallback: m.upgradeGuidance(name, entry)}
 	}
-	rec, recorded := m.records[name]
-	src, hasSrc := entry.sources[m.platform()]
+	src, hasSrc := m.sourceForPlatform(entry)
 	if !recorded {
 		if !hasSrc {
 			return installOutcome{Tool: name, Status: toolStatusUnavailable, Fallback: m.platformFallback(entry)}
@@ -660,7 +689,11 @@ func (m *toolManager) Uninstall(name string) installOutcome {
 	}
 	files := rec.Files
 	if len(files) == 0 {
-		files = catalogue[name].sources[m.platform()].files
+		if strings.HasSuffix(rec.Asset, ".wasm") {
+			files = []string{rec.Asset}
+		} else if src, ok := m.sourceForPlatform(catalogue[name]); ok {
+			files = src.files
+		}
 	}
 	for _, base := range files {
 		p, err := toolDirFile(m.dir, base)
@@ -701,12 +734,30 @@ func (m *toolManager) resolveSource(name string) (installSource, *installOutcome
 		o := installOutcome{Tool: name, Status: toolStatusError, Error: fmt.Sprintf("unknown tool %q", name)}
 		return installSource{}, &o
 	}
-	src, has := entry.sources[m.platform()]
+	src, has := m.sourceForPlatform(entry)
 	if !has {
 		o := installOutcome{Tool: name, Status: toolStatusUnavailable, Fallback: m.platformFallback(entry)}
 		return installSource{}, &o
 	}
 	return src, nil
+}
+
+// recordedWasmPresent reports whether rec is a .wasm-fallback record
+// whose module file is present in the tool directory.
+func (m *toolManager) recordedWasmPresent(rec installRecord, recorded bool) bool {
+	if !recorded || !strings.HasSuffix(rec.Asset, ".wasm") {
+		return false
+	}
+	files := rec.Files
+	if len(files) == 0 {
+		files = []string{rec.Asset}
+	}
+	for _, f := range files {
+		if st, err := os.Stat(filepath.Join(m.dir, f)); err == nil && st.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
 
 // toolFilesPresent reports whether every catalogued file for src exists
@@ -924,6 +975,16 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 			got[base] = body
 		}
 		return nil
+	}
+	// WASM fallback assets are bare modules, not archives: the whole
+	// download is the one wanted .wasm file.
+	if bytes.HasPrefix(data, []byte("\x00asm")) {
+		for _, f := range src.files {
+			if strings.HasSuffix(f, ".wasm") {
+				return map[string][]byte{f: data}, nil
+			}
+		}
+		return nil, fmt.Errorf("archive %s is a WASM module but no .wasm file is catalogued", asset)
 	}
 	isZip := bytes.HasPrefix(data, []byte("PK\x03\x04"))
 	isGzip := bytes.HasPrefix(data, []byte("\x1f\x8b"))

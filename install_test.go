@@ -141,7 +141,13 @@ type fakeReleaseServer struct {
 	LibwebpCode  []byte
 	PngquantCode []byte
 	AvifCode     []byte
+	// Picrunch-release WASM assets: Tag ("" means v2.0.0) and the bare
+	// module body served for every <tool>.wasm download.
+	WasmTag  string
+	WasmCode []byte
 }
+
+const fakeWasmBody = "\x00asm fake wasm module\n"
 
 func (s *fakeReleaseServer) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -182,6 +188,28 @@ func (s *fakeReleaseServer) handler() http.Handler {
 			_, _ = w.Write(s.Code)
 		case r.URL.Path == "/dl/avif-archive":
 			_, _ = w.Write(s.AvifCode)
+		case r.URL.Path == "/repos/charlesroper/picrunch/releases/latest":
+			tag := s.WasmTag
+			if tag == "" {
+				tag = "v2.0.0"
+			}
+			var assets []map[string]any
+			for _, tool := range []string{"cjpeg", "jpegtran", "pngquant", "avifenc"} {
+				assets = append(assets, map[string]any{
+					"name":                 tool + ".wasm",
+					"browser_download_url": "http://" + r.Host + "/dl/" + tool + ".wasm",
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": tag,
+				"assets":   assets,
+			})
+		case strings.HasSuffix(r.URL.Path, ".wasm"):
+			body := s.WasmCode
+			if len(body) == 0 {
+				body = []byte(fakeWasmBody)
+			}
+			_, _ = w.Write(body)
 		case strings.Contains(r.URL.Path, "/repos/AOMediaCodec/libavif/releases/latest"):
 			asset := avifAssetName()
 			if asset == "" {
@@ -406,6 +434,254 @@ func makeArchive(t *testing.T, entries []archiveEntry) []byte {
 	return buf.Bytes()
 }
 
+// TestInstallCjpegWasmFallback: cjpeg has no official native prebuilt on
+// any platform, so install downloads the bare cjpeg.wasm asset from the
+// picrunch release and records its filename and version (ticket #19).
+func TestInstallCjpegWasmFallback(t *testing.T) {
+	t.Parallel()
+	srv := &fakeReleaseServer{}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	rep, stderr, code := runInstallCLI(t, dir, ts.URL, "", "install", "cjpeg", "jpegtran")
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q report=%+v, want 0", code, stderr, rep)
+	}
+	for _, tool := range []string{"cjpeg", "jpegtran"} {
+		o := findOutcome(t, rep, tool)
+		asset := tool + ".wasm"
+		if o.Status != "installed" || o.Version != "v2.0.0" || o.Asset != asset {
+			t.Fatalf("%s outcome=%+v, want installed v2.0.0 asset %s", tool, o, asset)
+		}
+		if want := filepath.Join(dir, asset); o.Path != want {
+			t.Fatalf("%s path=%q, want %q", tool, o.Path, want)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, asset))
+		if err != nil {
+			t.Fatalf("%s module: %v", tool, err)
+		}
+		if string(data) != fakeWasmBody {
+			t.Fatalf("%s module=%q, want %q", tool, data, fakeWasmBody)
+		}
+		rec := readInstallRecords(t, dir)[tool]
+		if rec.Version != "v2.0.0" || rec.Asset != asset || !slices.Equal(rec.Files, []string{asset}) {
+			t.Fatalf("%s record=%+v, want v2.0.0/%s files=[%s]", tool, rec, asset, asset)
+		}
+	}
+}
+
+// TestToolManagerWasmFallbackCrossPlatform: on platforms without an
+// official native prebuilt, install downloads the .wasm fallback; where a
+// native prebuilt exists it still wins (ADR 0001 matrix, ADR 0002).
+func TestToolManagerWasmFallbackCrossPlatform(t *testing.T) {
+	t.Parallel()
+	srv := &fakeReleaseServer{
+		PngquantCode: makeArchive(t, []archiveEntry{{"pngquant", "fake native pngquant\n"}}),
+	}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	cells := []struct {
+		goos, goarch string
+		tool         string
+		wantAsset    string
+		wantFile     string
+		wantBody     string
+	}{
+		// No native prebuilt: WASM fallback (ADR 0001 absent cells).
+		{"linux", "arm64", "pngquant", "pngquant.wasm", "pngquant.wasm", fakeWasmBody},
+		{"linux", "arm64", "avifenc", "avifenc.wasm", "avifenc.wasm", fakeWasmBody},
+		{"linux", "arm64", "jpegtran", "jpegtran.wasm", "jpegtran.wasm", fakeWasmBody},
+		{"darwin", "amd64", "avifenc", "avifenc.wasm", "avifenc.wasm", fakeWasmBody},
+		{"windows", "amd64", "cjpeg", "cjpeg.wasm", "cjpeg.wasm", fakeWasmBody},
+		// Official native prebuilt exists: native still preferred.
+		{"linux", "amd64", "pngquant", "pngquant-linux.tar.bz2", "pngquant", "fake native pngquant\n"},
+		{"darwin", "amd64", "pngquant", "pngquant.tar.bz2", "pngquant", "fake native pngquant\n"},
+	}
+	for _, c := range cells {
+		dir := t.TempDir()
+		mgr := newToolManager(toolManagerOptions{
+			dir:     dir,
+			goos:    c.goos,
+			goarch:  c.goarch,
+			apiBase: ts.URL,
+			lookup:  missingLookup,
+		}, nil)
+		o := mgr.Install(c.tool)
+		if o.Status != "installed" || o.Asset != c.wantAsset || o.Version != "v2.0.0" && c.wantAsset == c.wantFile {
+			t.Fatalf("%s/%s %s: outcome=%+v, want installed asset=%s", c.goos, c.goarch, c.tool, o, c.wantAsset)
+		}
+		if want := filepath.Join(dir, c.wantFile); o.Path != want {
+			t.Fatalf("%s/%s %s: path=%q, want %q", c.goos, c.goarch, c.tool, o.Path, want)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, c.wantFile))
+		if err != nil {
+			t.Fatalf("%s/%s %s: %v", c.goos, c.goarch, c.tool, err)
+		}
+		if string(data) != c.wantBody {
+			t.Fatalf("%s/%s %s: body=%q, want %q", c.goos, c.goarch, c.tool, data, c.wantBody)
+		}
+		records, err := loadInstallRecords(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec := records[c.tool]; rec.Asset != c.wantAsset || !slices.Equal(rec.Files, []string{c.wantFile}) {
+			t.Fatalf("%s/%s %s: record=%+v, want asset=%s files=[%s]", c.goos, c.goarch, c.tool, rec, c.wantAsset, c.wantFile)
+		}
+	}
+}
+
+// TestCatalogueCore6CoverageAllPlatforms: every Core 6 tool resolves a
+// downloadable source on all five supported platforms (native prebuilt
+// or WASM fallback), per ADR 0002's 100% coverage baseline.
+func TestCatalogueCore6CoverageAllPlatforms(t *testing.T) {
+	t.Parallel()
+	core6 := []string{"cjpeg", "jpegtran", "pngquant", "oxipng", "cwebp", "avifenc"}
+	platforms := [][2]string{
+		{"linux", "amd64"}, {"linux", "arm64"}, {"windows", "amd64"},
+		{"darwin", "amd64"}, {"darwin", "arm64"},
+	}
+	for _, p := range platforms {
+		mgr := newToolManager(toolManagerOptions{dir: t.TempDir(), goos: p[0], goarch: p[1], lookup: missingLookup}, nil)
+		for _, tool := range core6 {
+			if _, done := mgr.resolveSource(tool); done != nil {
+				t.Errorf("%s/%s %s: resolveSource done=%+v, want downloadable source", p[0], p[1], tool, done)
+			}
+		}
+	}
+}
+
+// TestUpdateRecordedCjpegWasmOverStockPath: a recorded cjpeg.wasm is
+// picrunch-managed even when a stock native cjpeg sits on PATH, so update
+// reports current/updated for the module instead of system-managed, and
+// uninstall removes the module without touching the stock binary (#19).
+func TestUpdateRecordedCjpegWasmOverStockPath(t *testing.T) {
+	t.Parallel()
+	srv := &fakeReleaseServer{}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	if rep, _, code := runInstallCLI(t, dir, ts.URL, "", "install", "cjpeg"); code != 0 || findOutcome(t, rep, "cjpeg").Status != "installed" {
+		t.Fatalf("install exit=%d report=%+v, want cjpeg.wasm installed", code, rep)
+	}
+
+	sysbin := t.TempDir()
+	stock := filepath.Join(sysbin, exeName("cjpeg"))
+	if err := os.WriteFile(stock, []byte("stock cjpeg\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, _, code := runCLIWithPath(t, dir, ts.URL, "", sysbin, "update", "cjpeg")
+	if code != 0 {
+		t.Fatalf("update exit=%d, want 0 (recorded .wasm is managed, not system-managed)\nreport=%+v", code, rep)
+	}
+	o := findOutcome(t, rep, "cjpeg")
+	if o.Status != "current" || o.Version != "v2.0.0" || o.Asset != "cjpeg.wasm" {
+		t.Fatalf("outcome=%+v, want current v2.0.0 cjpeg.wasm", o)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "cjpeg.wasm")); string(data) != fakeWasmBody {
+		t.Fatalf("cjpeg.wasm rewritten on current: %q", data)
+	}
+
+	srv2 := &fakeReleaseServer{WasmTag: "v2.0.1", WasmCode: []byte("\x00asm newer cjpeg\n")}
+	ts2 := httptest.NewServer(srv2.handler())
+	defer ts2.Close()
+	rep, _, code = runCLIWithPath(t, dir, ts2.URL, "", sysbin, "update", "cjpeg")
+	if code != 0 {
+		t.Fatalf("update(newer) exit=%d, want 0\nreport=%+v", code, rep)
+	}
+	if o := findOutcome(t, rep, "cjpeg"); o.Status != "updated" || o.Version != "v2.0.1" || o.Asset != "cjpeg.wasm" {
+		t.Fatalf("outcome=%+v, want updated v2.0.1 cjpeg.wasm", o)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "cjpeg.wasm")); string(data) != "\x00asm newer cjpeg\n" {
+		t.Fatalf("cjpeg.wasm=%q, want newer module", data)
+	}
+
+	rep, _, code = runCLIWithPath(t, dir, ts2.URL, "", sysbin, "uninstall", "cjpeg")
+	if code != 0 {
+		t.Fatalf("uninstall exit=%d, want 0\nreport=%+v", code, rep)
+	}
+	if o := findOutcome(t, rep, "cjpeg"); o.Status != "uninstalled" {
+		t.Fatalf("outcome=%+v, want uninstalled", o)
+	}
+	assertAbsent(t, filepath.Join(dir, "cjpeg.wasm"))
+	if data, _ := os.ReadFile(stock); string(data) != "stock cjpeg\n" {
+		t.Fatalf("stock cjpeg changed: %q", data)
+	}
+}
+
+// TestUpdateRecordedWasmCrossPlatform is the in-process stock-override
+// cell for linux/arm64 (the PRoot platform with no native pngquant/
+// avifenc/cjpeg prebuilts): recorded .wasm modules update as current
+// even when the same tool names resolve from the system PATH.
+func TestUpdateRecordedWasmCrossPlatform(t *testing.T) {
+	t.Parallel()
+	srv := &fakeReleaseServer{}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := t.TempDir()
+	seedRecords(t, dir, map[string]installedRecord{
+		"pngquant": {Version: "v2.0.0", Asset: "pngquant.wasm", InstalledAt: "2026-01-01T00:00:00Z", Files: []string{"pngquant.wasm"}},
+		"cjpeg":    {Version: "v2.0.0", Asset: "cjpeg.wasm", InstalledAt: "2026-01-01T00:00:00Z", Files: []string{"cjpeg.wasm"}},
+	})
+	for _, f := range []string{"pngquant.wasm", "cjpeg.wasm"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte(fakeWasmBody), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	records, err := loadInstallRecords(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stockLookup := func(name string) (string, string) {
+		return "/usr/bin/" + name, toolSourceSystem
+	}
+	mgr := newToolManager(toolManagerOptions{dir: dir, goos: "linux", goarch: "arm64", apiBase: ts.URL, lookup: stockLookup}, records)
+	for _, tool := range []string{"pngquant", "cjpeg"} {
+		if o := mgr.Update(tool); o.Status != "current" || o.Version != "v2.0.0" {
+			t.Fatalf("%s update=%+v, want current v2.0.0 (recorded .wasm over stock PATH)", tool, o)
+		}
+	}
+}
+
+// TestToolManagerUninstallLegacyWasmRecord: a pre-file-tracking record
+// for a WASM fallback (no files list, a platform with no native source)
+// still removes the catalogued <tool>.wasm module on uninstall.
+func TestToolManagerUninstallLegacyWasmRecord(t *testing.T) {
+	t.Parallel()
+	cells := []struct{ goos, goarch, tool string }{
+		{"linux", "amd64", "cjpeg"},    // no native cjpeg anywhere
+		{"linux", "arm64", "pngquant"}, // no native pngquant on linux/arm64
+		{"darwin", "amd64", "avifenc"}, // no native avifenc on darwin/amd64
+	}
+	for _, c := range cells {
+		dir := t.TempDir()
+		mod := filepath.Join(dir, c.tool+".wasm")
+		if err := os.WriteFile(mod, []byte(fakeWasmBody), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		records := map[string]installRecord{
+			c.tool: {Version: "v2.0.0", Asset: c.tool + ".wasm", InstalledAt: "2026-01-01T00:00:00Z"},
+		}
+		if err := saveInstallRecords(dir, records); err != nil {
+			t.Fatal(err)
+		}
+		mgr := newToolManager(toolManagerOptions{dir: dir, goos: c.goos, goarch: c.goarch, lookup: missingLookup}, records)
+		if o := mgr.Uninstall(c.tool); o.Status != "uninstalled" {
+			t.Fatalf("%s/%s %s uninstall=%+v, want uninstalled", c.goos, c.goarch, c.tool, o)
+		}
+		if _, err := os.Stat(mod); !os.IsNotExist(err) {
+			t.Fatalf("%s/%s %s: %s left after uninstall (err=%v)", c.goos, c.goarch, c.tool, mod, err)
+		}
+		if onDisk, err := loadInstallRecords(dir); err != nil || len(onDisk) != 0 {
+			t.Fatalf("%s/%s %s: records=%+v err=%v, want empty", c.goos, c.goarch, c.tool, onDisk, err)
+		}
+	}
+}
+
 func TestInstallNoAssetIsError(t *testing.T) {
 	t.Parallel()
 	if oxipngAssetName() == "" {
@@ -461,13 +737,14 @@ func TestInstallArchiveEscapeRejected(t *testing.T) {
 
 func TestInstallUnavailableReportsFallback(t *testing.T) {
 	t.Parallel()
-	tool, wantSubstr := "cjpeg", "brew install mozjpeg"
+	// gifsicle has no downloadable source on any platform (native or
+	// WASM), so it stays the unavailable-with-fallback case everywhere.
+	tool, wantSubstr := "gifsicle", "sudo apt install gifsicle"
 	switch runtime.GOOS {
-	case "linux":
-		// ect has no Linux prebuilt at any arch: source-build instructions.
-		tool, wantSubstr = "ect", "cmake ../src"
+	case "darwin":
+		wantSubstr = "brew install gifsicle"
 	case "windows":
-		wantSubstr = "scoop install mozjpeg"
+		wantSubstr = "scoop install gifsicle"
 	}
 	srv := &fakeReleaseServer{}
 	ts := httptest.NewServer(srv.handler())
@@ -549,14 +826,14 @@ func TestInstallPartialContinuesAndPreservesRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// ect first (unavailable on linux, aimed at the fake elsewhere):
-	// its outcome must not stop oxipng installing after it.
-	rep, _, code := runInstallCLI(t, dir, ts.URL, "", "install", "cjpeg", "oxipng")
+	// gifsicle first (unavailable on every platform): its outcome must
+	// not stop oxipng installing after it.
+	rep, _, code := runInstallCLI(t, dir, ts.URL, "", "install", "gifsicle", "oxipng")
 	if code != 2 {
-		t.Fatalf("exit=%d, want 2 (cjpeg unavailable, oxipng installed)\nreport=%+v", code, rep)
+		t.Fatalf("exit=%d, want 2 (gifsicle unavailable, oxipng installed)\nreport=%+v", code, rep)
 	}
-	if o := findOutcome(t, rep, "cjpeg"); o.Status == "installed" {
-		t.Fatalf("cjpeg outcome=%+v, want not installed (no MozJPEG prebuilt)", o)
+	if o := findOutcome(t, rep, "gifsicle"); o.Status != "unavailable" {
+		t.Fatalf("gifsicle outcome=%+v, want unavailable", o)
 	}
 	if o := findOutcome(t, rep, "oxipng"); o.Status != "installed" {
 		t.Fatalf("oxipng outcome=%+v, want installed despite earlier failure", o)
