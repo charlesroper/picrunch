@@ -4,11 +4,12 @@ name: WASI modules
 # published as checksummed assets on charlesroper/picrunch Releases for the
 # `install`/`update` WASM fallback. Three build jobs (MozJPEG, pngquant,
 # libavif/aom) each build, strip, smoke-test inside picrunch and upload a
-# workflow artifact; the publish job needs all three, re-checks the four
-# modules together inside picrunch, aggregates their SHA-256 manifest and
-# publishes to the Release. Publishes on v* tag pushes and on manual
-# dispatch from a tag (or with a publish_tag input); dispatch from a branch
-# builds and smoke-tests only (the publish job is skipped). Every download
+# workflow artifact; a smoke job then needs all three and re-checks the
+# four modules together inside picrunch, and the publish job (needing the
+# smoke job) aggregates their SHA-256 manifest and publishes to the
+# Release. Publishes on v* tag pushes and on manual dispatch from a tag
+# (or with a publish_tag input); dispatch from a branch builds and
+# smoke-tests only (the publish job is skipped). Every download
 # is SHA-256 verified against a pin below (aom's googlesource archive is
 # not byte-stable between downloads, so its extracted tree is hashed
 # instead), and build stamps are fixed (-DBUILD=wasm, SOURCE_DATE_EPOCH)
@@ -70,7 +71,7 @@ env:
   LIBAVIF_VERSION: v1.4.2
   LIBAVIF_SHA256: 2b645287340ba5a631d268b551dc2d72bd73ac33335962dd36dcdb6d8366921d
   AOM_VERSION: v3.14.1
-  AOM_TREE_SHA256: 012b4591df44fb375a49d7f43993031ccf3bdade0944244f71fce938c97b7af1
+  AOM_TREE_SHA256: 2beffcdea308067eff89403f56311d8197333805b3f489c479d5f95bdd7252b1
   ZLIB_VERSION: v1.3.2
   ZLIB_SHA256: b99a0b86c0ba9360ec7e78c4f1e43b1cbdf1e6936c8fa0f6835c0cd694a495a1
   LIBPNG_VERSION: v1.6.58
@@ -359,13 +360,16 @@ jobs:
             "https://github.com/kmurray/libargparse/archive/${LIBARGPARSE_COMMIT}.tar.gz" \
             "$LIBARGPARSE_SHA256"
           # aom's googlesource archive is not byte-stable between
-          # downloads; verify the extracted tree hash instead of the gzip.
+          # downloads; verify the extracted tree (modes, types, symlink
+          # targets and file contents) hash instead of the gzip bytes.
           curl -fsSL -o "$work/aom.tar.gz" \
             "https://aomedia.googlesource.com/aom/+archive/${AOM_VERSION}.tar.gz"
           mkdir -p "$work/aom-src"
           tar -xzf "$work/aom.tar.gz" -C "$work/aom-src"
-          tree=$({ cd "$work" && find aom-src -type f -print0 | LC_ALL=C sort -z \
-            | xargs -0 sha256sum | sha256sum | cut -d' ' -f1; })
+          tree=$({ cd "$work" \
+            && find aom-src \( -type f -o -type l \) -printf '%m %y %p %l\n' | LC_ALL=C sort \
+            && find aom-src -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum; \
+            } | sha256sum | cut -d' ' -f1)
           if [[ "$tree" != "$AOM_TREE_SHA256" ]]; then
             echo "aom tree hash mismatch: $tree != $AOM_TREE_SHA256" >&2
             exit 1
@@ -434,7 +438,9 @@ jobs:
           # mistyped FETCHCONTENT_SOURCE_DIR_AOM, so name the seeded aom
           # tree explicitly — otherwise FetchContent clones aom.git.
           # CONFIG_MULTITHREAD=0 + AOM_TARGET_CPU=generic: single-threaded
-          # generic aom (wazero has no threads, no SIMD probing).
+          # generic aom (wazero has no threads, no SIMD probing). The
+          # 16 MiB stack is load-bearing: aom's speed-4 partition search
+          # traps with out-of-bounds access on the default wasm stack.
           "$cmake" -S "$av" -B "$work/build" \
             -DCMAKE_TOOLCHAIN_FILE="$sdk/share/cmake/wasi-sdk-p1.cmake" \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
@@ -444,6 +450,7 @@ jobs:
             -DPNG_HARDWARE_OPTIMIZATIONS=OFF \
             -DCONFIG_MULTITHREAD=0 -DAOM_TARGET_CPU=generic \
             -DFETCHCONTENT_SOURCE_DIR_LIBAOM="$av/ext/aom" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,stack-size=16777216" \
             -DCMAKE_C_FLAGS=-DPNG_SETJMP_NOT_SUPPORTED
           # The generated libpng config must not claim setjmp (or the
           # simplified API, which requires it) — see header note.
@@ -492,12 +499,12 @@ jobs:
           print("smoke: JPEG produced a valid smaller AVIF Variant via avifenc.wasm")
           PY
 
-  publish:
+  # Always-run gate (not publish-gated): all four modules together —
+  # pngquant.wasm refusing the Photographic PNG (exit 99) must trigger
+  # the photographic Lanes, whose AVIF Variant comes from avifenc.wasm.
+  smoke:
     needs: [mozjpeg, pngquant, avifenc]
-    if: ${{ github.event_name == 'push' || github.ref_type == 'tag' || inputs.publish_tag != '' }}
     runs-on: ubuntu-latest
-    permissions:
-      contents: write # publish step creates/uploads release assets
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -513,32 +520,21 @@ jobs:
           path: ${{ runner.temp }}/artifacts
           merge-multiple: true
 
-      - name: Aggregate modules and checksum manifest
-        run: |
-          set -euo pipefail
-          dist="$RUNNER_TEMP/wasi-build/dist"
-          mkdir -p "$dist"
-          cp "$RUNNER_TEMP/artifacts/cjpeg.wasm" \
-             "$RUNNER_TEMP/artifacts/jpegtran.wasm" \
-             "$RUNNER_TEMP/artifacts/pngquant.wasm" \
-             "$RUNNER_TEMP/artifacts/avifenc.wasm" "$dist/"
-          cd "$dist"
-          LC_ALL=C sha256sum avifenc.wasm cjpeg.wasm jpegtran.wasm pngquant.wasm > wasm-checksums.txt
-          cat wasm-checksums.txt
-
       - name: Build picrunch for the combined smoke test
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/picrunch" .
 
-      # All four modules together are the publish gate: pngquant.wasm
-      # refusing the Photographic PNG (exit 99) must trigger the
-      # photographic Lanes, whose AVIF Variant comes from avifenc.wasm.
       - name: Smoke-test all four modules inside picrunch
         run: |
           set -euo pipefail
           tools="$RUNNER_TEMP/wasm-tools" emptybin="$RUNNER_TEMP/empty-bin"
           home="$RUNNER_TEMP/wasm-home" work="$RUNNER_TEMP/smoke"
           mkdir -p "$tools" "$emptybin" "$home" "$work"
-          cp "$RUNNER_TEMP/wasi-build/dist/"*.wasm "$tools/"
+          # Guard the expected baseline set so a missing module fails
+          # here with its name, not as an opaque glob miss downstream.
+          for m in avifenc cjpeg jpegtran pngquant; do
+            test -f "$RUNNER_TEMP/artifacts/$m.wasm"
+          done
+          cp "$RUNNER_TEMP/artifacts/"*.wasm "$tools/"
           cp testdata/fixtures/flat.png testdata/fixtures/photographic.png \
              testdata/fixtures/photo.jpg "$work/"
           run_picrunch() {
@@ -555,14 +551,31 @@ jobs:
           run_picrunch -out "$work/out-flat" "$work/flat.png" > "$work/flat.json"
           run_picrunch -out "$work/out-photo" "$work/photographic.png" > "$work/photo.json"
           run_picrunch -out "$work/out-jpg" "$work/photo.jpg" > "$work/jpeg.json"
-          python3 - "$work/flat.json" "$work/photo.json" "$work/jpeg.json" "$work/out-photo/photographic.avif" "$work/out-jpg/photo.avif" <<'PY'
-          import json, sys
+          # -max exercises the other encoder arguments picrunch passes
+          # (pngquant --speed 1; avifenc -s 4).
+          run_picrunch -max -out "$work/out-flatmax" "$work/flat.png" > "$work/flatmax.json"
+          run_picrunch -max -out "$work/out-jpgmax" "$work/photo.jpg" > "$work/jpegmax.json"
+          python3 - "$work/flat.json" "$work/photo.json" "$work/jpeg.json" "$work/flatmax.json" "$work/jpegmax.json" "$work/out-photo/photographic.avif" "$work/out-jpg/photo.avif" "$work/out-jpgmax/photo.avif" <<'PY'
+          import json, struct, sys
           def load(path):
               d = json.load(open(path))
               assert d["ok"], d
               return d["items"][0]
           def out_of(item, fmt):
               return next(o for o in item["outputs"] if o["format"] == fmt)
+          def check_avif(path):
+              # Walk top-level boxes: sizes must tile the file exactly
+              # and carry ftyp/meta/mdat (structural validity, no decoder).
+              b = open(path, "rb").read()
+              types, pos = [], 0
+              while pos < len(b):
+                  (size,) = struct.unpack(">I", b[pos:pos+4])
+                  typ = b[pos+4:pos+8].decode()
+                  assert size >= 8 and pos + size <= len(b), (path, typ, size)
+                  types.append(typ)
+                  pos += size
+              assert pos == len(b) and types[0] == "ftyp" \
+                  and "meta" in types and "mdat" in types, (path, types)
           item = load(sys.argv[1])
           out = out_of(item, "png")
           assert out["pipeline"].startswith("pngquant") and out["status"] == "optimised", out
@@ -573,7 +586,7 @@ jobs:
           out = out_of(item, "avif")
           assert out["pipeline"].startswith("avifenc-cq") and out["status"] == "optimised", out
           assert out["bytes_out"] < item["bytes_in"], out
-          assert open(sys.argv[4], "rb").read()[4:12] == b"ftypavif"
+          check_avif(sys.argv[6])
           item = load(sys.argv[3])
           out = out_of(item, "jpeg")
           assert out["pipeline"].startswith("mozjpeg-q80") and out["status"] == "optimised", out
@@ -581,9 +594,46 @@ jobs:
           out = out_of(item, "avif")
           assert out["pipeline"].startswith("avifenc-cq") and out["status"] == "optimised", out
           assert out["bytes_out"] < item["bytes_in"], out
-          assert open(sys.argv[5], "rb").read()[4:12] == b"ftypavif"
-          print("smoke: pngquant, exit-99 photographic AVIF and MozJPEG+AVIF all pass together")
+          check_avif(sys.argv[7])
+          item = load(sys.argv[4])
+          out = out_of(item, "png")
+          assert out["pipeline"].startswith("pngquant") and out["status"] == "optimised", out
+          assert out["bytes_out"] < item["bytes_in"], out
+          item = load(sys.argv[5])
+          out = out_of(item, "avif")
+          assert out["pipeline"].startswith("avifenc-cq") and out["pipeline"].endswith("-s4"), out
+          assert out["status"] == "optimised" and out["bytes_out"] < item["bytes_in"], out
+          check_avif(sys.argv[8])
+          print("smoke: pngquant, exit-99 photographic AVIF, MozJPEG+AVIF and -max arguments all pass together")
           PY
+
+  publish:
+    needs: [mozjpeg, pngquant, avifenc, smoke]
+    if: ${{ github.event_name == 'push' || github.ref_type == 'tag' || inputs.publish_tag != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # publish step creates/uploads release assets
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "*-wasm"
+          path: ${{ runner.temp }}/artifacts
+          merge-multiple: true
+
+      - name: Aggregate modules and checksum manifest
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/wasi-build/dist"
+          mkdir -p "$dist"
+          cp "$RUNNER_TEMP/artifacts/"*.wasm "$dist/"
+          cd "$dist"
+          LC_ALL=C sha256sum -- *.wasm > wasm-checksums.txt
+          cat wasm-checksums.txt
 
       # No --clobber: re-publishing over existing assets fails loudly rather
       # than silently mutating a published, checksummed release.
@@ -598,7 +648,7 @@ jobs:
             exit 1
           fi
           dist="$RUNNER_TEMP/wasi-build/dist"
-          assets=("$dist/avifenc.wasm" "$dist/cjpeg.wasm" "$dist/jpegtran.wasm" "$dist/pngquant.wasm" "$dist/wasm-checksums.txt")
+          assets=("$dist"/*.wasm "$dist/wasm-checksums.txt")
           if gh release view "$PUBLISH_TAG" >/dev/null 2>&1; then
             gh release upload "$PUBLISH_TAG" "${assets[@]}"
           else
