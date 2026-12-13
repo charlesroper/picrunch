@@ -21,6 +21,10 @@ only the judgement calls a reviewer must check.
   fields, statuses or exit codes updates `skills/picrunch/SKILL.md`,
   `README.md` and the conventions doc together. The help-sync test
   covers flags and exit codes only, not example output or wording.
+  When a subcommand's behaviour changes, grep the verb (`install`,
+  `update`, `uninstall`) across `docs/`, `SKILL.md` and `README.md`
+  and account for every hit in the diff — the ADR 0001/0002 contract
+  sections included.
 - **Assert mechanisms, not assumptions.** A test about rename, commit
   or presence behaviour must reflect the actual helper semantics
   (e.g. `atomicCommit`'s remove-and-retry fallback, `lookTool`'s
