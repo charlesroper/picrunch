@@ -2,14 +2,32 @@ name: WASI modules
 
 # Reproducible wasm32-wasip1 builds of pinned upstream encoders (ADR 0002),
 # published as checksummed assets on charlesroper/picrunch Releases for the
-# `install`/`update` WASM fallback. Publishes on v* tag pushes and on manual
+# `install`/`update` WASM fallback. Three build jobs (MozJPEG, pngquant,
+# libavif/aom) each build, strip, smoke-test inside picrunch and upload a
+# workflow artifact; the publish job needs all three, re-checks the four
+# modules together inside picrunch, aggregates their SHA-256 manifest and
+# publishes to the Release. Publishes on v* tag pushes and on manual
 # dispatch from a tag (or with a publish_tag input); dispatch from a branch
-# builds and smoke-tests only. Every download is SHA-256 verified against a
-# pin below, and the MozJPEG build stamp is fixed (-DBUILD=wasm) so rebuilds
-# are byte-stable: stripped modules hash identically from different build
-# paths. For a local smoke test, download the `mozjpeg-wasm` artifact (or
-# the Release assets) instead of rebuilding the toolchain; rebuild only
-# when changing pins.
+# builds and smoke-tests only (the publish job is skipped). Every download
+# is SHA-256 verified against a pin below (aom's googlesource archive is
+# not byte-stable between downloads, so its extracted tree is hashed
+# instead), and build stamps are fixed (-DBUILD=wasm, SOURCE_DATE_EPOCH)
+# so rebuilds are byte-stable: stripped modules hash identically from
+# different build paths. For a local smoke test, download the workflow
+# artifacts (or the Release assets) instead of rebuilding the toolchain;
+# rebuild only when changing pins.
+#
+# Setjmp note: wazero has no WebAssembly exception-handling support, so
+# the modules are built setjmp-free. libpng is configured with
+# PNG_SETJMP_NOT_SUPPORTED and its simplified API (which requires setjmp)
+# removed from the generated config; pngquant's rwpng, libavif's PNG/JPEG
+# readers and aom's encoder error recovery have their setjmp/longjmp
+# restored-actions rewritten at build time below (guards become
+# never-taken, longjmp becomes exit(1)). Valid-image behaviour and exit
+# codes are unchanged; only corrupt-input error recovery changes, from
+# unwinding to a non-zero guest exit, which picrunch already handles as a
+# failed Lane. aom is encoder-only (avifenc never decodes; a future
+# avifdec.wasm is a separate follow-up in ADR 0002).
 
 on:
   workflow_dispatch:
@@ -35,17 +53,41 @@ env:
   # MozJPEG's CMakeLists requires < 3.5-compatible CMake; pin the last 3.31.
   CMAKE_VERSION: 3.31.9
   CMAKE_SHA256: 312d78e0b7c5c9b4a97a87a46c3e525aa84895fe8135c238c4616bba73dc9518
+  # kornelski/pngquant 3.0.3; the tarball's lib/ is an empty submodule,
+  # seeded from libimagequant at the commit pinned by that tag.
+  PNGQUANT_VERSION: 3.0.3
+  PNGQUANT_SHA256: ddd8889a9c269ba454d0c5e4f7167948d55d77c4570b23f671809fd3a68b6822
+  LIBIMAGEQUANT_COMMIT: 6e9805761851f1a8320380b9f563961f892ec6ba
+  LIBIMAGEQUANT_SHA256: d0167e69f9303029bd1df3ea728fe9e7a9c4b64050c266140b119443bd2da4b7
+  # Rust toolchain for pngquant (rustup-init binary itself is pinned too;
+  # it then installs the pinned rustc and the wasm32-wasip1 target).
+  RUSTUP_INIT_VERSION: 1.29.0
+  RUSTUP_INIT_SHA256: 4acc9acc76d5079515b46346a485974457b5a79893cfb01112423c89aeb5aa10
+  RUST_TOOLCHAIN_VERSION: 1.100.1
+  # AOMediaCodec/libavif v1.4.2 plus the dependency pins libavif's own
+  # cmake modules use (LocalAom/LocalZlibpng/LocalJpeg/LocalLibargparse),
+  # seeded from SHA-256-verified tarballs instead of FetchContent clones.
+  LIBAVIF_VERSION: v1.4.2
+  LIBAVIF_SHA256: 2b645287340ba5a631d268b551dc2d72bd73ac33335962dd36dcdb6d8366921d
+  AOM_VERSION: v3.14.1
+  AOM_TREE_SHA256: 012b4591df44fb375a49d7f43993031ccf3bdade0944244f71fce938c97b7af1
+  ZLIB_VERSION: v1.3.2
+  ZLIB_SHA256: b99a0b86c0ba9360ec7e78c4f1e43b1cbdf1e6936c8fa0f6835c0cd694a495a1
+  LIBPNG_VERSION: v1.6.58
+  LIBPNG_SHA256: a9d4df463d36a6e5f9c29bd6f4967312d17e996c1854f3511f833924eb1993cf
+  LIBJPEG_TURBO_VERSION: 3.1.4.1
+  LIBJPEG_TURBO_SHA256: a7da42b640377c2a9a9665e2c4b0ea60cd5599afb48c2521e6df0c9dc9d15a25
+  LIBARGPARSE_COMMIT: ee74d1b53bd680748af14e737378de57e2a0a954
+  LIBARGPARSE_SHA256: 7727b0498851e5b6a6fcd734eb667a8a231897e2c86a357aec51cc0664813060
   # Fixed so any __DATE__/__TIME__ expansions cannot drift between rebuilds.
   SOURCE_DATE_EPOCH: "1660521600"
 
 jobs:
   mozjpeg:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write # publish step creates/uploads release assets
     steps:
-      # No persisted checkout credentials: the write-scoped token stays out
-      # of the build steps that compile upstream code; publish uses GH_TOKEN.
+      # No persisted checkout credentials: build steps compile upstream
+      # code, so the token stays out of them (publish is its own job).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -94,13 +136,6 @@ jobs:
           # Strip DWARF/name sections: smaller, and removes build-path bytes
           # so the hashes no longer depend on the build directory.
           "$sdk/bin/llvm-strip" "$work/dist/cjpeg.wasm" "$work/dist/jpegtran.wasm"
-
-      - name: Generate checksum manifest
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/wasi-build/dist"
-          LC_ALL=C sha256sum cjpeg.wasm jpegtran.wasm > mozjpeg-checksums.txt
-          cat mozjpeg-checksums.txt
 
       - name: Upload modules as workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -153,10 +188,406 @@ jobs:
           print("smoke: mozjpeg-q80 and jpegtran outputs smaller, exit 0")
           PY
 
+  pngquant:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Download pinned toolchains and sources
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          mkdir -p "$work/dist"
+          fetch() { # fetch <file> <url> <sha256>
+            curl -fsSL -o "$work/$1" "$2"
+            echo "$3  $work/$1" | sha256sum -c -
+          }
+          fetch wasi-sdk.tar.gz \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/${WASI_SDK_RELEASE}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz" \
+            "$WASI_SDK_SHA256"
+          fetch rustup-init \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_INIT_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
+            "$RUSTUP_INIT_SHA256"
+          fetch pngquant.tar.gz \
+            "https://github.com/kornelski/pngquant/archive/refs/tags/${PNGQUANT_VERSION}.tar.gz" \
+            "$PNGQUANT_SHA256"
+          fetch libimagequant.tar.gz \
+            "https://github.com/ImageOptim/libimagequant/archive/${LIBIMAGEQUANT_COMMIT}.tar.gz" \
+            "$LIBIMAGEQUANT_SHA256"
+          tar -xzf "$work/wasi-sdk.tar.gz" -C "$work"
+          tar -xzf "$work/pngquant.tar.gz" -C "$work"
+          tar -xzf "$work/libimagequant.tar.gz" -C "$work"
+          # The tarball's lib/ submodule is empty; seed it with libimagequant.
+          pq="$work/pngquant-${PNGQUANT_VERSION}"
+          rm -rf "${pq:?}/lib"
+          mv "$work/libimagequant-${LIBIMAGEQUANT_COMMIT}" "$pq/lib"
+          # Pin the crates.io dependency set (incl. libpng-sys, whose
+          # vendored libpng config is patched below) next to the workflow.
+          cp "$GITHUB_WORKSPACE/.github/workflows/pngquant.Cargo.lock" "$pq/Cargo.lock"
+
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          export RUSTUP_HOME="$RUNNER_TEMP/rustup" CARGO_HOME="$RUNNER_TEMP/cargo"
+          chmod +x "$work/rustup-init"
+          "$work/rustup-init" -y --no-modify-path --profile minimal \
+            --default-toolchain "$RUST_TOOLCHAIN_VERSION"
+          "$CARGO_HOME/bin/rustup" target add wasm32-wasip1
+          "$CARGO_HOME/bin/rustc" --version
+
+      - name: Build pngquant WASI module
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          sdk="$work/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux"
+          pq="$work/pngquant-${PNGQUANT_VERSION}"
+          export RUSTUP_HOME="$RUNNER_TEMP/rustup" CARGO_HOME="$RUNNER_TEMP/cargo"
+          export PATH="$CARGO_HOME/bin:$PATH"
+          export CC_wasm32_wasip1="$sdk/bin/clang"
+          export CXX_wasm32_wasip1="$sdk/bin/clang++"
+          export AR_wasm32_wasip1="$sdk/bin/llvm-ar"
+          export CFLAGS_wasm32_wasip1="-DPNG_SETJMP_NOT_SUPPORTED"
+          cd "$pq"
+          cargo fetch --locked
+          # libpng-sys' prebuilt config claims setjmp + simplified-API
+          # support, which cannot compile for wasip1; drop those defines
+          # so its vendored libpng builds setjmp-free like the rest.
+          sed -i 's/#define PNG_SETJMP_SUPPORTED//; s/#define PNG_SIMPLIFIED_READ_SUPPORTED//; s/#define PNG_SIMPLIFIED_WRITE_SUPPORTED//' \
+            "$CARGO_HOME"/registry/src/*/libpng-sys-*/vendor/scripts/pnglibconf.h.prebuilt
+          # rwpng's libpng error recovery (setjmp/longjmp) becomes exit(1):
+          # guards never taken, handler exits non-zero (see header note).
+          sed -i 's/if (setjmp(mainprog_ptr->jmpbuf)) {/if (0) {/' rwpng.c
+          sed -i 's/longjmp(mainprog_ptr->jmpbuf, 1);/exit(1);/' rwpng.c
+          sed -i '/#include <setjmp.h>/d; /jmp_buf jmpbuf;/d' rwpng.h
+          # static features: lcms2 and libpng (and zlib via z-static) are
+          # built from the vendored C sources with the wasi-sdk clang.
+          cargo build --release --target wasm32-wasip1 \
+            --features static,z-static --locked
+          cp target/wasm32-wasip1/release/pngquant.wasm "$work/dist/pngquant.wasm"
+          "$sdk/bin/llvm-strip" "$work/dist/pngquant.wasm"
+
+      - name: Upload module as workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pngquant-wasm
+          path: ${{ runner.temp }}/wasi-build/dist
+
+      - name: Build picrunch for the smoke test
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/picrunch" .
+
+      - name: Smoke-test module inside picrunch
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/wasm-tools" emptybin="$RUNNER_TEMP/empty-bin"
+          home="$RUNNER_TEMP/wasm-home" work="$RUNNER_TEMP/smoke"
+          mkdir -p "$tools" "$emptybin" "$home" "$work"
+          cp "$RUNNER_TEMP/wasi-build/dist/pngquant.wasm" "$tools/"
+          cp testdata/fixtures/flat.png testdata/fixtures/photographic.png "$work/"
+          run_picrunch() {
+            env PATH="$emptybin" PICRUNCH_BIN_DIR="$tools" \
+                XDG_CONFIG_HOME="$home/.config" "$RUNNER_TEMP/picrunch" "$@"
+          }
+          run_picrunch doctor | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d["tools"]["pngquant"]["source"] == "wasm", d["tools"]["pngquant"]
+          print("doctor: pngquant wasm source")'
+          run_picrunch -out "$work/out-flat" "$work/flat.png" > "$work/flat.json"
+          run_picrunch -out "$work/out-photo" "$work/photographic.png" > "$work/photo.json"
+          python3 - "$work/flat.json" "$work/photo.json" <<'PY'
+          import json, sys
+          def png_output(path):
+              d = json.load(open(path))
+              assert d["ok"], d
+              return d["items"][0]
+          item = png_output(sys.argv[1])
+          out = next(o for o in item["outputs"] if o["format"] == "png")
+          assert out["pipeline"].startswith("pngquant"), out
+          assert out["status"] == "optimised" and out["bytes_out"] < item["bytes_in"], out
+          # Photographic PNG: pngquant exits 99 and produces no candidate,
+          # so with pngquant.wasm the only tool the PNG output is skipped.
+          item = png_output(sys.argv[2])
+          out = next(o for o in item["outputs"] if o["format"] == "png")
+          assert out["pipeline"] == "" and out["status"] == "skipped", out
+          print("smoke: flat quantised smaller; photographic refused (exit 99 path)")
+          PY
+
+  avifenc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Download pinned toolchains and sources
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          mkdir -p "$work/dist"
+          fetch() { # fetch <file> <url> <sha256>
+            curl -fsSL -o "$work/$1" "$2"
+            echo "$3  $work/$1" | sha256sum -c -
+          }
+          fetch wasi-sdk.tar.gz \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/${WASI_SDK_RELEASE}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz" \
+            "$WASI_SDK_SHA256"
+          fetch cmake.tar.gz \
+            "https://cmake.org/files/v${CMAKE_VERSION%.*}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" \
+            "$CMAKE_SHA256"
+          fetch libavif.tar.gz \
+            "https://github.com/AOMediaCodec/libavif/archive/refs/tags/${LIBAVIF_VERSION}.tar.gz" \
+            "$LIBAVIF_SHA256"
+          fetch zlib.tar.gz \
+            "https://github.com/madler/zlib/archive/refs/tags/${ZLIB_VERSION}.tar.gz" \
+            "$ZLIB_SHA256"
+          fetch libpng.tar.gz \
+            "https://github.com/pnggroup/libpng/archive/refs/tags/${LIBPNG_VERSION}.tar.gz" \
+            "$LIBPNG_SHA256"
+          fetch libjpeg.tar.gz \
+            "https://github.com/libjpeg-turbo/libjpeg-turbo/archive/refs/tags/${LIBJPEG_TURBO_VERSION}.tar.gz" \
+            "$LIBJPEG_TURBO_SHA256"
+          fetch libargparse.tar.gz \
+            "https://github.com/kmurray/libargparse/archive/${LIBARGPARSE_COMMIT}.tar.gz" \
+            "$LIBARGPARSE_SHA256"
+          # aom's googlesource archive is not byte-stable between
+          # downloads; verify the extracted tree hash instead of the gzip.
+          curl -fsSL -o "$work/aom.tar.gz" \
+            "https://aomedia.googlesource.com/aom/+archive/${AOM_VERSION}.tar.gz"
+          mkdir -p "$work/aom-src"
+          tar -xzf "$work/aom.tar.gz" -C "$work/aom-src"
+          tree=$({ cd "$work" && find aom-src -type f -print0 | LC_ALL=C sort -z \
+            | xargs -0 sha256sum | sha256sum | cut -d' ' -f1; })
+          if [[ "$tree" != "$AOM_TREE_SHA256" ]]; then
+            echo "aom tree hash mismatch: $tree != $AOM_TREE_SHA256" >&2
+            exit 1
+          fi
+          tar -xzf "$work/wasi-sdk.tar.gz" -C "$work"
+          tar -xzf "$work/cmake.tar.gz" -C "$work"
+          tar -xzf "$work/libavif.tar.gz" -C "$work"
+          tar -xzf "$work/zlib.tar.gz" -C "$work"
+          tar -xzf "$work/libpng.tar.gz" -C "$work"
+          tar -xzf "$work/libjpeg.tar.gz" -C "$work"
+          tar -xzf "$work/libargparse.tar.gz" -C "$work"
+          # Seed libavif's ext/ LOCAL layout (see its cmake/Modules) with
+          # the verified tarballs so nothing is cloned at configure time.
+          av="$work/libavif-${LIBAVIF_VERSION#v}"
+          mv "$work/zlib-${ZLIB_VERSION#v}" "$av/ext/zlib"
+          mv "$work/libpng-${LIBPNG_VERSION#v}" "$av/ext/libpng"
+          mv "$work/libjpeg-turbo-${LIBJPEG_TURBO_VERSION}" "$av/ext/libjpeg-turbo"
+          mv "$work/libargparse-${LIBARGPARSE_COMMIT}" "$av/ext/libargparse"
+          mv "$work/aom-src" "$av/ext/aom"
+
+      - name: Build libjpeg-turbo (libavif LOCAL prebuilt slot)
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          sdk="$work/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux"
+          cmake="$work/cmake-${CMAKE_VERSION}-linux-x86_64/bin/cmake"
+          src="$work/libavif-${LIBAVIF_VERSION#v}/ext/libjpeg-turbo"
+          # Only the jpeg-static target: libjpeg-turbo's example tools use
+          # setjmp and are not needed. SIMD off (single-threaded generic).
+          "$cmake" -S "$src" -B "$src/build.libavif" \
+            -DCMAKE_TOOLCHAIN_FILE="$sdk/share/cmake/wasi-sdk-p1.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_SHARED=OFF -DENABLE_STATIC=ON \
+            -DWITH_TURBOJPEG=OFF -DWITH_SIMD=OFF
+          "$cmake" --build "$src/build.libavif" --target jpeg-static
+
+      - name: Apply setjmp-free patches
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          av="$work/libavif-${LIBAVIF_VERSION#v}"
+          # aom encoder error recovery: setjmp guards become never-taken
+          # and aom_internal_error's conditional longjmp becomes exit(1)
+          # (see header note). Decoder files are not compiled (encode
+          # only) but the same rewrite is harmless there.
+          cd "$av/ext/aom"
+          grep -rl 'setjmp(' --include='*.c' --include='*.h' . \
+            | xargs sed -i 's/setjmp([^)]*)/0/g'
+          sed -i 's/if (info->setjmp) longjmp(info->jmp, info->error_code);/if (info->setjmp) exit(1);/' aom/src/aom_codec.c
+          sed -i '/#include <setjmp.h>/d' aom/internal/aom_codec_internal.h av1/av1_cx_iface.c
+          sed -i '/jmp_buf jmp;/d' aom/internal/aom_codec_internal.h
+          cd "$av"
+          # libavif apps: JPEG error manager exits instead of longjmp-ing;
+          # PNG read/write guards (libpng built without setjmp) drop out.
+          sed -i '/#include <setjmp.h>/d; /jmp_buf setjmp_buffer;/d; s/longjmp(myerr->setjmp_buffer, 1);/exit(1);/; s/if (setjmp(jerr.setjmp_buffer)) {/if (0) {/' apps/shared/avifjpeg.c
+          sed -i 's/if (setjmp(png_jmpbuf(png))) {/if (0) {/' apps/shared/avifpng.c
+
+      - name: Build libavif (avifenc) WASI module
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          sdk="$work/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux"
+          cmake="$work/cmake-${CMAKE_VERSION}-linux-x86_64/bin/cmake"
+          av="$work/libavif-${LIBAVIF_VERSION#v}"
+          # FETCHCONTENT_SOURCE_DIR_LIBAOM: libavif's LocalAom sets the
+          # mistyped FETCHCONTENT_SOURCE_DIR_AOM, so name the seeded aom
+          # tree explicitly — otherwise FetchContent clones aom.git.
+          # CONFIG_MULTITHREAD=0 + AOM_TARGET_CPU=generic: single-threaded
+          # generic aom (wazero has no threads, no SIMD probing).
+          "$cmake" -S "$av" -B "$work/build" \
+            -DCMAKE_TOOLCHAIN_FILE="$sdk/share/cmake/wasi-sdk-p1.cmake" \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+            -DAVIF_BUILD_APPS=ON \
+            -DAVIF_CODEC_AOM=LOCAL -DAVIF_CODEC_AOM_ENCODE=ON -DAVIF_CODEC_AOM_DECODE=OFF \
+            -DAVIF_ZLIBPNG=LOCAL -DAVIF_JPEG=LOCAL -DAVIF_LIBYUV=OFF \
+            -DPNG_HARDWARE_OPTIMIZATIONS=OFF \
+            -DCONFIG_MULTITHREAD=0 -DAOM_TARGET_CPU=generic \
+            -DFETCHCONTENT_SOURCE_DIR_LIBAOM="$av/ext/aom" \
+            -DCMAKE_C_FLAGS=-DPNG_SETJMP_NOT_SUPPORTED
+          # The generated libpng config must not claim setjmp (or the
+          # simplified API, which requires it) — see header note.
+          conf=$(find "$work/build" -name pnglibconf.h -print -quit)
+          sed -i 's/#define PNG_SETJMP_SUPPORTED//; s/#define PNG_SIMPLIFIED_READ_SUPPORTED//; s/#define PNG_SIMPLIFIED_WRITE_SUPPORTED//' "$conf"
+          "$cmake" --build "$work/build" --target avifenc --parallel
+          cp "$work/build/avifenc" "$work/dist/avifenc.wasm"
+          "$sdk/bin/llvm-strip" "$work/dist/avifenc.wasm"
+
+      - name: Upload module as workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: avifenc-wasm
+          path: ${{ runner.temp }}/wasi-build/dist
+
+      - name: Build picrunch for the smoke test
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/picrunch" .
+
+      - name: Smoke-test module inside picrunch
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/wasm-tools" emptybin="$RUNNER_TEMP/empty-bin"
+          home="$RUNNER_TEMP/wasm-home" work="$RUNNER_TEMP/smoke"
+          mkdir -p "$tools" "$emptybin" "$home" "$work"
+          cp "$RUNNER_TEMP/wasi-build/dist/avifenc.wasm" "$tools/"
+          cp testdata/fixtures/photo.jpg "$work/photo.jpg"
+          run_picrunch() {
+            env PATH="$emptybin" PICRUNCH_BIN_DIR="$tools" \
+                XDG_CONFIG_HOME="$home/.config" "$RUNNER_TEMP/picrunch" "$@"
+          }
+          run_picrunch doctor | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d["tools"]["avifenc"]["source"] == "wasm", d["tools"]["avifenc"]
+          print("doctor: avifenc wasm source")'
+          run_picrunch -out "$work/out" "$work/photo.jpg" > "$work/jpeg.json"
+          python3 - "$work/jpeg.json" "$work/out/photo.avif" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          assert d["ok"], d
+          item = d["items"][0]
+          out = next(o for o in item["outputs"] if o["format"] == "avif")
+          assert out["pipeline"].startswith("avifenc-cq"), out
+          assert out["status"] == "optimised" and out["bytes_out"] < item["bytes_in"], out
+          assert open(sys.argv[2], "rb").read()[4:12] == b"ftypavif"
+          print("smoke: JPEG produced a valid smaller AVIF Variant via avifenc.wasm")
+          PY
+
+  publish:
+    needs: [mozjpeg, pngquant, avifenc]
+    if: ${{ github.event_name == 'push' || github.ref_type == 'tag' || inputs.publish_tag != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # publish step creates/uploads release assets
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "*-wasm"
+          path: ${{ runner.temp }}/artifacts
+          merge-multiple: true
+
+      - name: Aggregate modules and checksum manifest
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/wasi-build/dist"
+          mkdir -p "$dist"
+          cp "$RUNNER_TEMP/artifacts/cjpeg.wasm" \
+             "$RUNNER_TEMP/artifacts/jpegtran.wasm" \
+             "$RUNNER_TEMP/artifacts/pngquant.wasm" \
+             "$RUNNER_TEMP/artifacts/avifenc.wasm" "$dist/"
+          cd "$dist"
+          LC_ALL=C sha256sum avifenc.wasm cjpeg.wasm jpegtran.wasm pngquant.wasm > wasm-checksums.txt
+          cat wasm-checksums.txt
+
+      - name: Build picrunch for the combined smoke test
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/picrunch" .
+
+      # All four modules together are the publish gate: pngquant.wasm
+      # refusing the Photographic PNG (exit 99) must trigger the
+      # photographic Lanes, whose AVIF Variant comes from avifenc.wasm.
+      - name: Smoke-test all four modules inside picrunch
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/wasm-tools" emptybin="$RUNNER_TEMP/empty-bin"
+          home="$RUNNER_TEMP/wasm-home" work="$RUNNER_TEMP/smoke"
+          mkdir -p "$tools" "$emptybin" "$home" "$work"
+          cp "$RUNNER_TEMP/wasi-build/dist/"*.wasm "$tools/"
+          cp testdata/fixtures/flat.png testdata/fixtures/photographic.png \
+             testdata/fixtures/photo.jpg "$work/"
+          run_picrunch() {
+            env PATH="$emptybin" PICRUNCH_BIN_DIR="$tools" \
+                XDG_CONFIG_HOME="$home/.config" "$RUNNER_TEMP/picrunch" "$@"
+          }
+          run_picrunch doctor | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          for t in ("cjpeg", "jpegtran", "pngquant", "avifenc"):
+              assert d["tools"][t]["source"] == "wasm", (t, d["tools"][t])
+          assert d["cjpeg_suitability"] == "suitable", d["cjpeg_suitability"]
+          print("doctor: all four wasm sources + suitable")'
+          run_picrunch -out "$work/out-flat" "$work/flat.png" > "$work/flat.json"
+          run_picrunch -out "$work/out-photo" "$work/photographic.png" > "$work/photo.json"
+          run_picrunch -out "$work/out-jpg" "$work/photo.jpg" > "$work/jpeg.json"
+          python3 - "$work/flat.json" "$work/photo.json" "$work/jpeg.json" "$work/out-photo/photographic.avif" "$work/out-jpg/photo.avif" <<'PY'
+          import json, sys
+          def load(path):
+              d = json.load(open(path))
+              assert d["ok"], d
+              return d["items"][0]
+          def out_of(item, fmt):
+              return next(o for o in item["outputs"] if o["format"] == fmt)
+          item = load(sys.argv[1])
+          out = out_of(item, "png")
+          assert out["pipeline"].startswith("pngquant") and out["status"] == "optimised", out
+          assert out["bytes_out"] < item["bytes_in"], out
+          item = load(sys.argv[2])
+          out = out_of(item, "png")
+          assert out["pipeline"] == "" and out["status"] == "skipped", out
+          out = out_of(item, "avif")
+          assert out["pipeline"].startswith("avifenc-cq") and out["status"] == "optimised", out
+          assert out["bytes_out"] < item["bytes_in"], out
+          assert open(sys.argv[4], "rb").read()[4:12] == b"ftypavif"
+          item = load(sys.argv[3])
+          out = out_of(item, "jpeg")
+          assert out["pipeline"].startswith("mozjpeg-q80") and out["status"] == "optimised", out
+          assert out["bytes_out"] < item["bytes_in"], out
+          out = out_of(item, "avif")
+          assert out["pipeline"].startswith("avifenc-cq") and out["status"] == "optimised", out
+          assert out["bytes_out"] < item["bytes_in"], out
+          assert open(sys.argv[5], "rb").read()[4:12] == b"ftypavif"
+          print("smoke: pngquant, exit-99 photographic AVIF and MozJPEG+AVIF all pass together")
+          PY
+
       # No --clobber: re-publishing over existing assets fails loudly rather
       # than silently mutating a published, checksummed release.
       - name: Publish assets to GitHub Release
-        if: ${{ github.event_name == 'push' || github.ref_type == 'tag' || inputs.publish_tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLISH_TAG: ${{ inputs.publish_tag || github.ref_name }}
@@ -167,15 +598,17 @@ jobs:
             exit 1
           fi
           dist="$RUNNER_TEMP/wasi-build/dist"
-          assets=("$dist/cjpeg.wasm" "$dist/jpegtran.wasm" "$dist/mozjpeg-checksums.txt")
+          assets=("$dist/avifenc.wasm" "$dist/cjpeg.wasm" "$dist/jpegtran.wasm" "$dist/pngquant.wasm" "$dist/wasm-checksums.txt")
           if gh release view "$PUBLISH_TAG" >/dev/null 2>&1; then
             gh release upload "$PUBLISH_TAG" "${assets[@]}"
           else
             notes=$(cat <<EOF
           WASI Preview 1 fallback modules, built by the WASI workflow from pinned sources.
           - MozJPEG ${MOZJPEG_VERSION} (cjpeg.wasm, jpegtran.wasm): single-threaded wasm32-wasip1, SIMD off, stripped
-          - wasi-sdk ${WASI_SDK_VERSION}, CMake ${CMAKE_VERSION}
-          Verify downloads with: sha256sum -c mozjpeg-checksums.txt
+          - pngquant ${PNGQUANT_VERSION} (pngquant.wasm, libimagequant ${LIBIMAGEQUANT_COMMIT}): Rust/C to wasm32-wasip1, stripped
+          - libavif ${LIBAVIF_VERSION} + aom ${AOM_VERSION} (avifenc.wasm): encoder-only, single-threaded generic aom, stripped
+          - wasi-sdk ${WASI_SDK_VERSION}, CMake ${CMAKE_VERSION}, Rust ${RUST_TOOLCHAIN_VERSION}
+          Verify downloads with: sha256sum -c wasm-checksums.txt
           EOF
           )
             gh release create "$PUBLISH_TAG" --title "$PUBLISH_TAG" --notes "$notes" "${assets[@]}"
