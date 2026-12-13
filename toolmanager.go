@@ -625,11 +625,11 @@ func (m *toolManager) Update(name string) installOutcome {
 	// distro's to upgrade — never downloaded over or prompted for. This
 	// covers recorded tools whose tool-dir binary is gone too; a
 	// recorded binary still present resolves from the tool directory
-	// and is managed below. Exception: a recorded .wasm module present
-	// in the tool directory is picrunch-managed even when a native tool
-	// (e.g. stock cjpeg) resolves from PATH, because lookTool never
-	// reports the .wasm copy — update manages the module instead (#19).
-	if p, source := m.lookup(name); source == toolSourceSystem && !m.recordedWasmPresent(rec, recorded) {
+	// and is managed below. Single exception (#19, ADR 0002): a
+	// recorded cjpeg.wasm present in the tool directory stays managed
+	// even when a stock cjpeg resolves from PATH, because lookTool
+	// never reports the .wasm copy and stock cjpeg cannot run the lane.
+	if p, source := m.lookup(name); source == toolSourceSystem && !m.hasRecordedCjpegWasm(name) {
 		return installOutcome{Tool: name, Status: toolStatusSystemManaged, Path: p, Fallback: m.upgradeGuidance(name, entry)}
 	}
 	src, hasSrc := m.sourceForPlatform(entry)
@@ -689,11 +689,7 @@ func (m *toolManager) Uninstall(name string) installOutcome {
 	}
 	files := rec.Files
 	if len(files) == 0 {
-		if strings.HasSuffix(rec.Asset, ".wasm") {
-			files = []string{rec.Asset}
-		} else if src, ok := m.sourceForPlatform(catalogue[name]); ok {
-			files = src.files
-		}
+		files = catalogue[name].sources[m.platform()].files
 	}
 	for _, base := range files {
 		p, err := toolDirFile(m.dir, base)
@@ -742,22 +738,18 @@ func (m *toolManager) resolveSource(name string) (installSource, *installOutcome
 	return src, nil
 }
 
-// recordedWasmPresent reports whether rec is a .wasm-fallback record
-// whose module file is present in the tool directory.
-func (m *toolManager) recordedWasmPresent(rec installRecord, recorded bool) bool {
-	if !recorded || !strings.HasSuffix(rec.Asset, ".wasm") {
+// hasRecordedCjpegWasm reports whether a recorded cjpeg.wasm module is
+// present as a regular file in the tool directory.
+func (m *toolManager) hasRecordedCjpegWasm(name string) bool {
+	if name != toolCjpeg {
 		return false
 	}
-	files := rec.Files
-	if len(files) == 0 {
-		files = []string{rec.Asset}
+	rec, recorded := m.records[name]
+	if !recorded || rec.Asset != "cjpeg.wasm" {
+		return false
 	}
-	for _, f := range files {
-		if st, err := os.Stat(filepath.Join(m.dir, f)); err == nil && st.Mode().IsRegular() {
-			return true
-		}
-	}
-	return false
+	st, err := os.Stat(filepath.Join(m.dir, rec.Asset))
+	return err == nil && st.Mode().IsRegular()
 }
 
 // toolFilesPresent reports whether every catalogued file for src exists
@@ -976,15 +968,14 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 		}
 		return nil
 	}
-	// WASM fallback assets are bare modules, not archives: the whole
-	// download is the one wanted .wasm file.
+	// WASM fallback assets are bare modules, not archives: when the
+	// catalogued file is a .wasm module, the whole download is that file.
 	if bytes.HasPrefix(data, []byte("\x00asm")) {
 		for _, f := range src.files {
 			if strings.HasSuffix(f, ".wasm") {
 				return map[string][]byte{f: data}, nil
 			}
 		}
-		return nil, fmt.Errorf("archive %s is a WASM module but no .wasm file is catalogued", asset)
 	}
 	isZip := bytes.HasPrefix(data, []byte("PK\x03\x04"))
 	isGzip := bytes.HasPrefix(data, []byte("\x1f\x8b"))

@@ -37,10 +37,13 @@ contract (as built)", "Update contract (as built)") and ADR 0002
 - Where a platform has no native source but the entry declares a WASM
   fallback, `install`/`update` download the bare `<tool>.wasm` asset
   from the `charlesroper/picrunch` release instead (native source wins
-  where present). A recorded `.wasm` module present in the tool
-  directory is picrunch-managed on `update` even when a native copy
-  resolves from the system `PATH` (the stock-`cjpeg` case); a recorded
-  native tool whose tool-dir file is gone stays `system-managed`.
+  where present). Single exception to the system-`PATH` rule: a
+  recorded `cjpeg.wasm` present in the tool directory is
+  picrunch-managed on `update` even when a stock `cjpeg` resolves from
+  the system `PATH`; every other tool resolved from PATH (including a
+  recorded `.wasm` tool whose effective resolution is the system copy,
+  and a recorded native tool whose tool-dir file is gone) stays
+  `system-managed`.
 
 ## Uninstall-shaped subcommand (`uninstall`)
 

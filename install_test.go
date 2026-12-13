@@ -488,16 +488,17 @@ func TestToolManagerWasmFallbackCrossPlatform(t *testing.T) {
 		wantAsset    string
 		wantFile     string
 		wantBody     string
+		wantVersion  string // picrunch release tag for .wasm cells; "" for unversioned native pngquant
 	}{
 		// No native prebuilt: WASM fallback (ADR 0001 absent cells).
-		{"linux", "arm64", "pngquant", "pngquant.wasm", "pngquant.wasm", fakeWasmBody},
-		{"linux", "arm64", "avifenc", "avifenc.wasm", "avifenc.wasm", fakeWasmBody},
-		{"linux", "arm64", "jpegtran", "jpegtran.wasm", "jpegtran.wasm", fakeWasmBody},
-		{"darwin", "amd64", "avifenc", "avifenc.wasm", "avifenc.wasm", fakeWasmBody},
-		{"windows", "amd64", "cjpeg", "cjpeg.wasm", "cjpeg.wasm", fakeWasmBody},
+		{"linux", "arm64", "pngquant", "pngquant.wasm", "pngquant.wasm", fakeWasmBody, "v2.0.0"},
+		{"linux", "arm64", "avifenc", "avifenc.wasm", "avifenc.wasm", fakeWasmBody, "v2.0.0"},
+		{"linux", "arm64", "jpegtran", "jpegtran.wasm", "jpegtran.wasm", fakeWasmBody, "v2.0.0"},
+		{"darwin", "amd64", "avifenc", "avifenc.wasm", "avifenc.wasm", fakeWasmBody, "v2.0.0"},
+		{"windows", "amd64", "cjpeg", "cjpeg.wasm", "cjpeg.wasm", fakeWasmBody, "v2.0.0"},
 		// Official native prebuilt exists: native still preferred.
-		{"linux", "amd64", "pngquant", "pngquant-linux.tar.bz2", "pngquant", "fake native pngquant\n"},
-		{"darwin", "amd64", "pngquant", "pngquant.tar.bz2", "pngquant", "fake native pngquant\n"},
+		{"linux", "amd64", "pngquant", "pngquant-linux.tar.bz2", "pngquant", "fake native pngquant\n", ""},
+		{"darwin", "amd64", "pngquant", "pngquant.tar.bz2", "pngquant", "fake native pngquant\n", ""},
 	}
 	for _, c := range cells {
 		dir := t.TempDir()
@@ -509,8 +510,8 @@ func TestToolManagerWasmFallbackCrossPlatform(t *testing.T) {
 			lookup:  missingLookup,
 		}, nil)
 		o := mgr.Install(c.tool)
-		if o.Status != "installed" || o.Asset != c.wantAsset || o.Version != "v2.0.0" && c.wantAsset == c.wantFile {
-			t.Fatalf("%s/%s %s: outcome=%+v, want installed asset=%s", c.goos, c.goarch, c.tool, o, c.wantAsset)
+		if o.Status != "installed" || o.Asset != c.wantAsset || o.Version != c.wantVersion {
+			t.Fatalf("%s/%s %s: outcome=%+v, want installed asset=%s version=%q", c.goos, c.goarch, c.tool, o, c.wantAsset, c.wantVersion)
 		}
 		if want := filepath.Join(dir, c.wantFile); o.Path != want {
 			t.Fatalf("%s/%s %s: path=%q, want %q", c.goos, c.goarch, c.tool, o.Path, want)
@@ -612,72 +613,49 @@ func TestUpdateRecordedCjpegWasmOverStockPath(t *testing.T) {
 	}
 }
 
-// TestUpdateRecordedWasmCrossPlatform is the in-process stock-override
-// cell for linux/arm64 (the PRoot platform with no native pngquant/
-// avifenc/cjpeg prebuilts): recorded .wasm modules update as current
-// even when the same tool names resolve from the system PATH.
-func TestUpdateRecordedWasmCrossPlatform(t *testing.T) {
+// TestUpdateRecordedCjpegWasmCrossPlatform is the in-process
+// stock-override cell for linux/arm64 and darwin/amd64: a recorded
+// cjpeg.wasm present in the tool directory updates as current even
+// when a stock cjpeg resolves from the system PATH — the single
+// exception to system-managed (ADR 0002). A recorded pngquant.wasm
+// over PATH, and a cjpeg.wasm module gone from disk, stay
+// system-managed.
+func TestUpdateRecordedCjpegWasmCrossPlatform(t *testing.T) {
 	t.Parallel()
 	srv := &fakeReleaseServer{}
 	ts := httptest.NewServer(srv.handler())
 	defer ts.Close()
 
-	dir := t.TempDir()
-	seedRecords(t, dir, map[string]installedRecord{
-		"pngquant": {Version: "v2.0.0", Asset: "pngquant.wasm", InstalledAt: "2026-01-01T00:00:00Z", Files: []string{"pngquant.wasm"}},
-		"cjpeg":    {Version: "v2.0.0", Asset: "cjpeg.wasm", InstalledAt: "2026-01-01T00:00:00Z", Files: []string{"cjpeg.wasm"}},
-	})
-	for _, f := range []string{"pngquant.wasm", "cjpeg.wasm"} {
-		if err := os.WriteFile(filepath.Join(dir, f), []byte(fakeWasmBody), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	records, err := loadInstallRecords(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	stockLookup := func(name string) (string, string) {
 		return "/usr/bin/" + name, toolSourceSystem
 	}
-	mgr := newToolManager(toolManagerOptions{dir: dir, goos: "linux", goarch: "arm64", apiBase: ts.URL, lookup: stockLookup}, records)
-	for _, tool := range []string{"pngquant", "cjpeg"} {
-		if o := mgr.Update(tool); o.Status != "current" || o.Version != "v2.0.0" {
-			t.Fatalf("%s update=%+v, want current v2.0.0 (recorded .wasm over stock PATH)", tool, o)
-		}
-	}
-}
-
-// TestToolManagerUninstallLegacyWasmRecord: a pre-file-tracking record
-// for a WASM fallback (no files list, a platform with no native source)
-// still removes the catalogued <tool>.wasm module on uninstall.
-func TestToolManagerUninstallLegacyWasmRecord(t *testing.T) {
-	t.Parallel()
-	cells := []struct{ goos, goarch, tool string }{
-		{"linux", "amd64", "cjpeg"},    // no native cjpeg anywhere
-		{"linux", "arm64", "pngquant"}, // no native pngquant on linux/arm64
-		{"darwin", "amd64", "avifenc"}, // no native avifenc on darwin/amd64
-	}
-	for _, c := range cells {
+	for _, plat := range [][2]string{{"linux", "arm64"}, {"darwin", "amd64"}} {
 		dir := t.TempDir()
-		mod := filepath.Join(dir, c.tool+".wasm")
-		if err := os.WriteFile(mod, []byte(fakeWasmBody), 0o755); err != nil {
+		seedRecords(t, dir, map[string]installedRecord{
+			"pngquant": {Version: "v2.0.0", Asset: "pngquant.wasm", InstalledAt: "2026-01-01T00:00:00Z", Files: []string{"pngquant.wasm"}},
+			"cjpeg":    {Version: "v2.0.0", Asset: "cjpeg.wasm", InstalledAt: "2026-01-01T00:00:00Z", Files: []string{"cjpeg.wasm"}},
+		})
+		for _, f := range []string{"pngquant.wasm", "cjpeg.wasm"} {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(fakeWasmBody), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		records, err := loadInstallRecords(dir)
+		if err != nil {
 			t.Fatal(err)
 		}
-		records := map[string]installRecord{
-			c.tool: {Version: "v2.0.0", Asset: c.tool + ".wasm", InstalledAt: "2026-01-01T00:00:00Z"},
+		mgr := newToolManager(toolManagerOptions{dir: dir, goos: plat[0], goarch: plat[1], apiBase: ts.URL, lookup: stockLookup}, records)
+		if o := mgr.Update("cjpeg"); o.Status != "current" || o.Version != "v2.0.0" {
+			t.Fatalf("%s/%s cjpeg update=%+v, want current v2.0.0 (recorded cjpeg.wasm over stock PATH)", plat[0], plat[1], o)
 		}
-		if err := saveInstallRecords(dir, records); err != nil {
+		if o := mgr.Update("pngquant"); o.Status != "system-managed" {
+			t.Fatalf("%s/%s pngquant update=%+v, want system-managed (exception is cjpeg-only)", plat[0], plat[1], o)
+		}
+		if err := os.Remove(filepath.Join(dir, "cjpeg.wasm")); err != nil {
 			t.Fatal(err)
 		}
-		mgr := newToolManager(toolManagerOptions{dir: dir, goos: c.goos, goarch: c.goarch, lookup: missingLookup}, records)
-		if o := mgr.Uninstall(c.tool); o.Status != "uninstalled" {
-			t.Fatalf("%s/%s %s uninstall=%+v, want uninstalled", c.goos, c.goarch, c.tool, o)
-		}
-		if _, err := os.Stat(mod); !os.IsNotExist(err) {
-			t.Fatalf("%s/%s %s: %s left after uninstall (err=%v)", c.goos, c.goarch, c.tool, mod, err)
-		}
-		if onDisk, err := loadInstallRecords(dir); err != nil || len(onDisk) != 0 {
-			t.Fatalf("%s/%s %s: records=%+v err=%v, want empty", c.goos, c.goarch, c.tool, onDisk, err)
+		if o := mgr.Update("cjpeg"); o.Status != "system-managed" {
+			t.Fatalf("%s/%s cjpeg update without module=%+v, want system-managed", plat[0], plat[1], o)
 		}
 	}
 }

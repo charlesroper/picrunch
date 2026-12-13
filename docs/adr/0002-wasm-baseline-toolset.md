@@ -63,12 +63,12 @@ Ticket #19 wired the four published modules into the Catalogue:
   magic and returns the whole download as the single catalogued
   `.wasm` file. Version records carry the release tag, the `.wasm`
   asset name, and `files: ["<tool>.wasm"]` like any native install.
-- `update` manages a recorded `.wasm` module present in the tool
-  directory even when a native copy resolves from the system `PATH`
-  (the stock-`cjpeg` case in acceptance); an absent module, or a
-  recorded native tool gone from the tool directory, keeps the
-  existing `system-managed` behaviour. Legacy uninstall records
-  without `files` fall back to the recorded `.wasm` asset name.
+- `update` manages a recorded `cjpeg.wasm` module present in the tool
+  directory even when a stock `cjpeg` resolves from the system `PATH`
+  (decision 4's single exception, on the update side); an absent
+  module, any other tool resolving from PATH, or a recorded native
+  tool gone from the tool directory keeps the existing
+  `system-managed` behaviour.
 - Offline tests cover the cells through the fake release server
   (`linux/arm64` pngquant/avifenc, `darwin/amd64` avifenc wasm with
   pngquant native, `windows/amd64` cjpeg wasm, native-over-WASM
