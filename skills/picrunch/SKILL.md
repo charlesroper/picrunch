@@ -48,7 +48,7 @@ Run `<picrunch> doctor`. It prints JSON with `version`, `os`, `arch`, `cores`, `
 
 | Tool | Used for |
 | --- | --- |
-| `pngquant` | PNG quantiser; exit 99 marks a Photographic PNG |
+| `pngquant` | PNG quantiser; exit 99 marks a Photographic PNG (a stricter 85–100 probe marks borderline PNGs, whose graphic and photographic Lanes race) |
 | `oxipng` | lossless PNG optimisation |
 | `ect` | lossless post-compression for PNG and JPEG |
 | `cwebp` | WebP encoding |
@@ -89,6 +89,7 @@ Supported inputs are `.png`, `.jpg`/`.jpeg`, `.gif`, `.svg` and `.ico`. A direct
 | Flag | Effect |
 | --- | --- |
 | `-dry-run` | report planned actions without encoding or writing files |
+| `-graphic` | treat PNGs as graphic (never photographic: no photo WebP or AVIF Variant) |
 | `-in-place` | write outputs alongside source files and overwrite originals when smaller |
 | `-jobs int` | parallel file workers (0 = auto based on CPU cores) |
 | `-lossless` | maximum lossless compression only (no lossy quantisation or lossy web outputs) |
@@ -96,6 +97,7 @@ Supported inputs are `.png`, `.jpg`/`.jpeg`, `.gif`, `.svg` and `.ico`. A direct
 | `-max-width int` | optional maximum width in pixels via vipsthumbnail (never upscales) |
 | `-out string` | output directory (ignored when `-in-place` is set) (default "./optimised") |
 | `-perceptual` | binary-search JPEG/WebP/AVIF quality using ssimulacra2 or dssim |
+| `-photographic` | treat PNGs as photographic (lossless PNG + lossy WebP/AVIF Variants; pngquant is not run) |
 | `-target float` | perceptual target (SSIMULACRA2 >= target, or DSSIM <= target if < 1) (default 82) |
 
 Pick the smallest mode that fits the request:
@@ -104,6 +106,7 @@ Pick the smallest mode that fits the request:
 - `-max`: slower and smaller, for final assets;
 - `-perceptual`: measured quality floor, combines with `-max`;
 - `-lossless`: no lossy step anywhere, still allows lossless Variants, combines with `-max` but not `-perceptual`.
+- `-photographic` / `-graphic`: force PNG classification for a run (photographic PNGs additionally arise from pngquant refusal or the borderline probe); the pair cannot be combined.
 
 ## Exit codes
 
