@@ -37,6 +37,8 @@ The skill tells an agent how to select the right binary and run it. From a termi
 <picrunch> -max -out ./optimised images/
 <picrunch> -perceptual -target 82 hero.jpg
 <picrunch> -lossless archive/
+<picrunch> -photographic hero.png
+<picrunch> -graphic icon.png
 <picrunch> -in-place assets/
 <picrunch> -dry-run assets/
 ```

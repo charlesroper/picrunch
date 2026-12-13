@@ -144,7 +144,7 @@ func handleICO(task fileTask) []OutputItem {
 		if srcPNG == "" {
 			continue
 		}
-		optPath, _, _ := optimisePNG(srcPNG, frameDir, task.cfg, task.reg, task.threads)
+		optPath, _, _ := optimisePNG(srcPNG, frameDir, task.cfg, task.reg, task.threads, false)
 		if optPath == "" {
 			continue
 		}
