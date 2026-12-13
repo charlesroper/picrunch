@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Closing a ticket: pass the checkbox gate in `docs/agents/issue-tracker.md` first. Issues are tracked in GitHub Issues for charlesroper/picrunch, via the `gh` CLI.
+Closing a ticket: pass the checkbox gate in `docs/agents/issue-tracker.md` first. Issues are tracked in GitHub Issues for charlesroper/picrunch, via the `gh` CLI. `implement next`: the frontier on the parent spec — open sub-issues with no open blockers, in map order; never the spec issue itself.
 
 ### Triage labels
 

@@ -16,6 +16,12 @@ jobs:
           # never compile picrunch, so this tracks the maintainer
           # toolchain rather than a compatibility floor.
           go-version-file: go.mod
+      # Workflow lint: a broken .github/workflows file otherwise surfaces
+      # only at dispatch/tag time. Version-pinned via the Go module proxy.
+      - name: Lint workflows
+        run: |
+          GOBIN="$RUNNER_TEMP/bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$RUNNER_TEMP/bin/actionlint"
       - name: Run make check
         run: make check
 
