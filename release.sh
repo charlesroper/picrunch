@@ -19,9 +19,9 @@ set -eu
 cd "$(dirname "$0")"
 SKILL_DIR=skills/picrunch
 
-if [ -n "$(git status --porcelain -- . ":(exclude)$SKILL_DIR")" ]; then
+if [ -n "$(git status --porcelain --untracked-files=no -- . ":(exclude)$SKILL_DIR")" ]; then
 	echo "release.sh: refusing to run on a dirty working tree; commit first" >&2
-	git status --short -- . ":(exclude)$SKILL_DIR" >&2
+	git status --short --untracked-files=no -- . ":(exclude)$SKILL_DIR" >&2
 	exit 1
 fi
 
