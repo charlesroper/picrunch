@@ -10,7 +10,7 @@ Default canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `read
 
 ### Domain docs
 
-Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`. Installer/update/uninstall/WASM tickets: read ADR 0001 (catalogue & as-built contracts) and ADR 0002 (WASM baseline & `uninstall`) before designing.
+Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`. Installer/update/uninstall/WASM tickets: read ADR 0001 (catalogue & as-built contracts), ADR 0002 (WASM baseline & `uninstall`) and ADR 0003 (pure-Go archive decompression) before designing.
 
 ### Spec
 
@@ -24,7 +24,7 @@ Parent spec snapshot (#1): `docs/picrunch-spec-issue.md`. If the snapshot and Gi
 - WASI module builds (pinned MozJPEG/pngquant/libavif+aom → `cjpeg.wasm`/`jpegtran.wasm`/`pngquant.wasm`/`avifenc.wasm` release assets + smoke; pngquant crates pinned in `.github/workflows/pngquant.Cargo.lock`): `.github/workflows/wasi.yml` (ADR 0002).
 - Format pipeline, collision preflight, Lane racing & commit rules: `pipeline.go`.
 - ICO framing: `ico.go`; perceptual search & presets: `perceptual.go`.
-- Installer/updater & frozen Catalogue: `toolmanager.go` — before changing install/update/uninstall behaviour, read the installer/update contracts in ADR 0001, the WASM fallback and uninstall contracts in ADR 0002, and `docs/agents/subcommand-conventions.md`.
+- Installer/updater & frozen Catalogue: `toolmanager.go` — before changing install/update/uninstall behaviour, read the installer/update contracts in ADR 0001, the WASM fallback and uninstall contracts in ADR 0002, pure-Go archive decompression in ADR 0003, and `docs/agents/subcommand-conventions.md`.
 - Tests: black-box harness in `blackbox_test.go` with fake tools in `testdata/fake/` (builds are content-hash cached, so batch targeted runs in one `-run 'A|B'`). Real-encoder integration: `realencoder_test.go`. Installer tests (`PICRUNCH_API_BASE`, live oxipng via `PICRUNCH_LIVE_INSTALL=1`): `install_test.go`.
 - Test parallelism: black-box/install/unit tests call `t.Parallel()`; do not parallelize `TestBlackBoxDoctorUsesToolDirOverride` (mutates `bin/` beside the shared cached binary), `TestLookToolNativeThenWasmPrecedence` (isolates `PATH` via `t.Setenv`), or the real-encoder suites.
 - Release: `./release.sh [version]` (contract in its header) builds the committed binaries in `skills/picrunch/`; regenerate them once after the session's last production Go source change, including code-review fixes, then commit `skills/picrunch/` as its own final commit (after review fixes), and run `picrunch-<os>-<arch>` for the host arch if checking `doctor` locally. Between releases, pass the currently stamped version (do not bump or tag unless asked to cut a release; when cutting one in `0.x`, bump patch for fixes and minor for new features). Tests: `release_test.go` behind build tag `release`; run `make check-release` locally.

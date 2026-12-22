@@ -25,3 +25,12 @@ Picrunch will add pure-Go archive decompression to `toolmanager.go` so official 
 - **ADR 0001 upgrade path taken**: This exercises ADR 0001's documented upgrade path ("add a decompressor and give those cells a source") while preserving `CGO_ENABLED=0` and ADR 0002's native-over-WASM rule.
 - **Smaller WASM scope**: `dssim.wasm` is now needed only on `linux/arm64`, and any future `cjxl.wasm` or `ssimulacra2.wasm` is needed only on macOS (`darwin/amd64` and `darwin/arm64`).
 - **Modest binary growth**: `ulikunitz/xz` adds ~150 KB to each committed release binary in `skills/picrunch/`, a small fraction of `wazero`'s footprint.
+
+## As built
+
+Ticket #22 implemented the decision above in `toolmanager.go`:
+
+- **Dependency added**: `github.com/ulikunitz/xz` `v0.5.18` (pure Go, zero transitive dependencies, BSD-3-Clause) is the sole new entry in `go.mod`.
+- **Formats added**: `.deb` (`ar` framing extracting `data.tar.xz` via `ulikunitz/xz`) and `.tar.lz` (lzip v1 member framing over `ulikunitz/xz/lzma`, supporting concatenated members and verifying CRC32, data size and member size trailers). Both reuse `readTarEntries`, preserving all path-traversal, symlink/hardlink and duplicate-entry guards.
+- **Native Catalogue cells wired**: `dssim` (`linux/amd64`), `cjxl` (`linux/amd64`, `linux/arm64`) and `ssimulacra2` (`linux/amd64`, `linux/arm64`). `magick` remains undownloadable on all platforms.
+- **Deflate64 `.zip` deferred**: No mature standalone pure-Go package met the dependency bar (the only zero-dependency candidate found, `github.com/saranrapjs/deflate64`, is an unproven 0-star repository from late 2026). `windows/amd64` `cjxl` and `ssimulacra2` remain on their Scoop/winget fallbacks.
