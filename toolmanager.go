@@ -1060,6 +1060,9 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 		if err := readTarEntries(xr, collect); err != nil {
 			return nil, err
 		}
+		if _, err := io.Copy(io.Discard, xr); err != nil {
+			return nil, fmt.Errorf("read archive %s: %v", asset, err)
+		}
 	default:
 		return nil, fmt.Errorf("unsupported archive format for %s (only zip, tar.gz, tar.bz2, tar.lz and deb can be extracted)", asset)
 	}

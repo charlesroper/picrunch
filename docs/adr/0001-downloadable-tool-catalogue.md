@@ -360,7 +360,9 @@ work consume one contract instead of re-deriving it from the code.
   unavailable with the fallback recorded above (magick on every
   platform, cjxl and ssimulacra2 on linux and windows, dssim on
   linux/amd64). Upgrade path: add a decompressor and give those cells
-  a source.
+  a source (taken for `.deb` and `.tar.lz` in ADR 0003,
+  `docs/adr/0003-pure-go-archive-decompression.md`, unlocking native
+  `dssim` on `linux/amd64` and `cjxl`/`ssimulacra2` on Linux).
 - **Version records.** Each successful install merges one entry into
   `installed.json` beside the tools, preserving existing entries:
   `{"version": "...", "asset": "...", "installed_at": "...", "files":
