@@ -35,17 +35,30 @@ Users should not have to compile missing core image encoders from source (notabl
 - **Stack size**: aom's speed-4 partition search traps out-of-bounds on the default wasm stack; `avifenc.wasm` links with `-Wl,-z,stack-size=16777216`. Check stack appetite when adding modules that use deep recursion or search.
 - **CI build workflow required**: A GitHub Actions workflow in `charlesroper/picrunch` must compile pinned upstream tags (`mozilla/mozjpeg`, `kornelski/pngquant`, `AOMediaCodec/libavif`) to `wasm32-wasip1` and publish reproducible release assets + checksums.
 
-## Follow-up WASM tools (deferred, add later on the same pipeline)
+## Follow-up WASM tools and exclusions
 
-Record these so future sessions do not lose track of them once the initial 4 tools are proven:
+Updated 2026-12-22 alongside ADR 0003 (`docs/adr/0003-pure-go-archive-decompression.md`), which covers archive-blocked Linux (and conditionally Windows) native prebuilts via pure-Go decompression.
 
-- `gifsicle` (0/5 native prebuilts; small C codebase)
-- `dssim` (missing on `linux/amd64` and `linux/arm64`; Rust — unlocks `-perceptual` everywhere)
-- `ect` (missing on `linux/amd64` and `linux/arm64`; C++)
-- `cjxl` (no stdlib-extractable prebuilts; lossless JPEG XL Variant)
-- `avifdec` (missing on `linux/arm64` and `darwin/amd64`; needed for `-perceptual` AVIF)
-- `ssimulacra2` (no stdlib-extractable prebuilts)
-- `icotool` (0/5 native prebuilts; small C codebase)
+### Wave 2 WASM (planned next, same `wasi.yml` pipeline and `vX.Y.Z` Release)
+
+All four fit `wasm.go`'s existing mount and argv rules without runner changes:
+
+- `avifdec` (missing on `linux/arm64` and `darwin/amd64`): decoder-only `libavif` + `aom` build in a separate CMake build directory inside the existing `libavif` job, keeping `avifenc.wasm` lean and avoiding a `dav1d`/`meson` toolchain.
+- `dssim` (missing on `linux/arm64`; `linux/amd64` covered natively by ADR 0003): Rust `wasm32-wasip1` job.
+- `gifsicle` (0/5 native prebuilts): small C `wasi-sdk` job.
+- `icotool` (0/5 native prebuilts): small C `wasi-sdk` job reusing the setjmp-free `libpng` build pattern.
+
+### Deferred C++ WASM wave / spike
+
+- `ect` (missing on `linux/amd64` and `linux/arm64`; C++).
+- `cjxl` (missing on `darwin/amd64` and `darwin/arm64`; Linux and conditionally Windows covered natively by ADR 0003).
+- `ssimulacra2` (missing on `darwin/amd64` and `darwin/arm64`; Linux and conditionally Windows covered natively by ADR 0003).
+
+### Explicitly out of scope for WASM
+
+- `svgo` (Node.js/JavaScript – no C/Rust WASI build path; stays on `npm` / Homebrew fallback).
+- `vipsthumbnail` (`libvips` + GLib/pango/cairo – 38 companion DLLs on Windows; practically unbuildable for WASI Preview 1).
+- `magick` (ImageMagick – huge C codebase, only used as a fallback when `icotool` is missing; also excluded from ADR 0003's archive extractor).
 
 ## Catalogue WASM fallback wiring (as built)
 
