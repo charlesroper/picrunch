@@ -59,20 +59,20 @@ picrunch does not bundle the encoders. `picrunch doctor` reports each tool's pat
 | `avifdec` | `sudo apt install libavif-bin` | `brew install libavif` | `picrunch install avifdec` |
 | `cjpeg` | `picrunch install cjpeg` | `picrunch install cjpeg` | `picrunch install cjpeg` |
 | `jpegtran` | `picrunch install jpegtran` | `picrunch install jpegtran` | `picrunch install jpegtran` |
-| `cjxl` | `sudo apt install libjxl-tools` | `brew install jpeg-xl` | `scoop install libjxl` (or `winget install libjxl.libjxl`) |
+| `cjxl` | `picrunch install cjxl` | `brew install jpeg-xl` | `scoop install libjxl` (or `winget install libjxl.libjxl`) |
 | `vipsthumbnail` | `sudo apt install libvips-tools` | `brew install vips` | `picrunch install vipsthumbnail` |
 | `gifsicle` | `sudo apt install gifsicle` | `brew install gifsicle` | `scoop install gifsicle` |
 | `svgo` | `npm install -g svgo` | `brew install svgo` | `npm install -g svgo` |
-| `ssimulacra2` | source build\* | source build\* | `scoop install libjxl` (or `winget install libjxl.libjxl`) |
-| `dssim` | source build with cargo\* | `picrunch install dssim` | `picrunch install dssim` |
+| `ssimulacra2` | `picrunch install ssimulacra2` | source build\* | `scoop install libjxl` (or `winget install libjxl.libjxl`) |
+| `dssim` | `picrunch install dssim` (amd64; arm64 source build\*) | `picrunch install dssim` | `picrunch install dssim` |
 | `icotool` | `sudo apt install icoutils` | `brew install icoutils` | source build\* |
 | `magick` | `sudo apt install imagemagick` | `brew install imagemagick` | `scoop install imagemagick` (or `winget install ImageMagick.ImageMagick.Q16`) |
 
 \* Source-build instructions:
 
 - `ect`: `git clone --recursive https://github.com/fhanau/Efficient-Compression-Tool.git && mkdir build && cd build && cmake ../src && make` (requires nasm).
-- `ssimulacra2`: build from source per <https://github.com/cloudinary/ssimulacra2/blob/main/README.md>.
-- Linux `dssim`: `cargo` build from source per <https://github.com/kornelski/dssim/blob/main/README.md>.
+- `ssimulacra2` (macOS): build from source per <https://github.com/cloudinary/ssimulacra2/blob/main/README.md>.
+- `dssim` (`linux/arm64`): `cargo` build from source per <https://github.com/kornelski/dssim/blob/main/README.md>.
 - Windows `icotool`: build icoutils from source per <https://www.gnu.org/software/icoutils/>.
 
 The command on Linux assumes Debian/Ubuntu; use the equivalent package command on other distributions.

@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"compress/bzip2"
 	"compress/gzip"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"io/fs"
 	"net/http"
@@ -18,8 +20,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ulikunitz/xz"
+	"github.com/ulikunitz/xz/lzma"
 )
 
 // --- install and update subcommands -------------------------------------
@@ -30,13 +36,13 @@ import (
 // extractable prebuilt for this platform is reported unavailable with the
 // exact distro (or source-build) instruction to run by hand.
 //
-// shortcut: cells whose only archives are tar.xz, tar.lz, 7z,
-// deflate64-zip or .deb (magick everywhere, cjxl/ssimulacra2 on
-// linux/windows, dssim on linux/amd64) report unavailable with their
-// fallback command, because the standard library cannot read those
-// formats and spec #1 fixes the build as standard-library only. Upgrade
-// path: add a decompressor dependency and give those cells a source.
-// The mapping itself is frozen in docs/adr/0001-downloadable-tool-catalogue.md.
+// shortcut: magick remains undownloadable (distro fallback only — its
+// portable archives are ~40 MB and Windows uses .7z) and windows/amd64
+// cjxl/ssimulacra2 stay on Scoop/winget because no mature pure-Go
+// deflate64 package meets ADR 0003's dependency bar. Upgrade path:
+// add a qualifying deflate64 decompressor for Windows libjxl zips.
+// The mapping itself is frozen in docs/adr/0001-downloadable-tool-catalogue.md
+// and extended by docs/adr/0003-pure-go-archive-decompression.md.
 
 const (
 	apiBaseEnv       = "PICRUNCH_API_BASE"
@@ -205,6 +211,10 @@ var catalogue = map[string]catalogueEntry{
 		},
 	},
 	"cjxl": {
+		sources: map[string]installSource{
+			"linux/amd64": ghSource("libjxl/libjxl", "jxl-linux-x86_64-static.tar.lz", "cjxl"),
+			"linux/arm64": ghSource("libjxl/libjxl", "jxl-linux-aarch64-static.tar.lz", "cjxl"),
+		},
 		fallback: map[string]string{
 			"linux":   "sudo apt install libjxl-tools",
 			"darwin":  "brew install jpeg-xl",
@@ -235,6 +245,10 @@ var catalogue = map[string]catalogueEntry{
 		},
 	},
 	"ssimulacra2": {
+		sources: map[string]installSource{
+			"linux/amd64": ghSource("libjxl/libjxl", "jxl-linux-x86_64-static.tar.lz", "ssimulacra2"),
+			"linux/arm64": ghSource("libjxl/libjxl", "jxl-linux-aarch64-static.tar.lz", "ssimulacra2"),
+		},
 		fallback: map[string]string{
 			"linux":   "build from source per https://github.com/cloudinary/ssimulacra2/blob/main/README.md (no distro package)",
 			"darwin":  "build from source per https://github.com/cloudinary/ssimulacra2/blob/main/README.md (no distro package)",
@@ -243,6 +257,7 @@ var catalogue = map[string]catalogueEntry{
 	},
 	"dssim": {
 		sources: map[string]installSource{
+			"linux/amd64":   ghSource("kornelski/dssim", "dssim_{v}-1_amd64.deb", "dssim"),
 			"darwin/amd64":  ghSource("kornelski/dssim", "dssim-{v}.zip", "dssim"),
 			"darwin/arm64":  ghSource("kornelski/dssim", "dssim-{v}.zip", "dssim"),
 			"windows/amd64": ghSource("kornelski/dssim", "dssim-{v}.zip", "dssim.exe"),
@@ -947,10 +962,10 @@ func validateArchiveEntry(name string) (string, error) {
 	return clean, nil
 }
 
-// extractWanted reads an archive (zip, tar.gz or tar.bz2) fully in memory
-// and returns only the wanted basenames (plus binDir companions), keyed by
-// basename. Nothing is written here, so a rejected archive leaves the
-// tool directory untouched.
+// extractWanted reads an archive (zip, tar.gz, tar.bz2, tar.lz or .deb)
+// fully in memory and returns only the wanted basenames (plus binDir
+// companions), keyed by basename. Nothing is written here, so a rejected
+// archive leaves the tool directory untouched.
 func extractWanted(data []byte, asset string, src installSource) (map[string][]byte, error) {
 	wanted := map[string]bool{}
 	for _, f := range src.files {
@@ -980,6 +995,8 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 	isZip := bytes.HasPrefix(data, []byte("PK\x03\x04"))
 	isGzip := bytes.HasPrefix(data, []byte("\x1f\x8b"))
 	isBzip2 := bytes.HasPrefix(data, []byte("BZh"))
+	isLzip := bytes.HasPrefix(data, []byte("LZIP"))
+	isDeb := bytes.HasPrefix(data, []byte("!<arch>\n"))
 	switch {
 	case isZip:
 		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
@@ -1023,8 +1040,28 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 		if err := readTarEntries(bzip2.NewReader(bytes.NewReader(data)), collect); err != nil {
 			return nil, err
 		}
+	case isLzip:
+		lr := newLzipReader(data)
+		if err := readTarEntries(lr, collect); err != nil {
+			return nil, err
+		}
+		if _, err := io.Copy(io.Discard, lr); err != nil {
+			return nil, fmt.Errorf("read archive %s: %v", asset, err)
+		}
+	case isDeb:
+		member, err := findDebDataTarXZ(data)
+		if err != nil {
+			return nil, fmt.Errorf("read archive %s: %v", asset, err)
+		}
+		xr, err := xz.NewReader(bytes.NewReader(member))
+		if err != nil {
+			return nil, fmt.Errorf("read archive %s: %v", asset, err)
+		}
+		if err := readTarEntries(xr, collect); err != nil {
+			return nil, err
+		}
 	default:
-		return nil, fmt.Errorf("unsupported archive format for %s (only zip, tar.gz and tar.bz2 can be extracted)", asset)
+		return nil, fmt.Errorf("unsupported archive format for %s (only zip, tar.gz, tar.bz2, tar.lz and deb can be extracted)", asset)
 	}
 	for _, f := range src.files {
 		if _, ok := got[f]; !ok {
@@ -1032,6 +1069,179 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 		}
 	}
 	return got, nil
+}
+
+// findDebDataTarXZ locates data.tar.xz inside a Unix ar (.deb) archive.
+func findDebDataTarXZ(data []byte) ([]byte, error) {
+	const (
+		arMagic     = "!<arch>\n"
+		arHeaderLen = 60
+	)
+	if !bytes.HasPrefix(data, []byte(arMagic)) {
+		return nil, errors.New("missing ar magic")
+	}
+	pos := len(arMagic)
+	for pos < len(data) {
+		if pos+arHeaderLen > len(data) {
+			return nil, errors.New("truncated ar header")
+		}
+		hdr := data[pos : pos+arHeaderLen]
+		if hdr[58] != '`' || hdr[59] != '\n' {
+			return nil, errors.New("malformed ar header")
+		}
+		name := strings.TrimSuffix(strings.TrimRight(string(hdr[0:16]), " "), "/")
+		sizeStr := strings.TrimSpace(string(hdr[48:58]))
+		size, err := strconv.ParseInt(sizeStr, 10, 64)
+		if err != nil || size < 0 {
+			return nil, fmt.Errorf("invalid ar member size %q", sizeStr)
+		}
+		pos += arHeaderLen
+		if size > int64(len(data)-pos) {
+			return nil, fmt.Errorf("truncated ar member %q", name)
+		}
+		body := data[pos : pos+int(size)]
+		if name == "data.tar.xz" {
+			return body, nil
+		}
+		pos += int(size)
+		if size%2 == 1 {
+			pos++
+		}
+	}
+	return nil, errors.New("missing data.tar.xz member")
+}
+
+// lzipReader decodes one or more concatenated lzip v1 members by framing
+// each member's raw LZMA stream with a classic 13-byte header for
+// ulikunitz/xz/lzma and verifying its 20-byte trailer (CRC32, data size,
+// member size).
+type lzipReader struct {
+	data    []byte
+	pos     int
+	cur     *lzma.Reader
+	curPos  int
+	curCR   *countingByteReader
+	curCRC  uint32
+	curSize uint64
+}
+
+func newLzipReader(data []byte) *lzipReader {
+	return &lzipReader{data: data}
+}
+
+func (l *lzipReader) Read(p []byte) (int, error) {
+	const (
+		lzipMagic      = "LZIP"
+		lzipHeaderLen  = 6
+		lzipTrailerLen = 20
+		lzipMinDict    = 1 << 12
+		lzipMaxDict    = 1 << 29 // 512 MiB per lzip v1 spec
+		lzipLZMAProp   = 0x5d    // lc=3, lp=0, pb=2
+	)
+	for {
+		if l.cur == nil {
+			if l.pos == len(l.data) {
+				return 0, io.EOF
+			}
+			rem := l.data[l.pos:]
+			if len(rem) < lzipHeaderLen+lzipTrailerLen {
+				return 0, errors.New("truncated lzip member")
+			}
+			if string(rem[:4]) != lzipMagic {
+				return 0, errors.New("missing lzip magic")
+			}
+			if rem[4] != 1 {
+				return 0, fmt.Errorf("unsupported lzip version %d", rem[4])
+			}
+			ds := rem[5]
+			base := uint64(1) << (ds & 0x1f)
+			dictSize := base - (base/16)*uint64(ds>>5)
+			if dictSize < lzipMinDict || dictSize > lzipMaxDict {
+				return 0, fmt.Errorf("invalid lzip dictionary size %d", dictSize)
+			}
+			// Synthesise a classic 13-byte LZMA header with unknown size
+			// so lzma.Reader stops at the end-of-stream marker.
+			var hdr [lzma.HeaderLen]byte
+			hdr[0] = lzipLZMAProp
+			binary.LittleEndian.PutUint32(hdr[1:5], uint32(dictSize))
+			binary.LittleEndian.PutUint64(hdr[5:13], ^uint64(0))
+			l.curPos = l.pos
+			l.curCR = &countingByteReader{hdr: hdr[:], r: bytes.NewReader(rem[lzipHeaderLen:])}
+			lr, err := (lzma.ReaderConfig{DictCap: int(dictSize)}).NewReader(l.curCR)
+			if err != nil {
+				return 0, fmt.Errorf("lzip decode init: %v", err)
+			}
+			l.cur = lr
+			l.curCRC = 0
+			l.curSize = 0
+		}
+		n, err := l.cur.Read(p)
+		if n > 0 {
+			l.curCRC = crc32.Update(l.curCRC, crc32.IEEETable, p[:n])
+			l.curSize += uint64(n)
+		}
+		if err == io.EOF {
+			trailerStart := l.curPos + lzipHeaderLen + l.curCR.n
+			if trailerStart+lzipTrailerLen > len(l.data) {
+				return n, errors.New("truncated lzip trailer")
+			}
+			trailer := l.data[trailerStart : trailerStart+lzipTrailerLen]
+			wantCRC := binary.LittleEndian.Uint32(trailer[0:4])
+			wantSize := binary.LittleEndian.Uint64(trailer[4:12])
+			wantMember := binary.LittleEndian.Uint64(trailer[12:20])
+			gotMember := uint64(lzipHeaderLen + l.curCR.n + lzipTrailerLen)
+			if l.curCRC != wantCRC {
+				return n, fmt.Errorf("lzip crc32 mismatch: got %08x, want %08x", l.curCRC, wantCRC)
+			}
+			if l.curSize != wantSize {
+				return n, fmt.Errorf("lzip data size mismatch: got %d, want %d", l.curSize, wantSize)
+			}
+			if gotMember != wantMember {
+				return n, fmt.Errorf("lzip member size mismatch: got %d, want %d", gotMember, wantMember)
+			}
+			l.pos = trailerStart + lzipTrailerLen
+			l.cur = nil
+			l.curCR = nil
+			if n > 0 {
+				return n, nil
+			}
+			continue
+		}
+		return n, err
+	}
+}
+
+// countingByteReader serves hdr before r and counts only bytes consumed
+// from r, implementing io.ByteReader so lzma.Reader never buffers past the
+// end-of-stream marker.
+type countingByteReader struct {
+	hdr []byte
+	r   *bytes.Reader
+	n   int
+}
+
+func (c *countingByteReader) Read(p []byte) (int, error) {
+	if len(c.hdr) > 0 {
+		n := copy(p, c.hdr)
+		c.hdr = c.hdr[n:]
+		return n, nil
+	}
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+func (c *countingByteReader) ReadByte() (byte, error) {
+	if len(c.hdr) > 0 {
+		b := c.hdr[0]
+		c.hdr = c.hdr[1:]
+		return b, nil
+	}
+	b, err := c.r.ReadByte()
+	if err == nil {
+		c.n++
+	}
+	return b, err
 }
 
 func readTarEntries(r io.Reader, collect func(clean string, body []byte) error) error {

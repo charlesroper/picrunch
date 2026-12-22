@@ -9,7 +9,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"hash/crc32"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +24,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ulikunitz/xz"
+	"github.com/ulikunitz/xz/lzma"
 )
 
 // outcomeJSON mirrors the install report JSON contract.
@@ -1807,5 +1813,308 @@ func TestLiveInstallOxipng(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "oxipng") {
 		t.Fatalf("installed oxipng --version=%q, want it to name oxipng", out)
+	}
+}
+
+func makeTarBytes(t *testing.T, entries []tarTestEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, e := range entries {
+		tf := e.typeflag
+		if tf == 0 {
+			tf = tar.TypeReg
+		}
+		hdr := &tar.Header{Name: e.name, Mode: 0o755, Typeflag: tf, Linkname: e.linkname}
+		if tf == tar.TypeReg {
+			hdr.Size = int64(len(e.body))
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if tf == tar.TypeReg {
+			if _, err := tw.Write([]byte(e.body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+type tarTestEntry struct {
+	name     string
+	body     string
+	typeflag byte
+	linkname string
+}
+
+func makeArArchive(t *testing.T, members []archiveEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	buf.WriteString("!<arch>\n")
+	for _, m := range members {
+		fmt.Fprintf(&buf, "%-16s%-12d%-6d%-6d%-8o%-10d`\n", m.name, 0, 0, 0, 0o100644, len(m.body))
+		buf.WriteString(m.body)
+		if len(m.body)%2 == 1 {
+			buf.WriteByte('\n')
+		}
+	}
+	return buf.Bytes()
+}
+
+func makeDebArchive(t *testing.T, entries []tarTestEntry) []byte {
+	t.Helper()
+	var xzBuf bytes.Buffer
+	xw, err := xz.NewWriter(&xzBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := xw.Write(makeTarBytes(t, entries)); err != nil {
+		t.Fatal(err)
+	}
+	if err := xw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return makeArArchive(t, []archiveEntry{
+		{"debian-binary", "2.0\n"},
+		{"pad", "odd"}, // 3 bytes exercises even-offset padding before data.tar.xz
+		{"data.tar.xz", xzBuf.String()},
+	})
+}
+
+func makeLzipMember(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	const dictSize = 1 << 16 // 64 KiB -> lzip ds code 16
+	var lzmaBuf bytes.Buffer
+	lw, err := (lzma.WriterConfig{
+		Properties: &lzma.Properties{LC: 3, LP: 0, PB: 2},
+		DictCap:    dictSize,
+		EOSMarker:  true,
+	}).NewWriter(&lzmaBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lw.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := lw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	payload := lzmaBuf.Bytes()[lzma.HeaderLen:]
+	var out bytes.Buffer
+	out.WriteString("LZIP")
+	out.WriteByte(1)  // version
+	out.WriteByte(16) // 2^16 = 64 KiB dict
+	out.Write(payload)
+	var trailer [20]byte
+	binary.LittleEndian.PutUint32(trailer[0:4], crc32.ChecksumIEEE(raw))
+	binary.LittleEndian.PutUint64(trailer[4:12], uint64(len(raw)))
+	binary.LittleEndian.PutUint64(trailer[12:20], uint64(6+len(payload)+20))
+	out.Write(trailer[:])
+	return out.Bytes()
+}
+
+func makeLzipTarArchive(t *testing.T, entries []tarTestEntry) []byte {
+	t.Helper()
+	return makeLzipMember(t, makeTarBytes(t, entries))
+}
+
+func TestExtractWantedDebAndTarLzSafety(t *testing.T) {
+	t.Parallel()
+	debSrc := installSource{files: []string{"dssim"}}
+	deb := makeDebArchive(t, []tarTestEntry{
+		{name: "usr/bin/dssim", body: "fake dssim\n"},
+		{name: "usr/share/doc/dssim/README", body: "doc"},
+	})
+	got, err := extractWanted(deb, "dssim_3.4.0-1_amd64.deb", debSrc)
+	if err != nil {
+		t.Fatalf("extract .deb: %v", err)
+	}
+	if string(got["dssim"]) != "fake dssim\n" {
+		t.Fatalf("dssim=%q, want fake dssim", got["dssim"])
+	}
+
+	// .deb without data.tar.xz
+	noData := makeArArchive(t, []archiveEntry{{"debian-binary", "2.0\n"}})
+	if _, err := extractWanted(noData, "bad.deb", debSrc); err == nil || !strings.Contains(err.Error(), "data.tar.xz") {
+		t.Fatalf("missing data.tar.xz err=%v, want data.tar.xz error", err)
+	}
+	// .deb path escape, symlink, duplicate
+	if _, err := extractWanted(makeDebArchive(t, []tarTestEntry{
+		{name: "usr/bin/dssim", body: "ok"},
+		{name: "../evil", body: "evil"},
+	}), "esc.deb", debSrc); err == nil || !strings.Contains(err.Error(), "escapes") {
+		t.Fatalf("deb escape err=%v, want escape rejection", err)
+	}
+	if _, err := extractWanted(makeDebArchive(t, []tarTestEntry{
+		{name: "usr/bin/dssim", typeflag: tar.TypeSymlink, linkname: "/bin/sh"},
+	}), "sym.deb", debSrc); err == nil || !strings.Contains(err.Error(), "link") {
+		t.Fatalf("deb symlink err=%v, want link rejection", err)
+	}
+	if _, err := extractWanted(makeDebArchive(t, []tarTestEntry{
+		{name: "usr/bin/dssim", body: "one"},
+		{name: "opt/dssim", body: "two"},
+	}), "dup.deb", debSrc); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("deb duplicate err=%v, want duplicate rejection", err)
+	}
+
+	// .tar.lz single and multi-member
+	jxlSrc := installSource{files: []string{"cjxl"}}
+	tarBytes := makeTarBytes(t, []tarTestEntry{
+		{name: "tools/cjxl", body: "fake cjxl\n"},
+		{name: "tools/ssimulacra2", body: "fake ssimulacra2\n"},
+	})
+	singleLz := makeLzipMember(t, tarBytes)
+	got, err = extractWanted(singleLz, "jxl.tar.lz", jxlSrc)
+	if err != nil {
+		t.Fatalf("extract single-member .tar.lz: %v", err)
+	}
+	if string(got["cjxl"]) != "fake cjxl\n" {
+		t.Fatalf("cjxl=%q, want fake cjxl", got["cjxl"])
+	}
+	mid := len(tarBytes) / 2
+	multiLz := append(makeLzipMember(t, tarBytes[:mid]), makeLzipMember(t, tarBytes[mid:])...)
+	got, err = extractWanted(multiLz, "jxl.tar.lz", installSource{files: []string{"ssimulacra2"}})
+	if err != nil {
+		t.Fatalf("extract multi-member .tar.lz: %v", err)
+	}
+	if string(got["ssimulacra2"]) != "fake ssimulacra2\n" {
+		t.Fatalf("ssimulacra2=%q, want fake ssimulacra2", got["ssimulacra2"])
+	}
+
+	// .tar.lz corrupted CRC32
+	badCRC := append([]byte(nil), singleLz...)
+	badCRC[len(badCRC)-20] ^= 0xff
+	if _, err := extractWanted(badCRC, "bad.tar.lz", jxlSrc); err == nil || !strings.Contains(err.Error(), "crc32") {
+		t.Fatalf("bad crc err=%v, want crc32 mismatch", err)
+	}
+	// .tar.lz path escape, symlink, duplicate
+	if _, err := extractWanted(makeLzipTarArchive(t, []tarTestEntry{
+		{name: "tools/cjxl", body: "ok"},
+		{name: "../evil", body: "evil"},
+	}), "esc.tar.lz", jxlSrc); err == nil || !strings.Contains(err.Error(), "escapes") {
+		t.Fatalf("tar.lz escape err=%v, want escape rejection", err)
+	}
+	if _, err := extractWanted(makeLzipTarArchive(t, []tarTestEntry{
+		{name: "tools/cjxl", typeflag: tar.TypeSymlink, linkname: "/bin/sh"},
+	}), "sym.tar.lz", jxlSrc); err == nil || !strings.Contains(err.Error(), "link") {
+		t.Fatalf("tar.lz symlink err=%v, want link rejection", err)
+	}
+	if _, err := extractWanted(makeLzipTarArchive(t, []tarTestEntry{
+		{name: "tools/cjxl", body: "one"},
+		{name: "bin/cjxl", body: "two"},
+	}), "dup.tar.lz", jxlSrc); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("tar.lz duplicate err=%v, want duplicate rejection", err)
+	}
+}
+
+func TestToolManagerNativeArchiveCatalogueCrossPlatform(t *testing.T) {
+	t.Parallel()
+	dssimDeb := makeDebArchive(t, []tarTestEntry{{name: "usr/bin/dssim", body: "native dssim\n"}})
+	jxlLz := makeLzipTarArchive(t, []tarTestEntry{
+		{name: "tools/cjxl", body: "native cjxl\n"},
+		{name: "tools/ssimulacra2", body: "native ssimulacra2\n"},
+	})
+	dssimTag := "v3.4.0"
+	jxlTag := "v0.13.0"
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/kornelski/dssim/releases/latest":
+			v := strings.TrimPrefix(dssimTag, "v")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": dssimTag,
+				"assets": []map[string]any{{
+					"name":                 "dssim_" + v + "-1_amd64.deb",
+					"browser_download_url": "http://" + r.Host + "/dl/dssim.deb",
+				}},
+			})
+		case "/dl/dssim.deb":
+			_, _ = w.Write(dssimDeb)
+		case "/repos/libjxl/libjxl/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": jxlTag,
+				"assets": []map[string]any{
+					{"name": "jxl-linux-x86_64-static.tar.lz", "browser_download_url": "http://" + r.Host + "/dl/jxl.tar.lz"},
+					{"name": "jxl-linux-aarch64-static.tar.lz", "browser_download_url": "http://" + r.Host + "/dl/jxl.tar.lz"},
+				},
+			})
+		case "/dl/jxl.tar.lz":
+			_, _ = w.Write(jxlLz)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	cells := []struct {
+		goos, goarch string
+		tool         string
+		wantAsset    string
+		wantVer      string
+		wantBody     string
+	}{
+		{"linux", "amd64", "dssim", "dssim_3.4.0-1_amd64.deb", "v3.4.0", "native dssim\n"},
+		{"linux", "amd64", "cjxl", "jxl-linux-x86_64-static.tar.lz", "v0.13.0", "native cjxl\n"},
+		{"linux", "arm64", "cjxl", "jxl-linux-aarch64-static.tar.lz", "v0.13.0", "native cjxl\n"},
+		{"linux", "amd64", "ssimulacra2", "jxl-linux-x86_64-static.tar.lz", "v0.13.0", "native ssimulacra2\n"},
+		{"linux", "arm64", "ssimulacra2", "jxl-linux-aarch64-static.tar.lz", "v0.13.0", "native ssimulacra2\n"},
+	}
+	for _, c := range cells {
+		dir := t.TempDir()
+		mgr := newToolManager(toolManagerOptions{
+			dir: dir, goos: c.goos, goarch: c.goarch, apiBase: ts.URL, lookup: missingLookup,
+		}, nil)
+		o := mgr.Install(c.tool)
+		if o.Status != "installed" || o.Asset != c.wantAsset || o.Version != c.wantVer {
+			t.Fatalf("%s/%s %s install=%+v, want installed %s %s", c.goos, c.goarch, c.tool, o, c.wantVer, c.wantAsset)
+		}
+		if body, err := os.ReadFile(filepath.Join(dir, c.tool)); err != nil || string(body) != c.wantBody {
+			t.Fatalf("%s/%s %s body=%q err=%v", c.goos, c.goarch, c.tool, body, err)
+		}
+		if o := mgr.Update(c.tool); o.Status != "current" {
+			t.Fatalf("%s/%s %s update=%+v, want current", c.goos, c.goarch, c.tool, o)
+		}
+		if o := mgr.Uninstall(c.tool); o.Status != "uninstalled" {
+			t.Fatalf("%s/%s %s uninstall=%+v, want uninstalled", c.goos, c.goarch, c.tool, o)
+		}
+		assertAbsent(t, filepath.Join(dir, c.tool))
+	}
+
+	// Update replaces outdated .deb / .tar.lz installs.
+	dir := t.TempDir()
+	mgr := newToolManager(toolManagerOptions{dir: dir, goos: "linux", goarch: "amd64", apiBase: ts.URL, lookup: missingLookup}, nil)
+	if o := mgr.Install("dssim"); o.Status != "installed" {
+		t.Fatalf("install dssim=%+v", o)
+	}
+	dssimTag = "v3.4.1"
+	dssimDeb = makeDebArchive(t, []tarTestEntry{{name: "usr/bin/dssim", body: "updated dssim\n"}})
+	mgr2 := newToolManager(toolManagerOptions{dir: dir, goos: "linux", goarch: "amd64", apiBase: ts.URL, lookup: missingLookup}, mgr.records)
+	if o := mgr2.Update("dssim"); o.Status != "updated" || o.Version != "v3.4.1" || o.Asset != "dssim_3.4.1-1_amd64.deb" {
+		t.Fatalf("update dssim=%+v, want updated v3.4.1", o)
+	}
+	if body, err := os.ReadFile(filepath.Join(dir, "dssim")); err != nil || string(body) != "updated dssim\n" {
+		t.Fatalf("updated dssim body=%q err=%v", body, err)
+	}
+
+	// windows/amd64 cjxl and ssimulacra2 stay on Scoop/winget fallbacks (no deflate64 wired).
+	winMgr := newToolManager(toolManagerOptions{dir: t.TempDir(), goos: "windows", goarch: "amd64", apiBase: ts.URL, lookup: missingLookup}, nil)
+	for _, tool := range []string{"cjxl", "ssimulacra2"} {
+		if o := winMgr.Install(tool); o.Status != "unavailable" || !strings.Contains(o.Fallback, "scoop install libjxl") {
+			t.Fatalf("windows/amd64 %s=%+v, want unavailable with scoop fallback", tool, o)
+		}
+	}
+
+	// magick remains undownloadable on all five platforms.
+	for _, plat := range [][2]string{
+		{"linux", "amd64"}, {"linux", "arm64"}, {"windows", "amd64"}, {"darwin", "amd64"}, {"darwin", "arm64"},
+	} {
+		m := newToolManager(toolManagerOptions{dir: t.TempDir(), goos: plat[0], goarch: plat[1], apiBase: ts.URL, lookup: missingLookup}, nil)
+		if o := m.Install("magick"); o.Status != "unavailable" {
+			t.Fatalf("%s/%s magick=%+v, want unavailable", plat[0], plat[1], o)
+		}
 	}
 }
