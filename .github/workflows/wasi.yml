@@ -1073,7 +1073,7 @@ jobs:
             return buf;
           }
           EOF
-          "$sdk/bin/clang" --target=wasm32-wasip1 -O2 \
+          "$sdk/bin/clang" --target=wasm32-wasip1 -O2 -include string.h \
             -DHAVE_CONFIG_H -DPNG_SETJMP_NOT_SUPPORTED \
             -I"$compat" -I"$ico" -I"$ico/common" -I"$prefix/include" \
             "$ico/icotool/create.c" "$ico/icotool/extract.c" \
