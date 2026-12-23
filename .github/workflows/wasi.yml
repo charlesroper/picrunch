@@ -913,7 +913,10 @@ jobs:
             -DPNG_SHARED=OFF -DPNG_STATIC=ON -DPNG_TESTS=OFF -DPNG_TOOLS=OFF \
             -DPNG_HARDWARE_OPTIMIZATIONS=OFF \
             -DCMAKE_C_FLAGS=-DPNG_SETJMP_NOT_SUPPORTED
-          conf=$(find "$work/build-png" -name pnglibconf.h -print -quit)
+          # Generate pnglibconf.h first, then strip setjmp + simplified-API defines.
+          "$cmake" --build "$work/build-png" --target png_genfiles --parallel
+          conf="$work/build-png/pnglibconf.h"
+          test -f "$conf"
           sed -i 's/#define PNG_SETJMP_SUPPORTED//; s/#define PNG_SIMPLIFIED_READ_SUPPORTED//; s/#define PNG_SIMPLIFIED_WRITE_SUPPORTED//' "$conf"
           if grep -q 'PNG_SETJMP_SUPPORTED\|PNG_SIMPLIFIED_READ_SUPPORTED\|PNG_SIMPLIFIED_WRITE_SUPPORTED' "$conf"; then
             echo "assertion failed: icotool pnglibconf.h still claims setjmp" >&2
