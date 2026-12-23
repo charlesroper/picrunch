@@ -794,8 +794,7 @@ jobs:
           header = b"GIF89a" + struct.pack("<HHBBB", w, h, 0x80, 0, 0)
           gct = b"\xff\x00\x00\x00\x00\xff"
           img = b"\x2c" + struct.pack("<HHHHB", 0, 0, w, h, 0) + b"\x02"
-          # Clear code 4 + 1024 alternating literal symbols encoded as raw 3-bit codes? Simpler:
-          # use clear code before every 3 symbols so LZW output is valid and compressible.
+          # Reset LZW table every 3 symbols so output stays valid and compressible.
           bits, nbits, out = 0, 0, bytearray()
           def emit(code):
               global bits, nbits
@@ -941,9 +940,9 @@ jobs:
             exit 1
           fi
           # Minimal gnulib-free shims (avoids cross-compiling 2018 Gnulib probes).
-          cat > "$compat/config.h" <<'EOF'
+          cat > "$compat/config.h" <<EOF
           #define PACKAGE "icoutils"
-          #define VERSION "0.32.3"
+          #define VERSION "${ICOUTILS_VERSION}"
           #define PACKAGE_BUGREPORT "frank.blume@web.de"
           #define HAVE_CONFIG_H 1
           #define HAVE_PNG_H 1
