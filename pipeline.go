@@ -591,9 +591,13 @@ func handleGIF(task fileTask) []OutputItem {
 		out := filepath.Join(task.tmpDir, "opt.gif")
 		args := []string{"-O3"}
 		pipe := "gifsicle-O3"
-		if !task.cfg.Lossless {
-			args = append(args, "--lossy=30")
-			pipe = "gifsicle-O3-lossy30"
+		if !task.cfg.Lossless && task.cfg.GifLossy > 0 {
+			args = append(args, fmt.Sprintf("--lossy=%d", task.cfg.GifLossy))
+			pipe += fmt.Sprintf("-lossy%d", task.cfg.GifLossy)
+		}
+		if !task.cfg.Lossless && task.cfg.GifColors > 0 {
+			args = append(args, "--colors", strconv.Itoa(task.cfg.GifColors))
+			pipe += fmt.Sprintf("-c%d", task.cfg.GifColors)
 		}
 		args = append(args, "-o", out, task.workSrc)
 		if _, _, code, err := task.reg.Run(task.reg.Path(toolGifsicle), args...); err == nil && code == 0 {

@@ -21,7 +21,7 @@ The structured JSON report of a run, listing each source's outputs, their status
 _Avoid_: output file, log
 
 **Mode**:
-The operating preset of a run — fast, lossless, max, perceptual, or perceptual combined with max — selecting which **Lanes** run and their encoder settings.
+The operating preset of a run — fast, lossless, max, perceptual, or perceptual combined with max — selecting which **Lanes** run and their encoder settings. `-max` trades more time for smaller output without lowering perceptual quality.
 _Avoid_: configuration, settings
 
 **Photographic PNG**:
