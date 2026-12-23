@@ -2,12 +2,12 @@ name: WASI modules
 
 # Reproducible wasm32-wasip1 builds of pinned upstream encoders (ADR 0002),
 # published as checksummed assets on charlesroper/picrunch Releases for the
-# `install`/`update` WASM fallback. Three build jobs (MozJPEG, pngquant,
-# libavif/aom) each build, strip, smoke-test inside picrunch and upload a
-# workflow artifact; a smoke job then needs all three and re-checks the
-# four modules together inside picrunch, and the publish job (needing the
-# smoke job) aggregates their SHA-256 manifest and publishes to the
-# Release. Publishes on v* tag pushes and on manual dispatch from a tag
+# `install`/`update` WASM fallback. Six build jobs (MozJPEG, pngquant,
+# libavif/aom, dssim, gifsicle, icotool) each build, strip, smoke-test
+# inside picrunch and upload a workflow artifact; a smoke job then needs
+# all six and re-checks the eight modules together inside picrunch, and
+# the publish job (needing the smoke job) aggregates their SHA-256
+# manifest and publishes to the Release. Publishes on v* tag pushes and on manual dispatch from a tag
 # (or with a publish_tag input); dispatch from a branch builds and
 # smoke-tests only (the publish job is skipped). Every download
 # is SHA-256 verified against a pin below (aom's googlesource archive is
@@ -28,8 +28,8 @@ name: WASI modules
 # never-taken, longjmp becomes exit(1)). Valid-image behaviour and exit
 # codes are unchanged; only corrupt-input error recovery changes, from
 # unwinding to a non-zero guest exit, which picrunch already handles as a
-# failed Lane. aom is encoder-only (avifenc never decodes; a future
-# avifdec.wasm is a separate follow-up in ADR 0002).
+# failed Lane. avifenc.wasm stays encoder-only; avifdec.wasm is built as
+# a separate decoder-only target in the same job (ADR 0002).
 
 on:
   workflow_dispatch:
@@ -81,6 +81,13 @@ env:
   LIBJPEG_TURBO_SHA256: a7da42b640377c2a9a9665e2c4b0ea60cd5599afb48c2521e6df0c9dc9d15a25
   LIBARGPARSE_COMMIT: ee74d1b53bd680748af14e737378de57e2a0a954
   LIBARGPARSE_SHA256: 7727b0498851e5b6a6fcd734eb667a8a231897e2c86a357aec51cc0664813060
+  # Wave 2 WASI modules (ADR 0002): kornelski/dssim, kohler/gifsicle, GNU icoutils.
+  DSSIM_VERSION: "3.4.0"
+  DSSIM_SHA256: 5267e79f4604558d9f24ce02aa20597396a9b052d0ad1b2f8000d4d6bd162126
+  GIFSICLE_VERSION: v1.100
+  GIFSICLE_SHA256: ba8ca1ca01c1b3adf39457f612f7972971debfb86c038d92db316e106833185c
+  ICOUTILS_VERSION: "0.32.3"
+  ICOUTILS_SHA256: 17abe02d043a253b68b47e3af69c9fc755b895db68fdc8811786125df564c6e0
   # Fixed so any __DATE__/__TIME__ expansions cannot drift between rebuilds.
   SOURCE_DATE_EPOCH: "1660521600"
 
@@ -504,7 +511,37 @@ jobs:
           cp "$work/build/avifenc" "$work/dist/avifenc.wasm"
           "$sdk/bin/llvm-strip" "$work/dist/avifenc.wasm"
 
-      - name: Upload module as workflow artifact
+      - name: Build libavif (avifdec) WASI module
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          sdk="$work/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux"
+          cmake="$work/cmake-${CMAKE_VERSION}-linux-x86_64/bin/cmake"
+          av="$work/libavif-${LIBAVIF_VERSION#v}"
+          # Separate decoder-only build dir reusing the pinned, setjmp-patched
+          # sources so avifenc.wasm stays encoder-only and lean (ADR 0002).
+          "$cmake" -S "$av" -B "$work/build-dec" \
+            -DCMAKE_TOOLCHAIN_FILE="$sdk/share/cmake/wasi-sdk-p1.cmake" \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+            -DAVIF_BUILD_APPS=ON \
+            -DAVIF_CODEC_AOM=LOCAL -DAVIF_CODEC_AOM_ENCODE=OFF -DAVIF_CODEC_AOM_DECODE=ON \
+            -DAVIF_ZLIBPNG=LOCAL -DAVIF_JPEG=LOCAL -DAVIF_LIBYUV=OFF \
+            -DPNG_HARDWARE_OPTIMIZATIONS=OFF \
+            -DCONFIG_MULTITHREAD=0 -DAOM_TARGET_CPU=generic \
+            -DFETCHCONTENT_SOURCE_DIR_LIBAOM="$av/ext/aom" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,stack-size=16777216" \
+            -DCMAKE_C_FLAGS=-DPNG_SETJMP_NOT_SUPPORTED
+          conf=$(find "$work/build-dec" -name pnglibconf.h -print -quit)
+          sed -i 's/#define PNG_SETJMP_SUPPORTED//; s/#define PNG_SIMPLIFIED_READ_SUPPORTED//; s/#define PNG_SIMPLIFIED_WRITE_SUPPORTED//' "$conf"
+          if grep -q 'PNG_SETJMP_SUPPORTED\|PNG_SIMPLIFIED_READ_SUPPORTED\|PNG_SIMPLIFIED_WRITE_SUPPORTED' "$conf"; then
+            echo "assertion failed: generated avifdec pnglibconf.h still claims setjmp" >&2
+            exit 1
+          fi
+          "$cmake" --build "$work/build-dec" --target avifdec --parallel
+          cp "$work/build-dec/avifdec" "$work/dist/avifdec.wasm"
+          "$sdk/bin/llvm-strip" "$work/dist/avifdec.wasm"
+
+      - name: Upload modules as workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: avifenc-wasm
@@ -513,13 +550,14 @@ jobs:
       - name: Build picrunch for the smoke test
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/picrunch" .
 
-      - name: Smoke-test module inside picrunch
+      - name: Smoke-test modules inside picrunch
         run: |
           set -euo pipefail
           tools="$RUNNER_TEMP/wasm-tools" emptybin="$RUNNER_TEMP/empty-bin"
           home="$RUNNER_TEMP/wasm-home" work="$RUNNER_TEMP/smoke"
           mkdir -p "$tools" "$emptybin" "$home" "$work"
-          cp "$RUNNER_TEMP/wasi-build/dist/avifenc.wasm" "$tools/"
+          cp "$RUNNER_TEMP/wasi-build/dist/avifenc.wasm" \
+             "$RUNNER_TEMP/wasi-build/dist/avifdec.wasm" "$tools/"
           cp testdata/fixtures/photo.jpg "$work/photo.jpg"
           run_picrunch() {
             env PATH="$emptybin" PICRUNCH_BIN_DIR="$tools" \
@@ -529,7 +567,8 @@ jobs:
           import json, sys
           d = json.load(sys.stdin)
           assert d["tools"]["avifenc"]["source"] == "wasm", d["tools"]["avifenc"]
-          print("doctor: avifenc wasm source")'
+          assert d["tools"]["avifdec"]["source"] == "wasm", d["tools"]["avifdec"]
+          print("doctor: avifenc and avifdec wasm sources")'
           run_picrunch -out "$work/out" "$work/photo.jpg" > "$work/jpeg.json"
           python3 - "$work/jpeg.json" "$work/out/photo.avif" <<'PY'
           import json, sys
@@ -543,11 +582,547 @@ jobs:
           print("smoke: JPEG produced a valid smaller AVIF Variant via avifenc.wasm")
           PY
 
-  # Always-run gate (not publish-gated): all four modules together —
-  # pngquant.wasm refusing the Photographic PNG (exit 99) must trigger
-  # the photographic Lanes, whose AVIF Variant comes from avifenc.wasm.
+  dssim:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Download pinned toolchains and sources
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          mkdir -p "$work/dist"
+          fetch() { # fetch <file> <url> <sha256>
+            curl -fsSL -o "$work/$1" "$2"
+            echo "$3  $work/$1" | sha256sum -c -
+          }
+          fetch wasi-sdk.tar.gz \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/${WASI_SDK_RELEASE}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz" \
+            "$WASI_SDK_SHA256"
+          fetch rustup-init \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_INIT_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
+            "$RUSTUP_INIT_SHA256"
+          fetch dssim.tar.gz \
+            "https://github.com/kornelski/dssim/archive/refs/tags/${DSSIM_VERSION}.tar.gz" \
+            "$DSSIM_SHA256"
+          tar -xzf "$work/wasi-sdk.tar.gz" -C "$work"
+          tar -xzf "$work/dssim.tar.gz" -C "$work"
+          cp "$GITHUB_WORKSPACE/.github/workflows/dssim.Cargo.lock" "$work/dssim-${DSSIM_VERSION}/Cargo.lock"
+
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          export RUSTUP_HOME="$RUNNER_TEMP/rustup" CARGO_HOME="$RUNNER_TEMP/cargo"
+          chmod +x "$work/rustup-init"
+          "$work/rustup-init" -y --no-modify-path --profile minimal \
+            --default-toolchain "$RUST_TOOLCHAIN_VERSION"
+          "$CARGO_HOME/bin/rustup" target add wasm32-wasip1
+          "$CARGO_HOME/bin/rustc" --version
+
+      - name: Build dssim WASI module
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          sdk="$work/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux"
+          ds="$work/dssim-${DSSIM_VERSION}"
+          export RUSTUP_HOME="$RUNNER_TEMP/rustup" CARGO_HOME="$RUNNER_TEMP/cargo"
+          export PATH="$CARGO_HOME/bin:$PATH"
+          export CC_wasm32_wasip1="$sdk/bin/clang"
+          export CXX_wasm32_wasip1="$sdk/bin/clang++"
+          export AR_wasm32_wasip1="$sdk/bin/llvm-ar"
+          cd "$ds"
+          # Replace unconditional std::thread::scope in src/main.rs with
+          # sequential decoding (wazero has no WASI threads).
+          python3 - <<'PY'
+          p = "src/main.rs"
+          s = open(p).read()
+          start = s.index("    let (images_send, mut images_recv) = ordered_channel::bounded(2);")
+          end = s.index("\nfn write_ssim_maps(")
+          replacement = """    let mut attr = dssim::Dssim::new();
+              if map_output_file.is_some() {
+                  attr.set_save_ssim_maps(8);
+              }
+
+              let mut files_iter = files.into_iter().map(PathBuf::from);
+              let file1 = files_iter.next().ok_or("Can't load any images")?;
+              let original = dssim::load_image(&attr, &file1)
+                  .map_err(|e| format!("Can't load {}, because: {e}", file1.display()))?;
+
+              for file2 in files_iter {
+                  let modified = dssim::load_image(&attr, &file2)
+                      .map_err(|e| format!("Can't load {}, because: {e}", file2.display()))?;
+                  if original.width() != modified.width() || original.height() != modified.height() {
+                      return Err(format!("Image {} has a different size ({}x{}) than {} ({}x{})\\n",
+                          file2.display(), modified.width(), modified.height(),
+                          file1.display(), original.width(), original.height()).into());
+                  }
+
+                  let (dssim, ssim_maps) = attr.compare(&original, modified);
+
+                  println!("{dssim:.8}\\t{}", file2.display());
+
+                  if let Some(map_output_file) = map_output_file {
+                      write_ssim_maps(ssim_maps, map_output_file)?;
+                  }
+              }
+              Ok(())
+          }
+          """
+          open(p, "w").write(s[:start] + "\n".join(line[10:] if line.startswith("          ") else line for line in replacement.splitlines()) + "\n" + s[end:])
+          PY
+          if grep -q 'std::thread::scope' src/main.rs; then
+            echo "assertion failed: dssim src/main.rs still uses std::thread::scope" >&2
+            exit 1
+          fi
+          cargo build --release --target wasm32-wasip1 \
+            --no-default-features --features no-macos-vimage --locked
+          cp target/wasm32-wasip1/release/dssim.wasm "$work/dist/dssim.wasm"
+          "$sdk/bin/llvm-strip" "$work/dist/dssim.wasm"
+
+      - name: Upload module as workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dssim-wasm
+          path: ${{ runner.temp }}/wasi-build/dist
+
+      - name: Build picrunch for the smoke test
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/picrunch" .
+
+      - name: Smoke-test module inside picrunch
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/wasm-tools" emptybin="$RUNNER_TEMP/empty-bin"
+          home="$RUNNER_TEMP/wasm-home"
+          mkdir -p "$tools" "$emptybin" "$home"
+          cp "$RUNNER_TEMP/wasi-build/dist/dssim.wasm" "$tools/"
+          env PATH="$emptybin" PICRUNCH_BIN_DIR="$tools" \
+              XDG_CONFIG_HOME="$home/.config" "$RUNNER_TEMP/picrunch" doctor | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d["tools"]["dssim"]["source"] == "wasm", d["tools"]["dssim"]
+          print("doctor: dssim wasm source")'
+
+  gifsicle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Download pinned toolchains and sources
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          mkdir -p "$work/dist"
+          fetch() { # fetch <file> <url> <sha256>
+            curl -fsSL -o "$work/$1" "$2"
+            echo "$3  $work/$1" | sha256sum -c -
+          }
+          fetch wasi-sdk.tar.gz \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/${WASI_SDK_RELEASE}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz" \
+            "$WASI_SDK_SHA256"
+          fetch gifsicle.tar.gz \
+            "https://github.com/kohler/gifsicle/archive/refs/tags/${GIFSICLE_VERSION}.tar.gz" \
+            "$GIFSICLE_SHA256"
+          tar -xzf "$work/wasi-sdk.tar.gz" -C "$work"
+          tar -xzf "$work/gifsicle.tar.gz" -C "$work"
+
+      - name: Build gifsicle WASI module
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          sdk="$work/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux"
+          gs="$work/gifsicle-${GIFSICLE_VERSION#v}"
+          if ! command -v autoconf >/dev/null || ! command -v automake >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends autoconf automake
+          fi
+          cd "$gs"
+          # Stub pipe_color_transformer (uses popen/pclose/umask, unused by
+          # picrunch and absent in wasi-libc).
+          python3 - <<'PY'
+          p = "src/xform.c"
+          s = open(p).read()
+          sig = "pipe_color_transformer(Gif_Colormap *gfcm, void *thunk)\n{"
+          start = s.index(sig) + len(sig)
+          end = s.index("\n\n\nvoid\ncombine_crop", start)
+          stub = '\n  (void)gfcm;\n  (void)thunk;\n  error(1, "color transform unsupported in WASI");\n}'
+          open(p, "w").write(s[:start] + stub + s[end:])
+          PY
+          if grep -qE '\b(popen|pclose)\(' src/xform.c; then
+            echo "assertion failed: gifsicle src/xform.c still calls popen/pclose" >&2
+            exit 1
+          fi
+          ./bootstrap.sh
+          ./configure --host=wasm32-wasip1 \
+            --disable-threads --disable-simd --disable-gifview --disable-gifdiff \
+            CC="$sdk/bin/clang" AR="$sdk/bin/llvm-ar" RANLIB="$sdk/bin/llvm-ranlib" \
+            CFLAGS="-O2 -DNDEBUG"
+          make -j"$(nproc)" src/gifsicle
+          cp src/gifsicle "$work/dist/gifsicle.wasm"
+          "$sdk/bin/llvm-strip" "$work/dist/gifsicle.wasm"
+
+      - name: Upload module as workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gifsicle-wasm
+          path: ${{ runner.temp }}/wasi-build/dist
+
+      - name: Build picrunch for the smoke test
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/picrunch" .
+
+      - name: Smoke-test module inside picrunch
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/wasm-tools" emptybin="$RUNNER_TEMP/empty-bin"
+          home="$RUNNER_TEMP/wasm-home" work="$RUNNER_TEMP/smoke"
+          mkdir -p "$tools" "$emptybin" "$home" "$work"
+          cp "$RUNNER_TEMP/wasi-build/dist/gifsicle.wasm" "$tools/"
+          python3 - "$work/test.gif" <<'PY'
+          import struct, sys
+          # Valid 32x32 2-colour GIF with uncompressed LZW blocks so -O3 shrinks it.
+          w, h = 32, 32
+          header = b"GIF89a" + struct.pack("<HHBBB", w, h, 0x80, 0, 0)
+          gct = b"\xff\x00\x00\x00\x00\xff"
+          img = b"\x2c" + struct.pack("<HHHHB", 0, 0, w, h, 0) + b"\x02"
+          # Clear code 4 + 1024 alternating literal symbols encoded as raw 3-bit codes? Simpler:
+          # use clear code before every 3 symbols so LZW output is valid and compressible.
+          bits, nbits, out = 0, 0, bytearray()
+          def emit(code):
+              global bits, nbits
+              bits |= code << nbits
+              nbits += 3
+              while nbits >= 8:
+                  out.append(bits & 0xff)
+                  bits >>= 8
+                  nbits -= 8
+          emit(4)
+          for i in range(w * h):
+              emit((i // w) & 1)
+              if i % 3 == 2:
+                  emit(4)
+          emit(5)
+          if nbits:
+              out.append(bits & 0xff)
+          sub = bytearray()
+          for i in range(0, len(out), 255):
+              chunk = out[i:i+255]
+              sub.append(len(chunk))
+              sub.extend(chunk)
+          sub.append(0)
+          open(sys.argv[1], "wb").write(header + gct + img + sub + b"\x3b")
+          PY
+          run_picrunch() {
+            env PATH="$emptybin" PICRUNCH_BIN_DIR="$tools" \
+                XDG_CONFIG_HOME="$home/.config" "$RUNNER_TEMP/picrunch" "$@"
+          }
+          run_picrunch doctor | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d["tools"]["gifsicle"]["source"] == "wasm", d["tools"]["gifsicle"]
+          print("doctor: gifsicle wasm source")'
+          run_picrunch -out "$work/out-lossy" "$work/test.gif" > "$work/lossy.json"
+          run_picrunch -lossless -out "$work/out-lossless" "$work/test.gif" > "$work/lossless.json"
+          python3 - "$work/lossy.json" "$work/lossless.json" <<'PY'
+          import json, sys
+          def gif_out(p):
+              d = json.load(open(p))
+              assert d["ok"], d
+              item = d["items"][0]
+              out = next(o for o in item["outputs"] if o["format"] == "gif")
+              return item["bytes_in"], out
+          bi, out = gif_out(sys.argv[1])
+          assert out["pipeline"] == "gifsicle-O3-lossy30", out
+          assert out["status"] == "optimised" and out["bytes_out"] < bi, out
+          bi, out = gif_out(sys.argv[2])
+          assert out["pipeline"] == "gifsicle-O3", out
+          assert out["status"] == "optimised" and out["bytes_out"] < bi, out
+          print("smoke: gifsicle-O3-lossy30 and gifsicle-O3 both shrink GIF")
+          PY
+
+  icotool:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Download pinned toolchains and sources
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          mkdir -p "$work/dist"
+          fetch() { # fetch <file> <url> <sha256>
+            curl -fsSL -o "$work/$1" "$2"
+            echo "$3  $work/$1" | sha256sum -c -
+          }
+          fetch wasi-sdk.tar.gz \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/${WASI_SDK_RELEASE}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz" \
+            "$WASI_SDK_SHA256"
+          fetch cmake.tar.gz \
+            "https://cmake.org/files/v${CMAKE_VERSION%.*}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" \
+            "$CMAKE_SHA256"
+          fetch zlib.tar.gz \
+            "https://github.com/madler/zlib/archive/refs/tags/${ZLIB_VERSION}.tar.gz" \
+            "$ZLIB_SHA256"
+          fetch libpng.tar.gz \
+            "https://github.com/pnggroup/libpng/archive/refs/tags/${LIBPNG_VERSION}.tar.gz" \
+            "$LIBPNG_SHA256"
+          fetch icoutils.tar.bz2 \
+            "https://download-mirror.savannah.gnu.org/releases/icoutils/icoutils-${ICOUTILS_VERSION}.tar.bz2" \
+            "$ICOUTILS_SHA256"
+          tar -xzf "$work/wasi-sdk.tar.gz" -C "$work"
+          tar -xzf "$work/cmake.tar.gz" -C "$work"
+          tar -xzf "$work/zlib.tar.gz" -C "$work"
+          tar -xzf "$work/libpng.tar.gz" -C "$work"
+          tar -xjf "$work/icoutils.tar.bz2" -C "$work"
+
+      - name: Build zlib and setjmp-free libpng
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          sdk="$work/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux"
+          cmake="$work/cmake-${CMAKE_VERSION}-linux-x86_64/bin/cmake"
+          prefix="$work/prefix"
+          "$cmake" -S "$work/zlib-${ZLIB_VERSION#v}" -B "$work/build-zlib" \
+            -DCMAKE_TOOLCHAIN_FILE="$sdk/share/cmake/wasi-sdk-p1.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$prefix" \
+            -DZLIB_BUILD_EXAMPLES=OFF
+          "$cmake" --build "$work/build-zlib" --target zlibstatic --parallel
+          "$cmake" --install "$work/build-zlib"
+          "$cmake" -S "$work/libpng-${LIBPNG_VERSION#v}" -B "$work/build-png" \
+            -DCMAKE_TOOLCHAIN_FILE="$sdk/share/cmake/wasi-sdk-p1.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$prefix" \
+            -DZLIB_ROOT="$prefix" \
+            -DPNG_SHARED=OFF -DPNG_STATIC=ON -DPNG_TESTS=OFF -DPNG_TOOLS=OFF \
+            -DPNG_HARDWARE_OPTIMIZATIONS=OFF \
+            -DCMAKE_C_FLAGS=-DPNG_SETJMP_NOT_SUPPORTED
+          conf=$(find "$work/build-png" -name pnglibconf.h -print -quit)
+          sed -i 's/#define PNG_SETJMP_SUPPORTED//; s/#define PNG_SIMPLIFIED_READ_SUPPORTED//; s/#define PNG_SIMPLIFIED_WRITE_SUPPORTED//' "$conf"
+          if grep -q 'PNG_SETJMP_SUPPORTED\|PNG_SIMPLIFIED_READ_SUPPORTED\|PNG_SIMPLIFIED_WRITE_SUPPORTED' "$conf"; then
+            echo "assertion failed: icotool pnglibconf.h still claims setjmp" >&2
+            exit 1
+          fi
+          "$cmake" --build "$work/build-png" --target png_static --parallel
+          "$cmake" --install "$work/build-png"
+
+      - name: Build icotool WASI module
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wasi-build"
+          sdk="$work/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux"
+          prefix="$work/prefix"
+          ico="$work/icoutils-${ICOUTILS_VERSION}"
+          compat="$work/compat"
+          mkdir -p "$compat"
+          # Rewrite the single setjmp(png_jmpbuf(...)) guard in extract.c.
+          sed -i 's/if (setjmp(png_jmpbuf(png_ptr)))/if (0)/' "$ico/icotool/extract.c"
+          if grep -q 'setjmp(' "$ico"/icotool/*.c; then
+            echo "assertion failed: icotool still calls setjmp" >&2
+            exit 1
+          fi
+          # Minimal gnulib-free shims (avoids cross-compiling 2018 Gnulib probes).
+          cat > "$compat/config.h" <<'EOF'
+          #define PACKAGE "icoutils"
+          #define VERSION "0.32.3"
+          #define PACKAGE_BUGREPORT "frank.blume@web.de"
+          #define HAVE_CONFIG_H 1
+          #define HAVE_PNG_H 1
+          #define HAVE_DIRENT_H 1
+          #define HAVE_STDINT_H 1
+          #define HAVE_INTTYPES_H 1
+          #define HAVE_STRING_H 1
+          #define HAVE_STDLIB_H 1
+          #define HAVE_UNISTD_H 1
+          #define HAVE_SYS_STAT_H 1
+          #define HAVE_SYS_TYPES_H 1
+          #define STDC_HEADERS 1
+          EOF
+          echo '#define LOCALEDIR ""' > "$compat/configmake.h"
+          cat > "$compat/gettext.h" <<'EOF'
+          #ifndef PICRUNCH_GETTEXT_H
+          #define PICRUNCH_GETTEXT_H
+          #define _(s) (s)
+          #define N_(s) (s)
+          #endif
+          EOF
+          cat > "$compat/minmax.h" <<'EOF'
+          #ifndef PICRUNCH_MINMAX_H
+          #define PICRUNCH_MINMAX_H
+          #ifndef MIN
+          #define MIN(a, b) ((a) < (b) ? (a) : (b))
+          #endif
+          #ifndef MAX
+          #define MAX(a, b) ((a) > (b) ? (a) : (b))
+          #endif
+          #endif
+          EOF
+          cat > "$compat/progname.h" <<'EOF'
+          #ifndef PICRUNCH_PROGNAME_H
+          #define PICRUNCH_PROGNAME_H
+          extern const char *program_name;
+          void set_program_name(const char *argv0);
+          #endif
+          EOF
+          cat > "$compat/version-etc.h" <<'EOF'
+          #ifndef PICRUNCH_VERSION_ETC_H
+          #define PICRUNCH_VERSION_ETC_H
+          #include <stdio.h>
+          extern const char version_etc_copyright[];
+          void version_etc(FILE *stream, const char *command_name,
+                           const char *package, const char *version, ...);
+          #endif
+          EOF
+          cat > "$compat/xalloc.h" <<'EOF'
+          #ifndef PICRUNCH_XALLOC_H
+          #define PICRUNCH_XALLOC_H
+          #include <stddef.h>
+          void xalloc_die(void);
+          void *xmalloc(size_t s);
+          void *xzalloc(size_t s);
+          void *xrealloc(void *p, size_t s);
+          char *xstrdup(const char *s);
+          #endif
+          EOF
+          cat > "$compat/xvasprintf.h" <<'EOF'
+          #ifndef PICRUNCH_XVASPRINTF_H
+          #define PICRUNCH_XVASPRINTF_H
+          #include <stdarg.h>
+          char *xvasprintf(const char *fmt, va_list args);
+          char *xasprintf(const char *fmt, ...);
+          #endif
+          EOF
+          cat > "$compat/gnulib_stub.c" <<'EOF'
+          #include <stdarg.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include "progname.h"
+          #include "version-etc.h"
+          #include "xalloc.h"
+          #include "xvasprintf.h"
+
+          const char *program_name = "icotool";
+          void set_program_name(const char *argv0) {
+            if (argv0 && argv0[0]) program_name = argv0;
+          }
+          void version_etc(FILE *stream, const char *cmd, const char *pkg,
+                           const char *ver, ...) {
+            fprintf(stream, "%s (%s) %s\n", cmd ? cmd : pkg, pkg, ver);
+          }
+          void xalloc_die(void) {
+            fprintf(stderr, "memory exhausted\n");
+            exit(1);
+          }
+          void *xmalloc(size_t s) {
+            void *p = malloc(s ? s : 1);
+            if (!p) xalloc_die();
+            return p;
+          }
+          void *xzalloc(size_t s) {
+            void *p = calloc(1, s ? s : 1);
+            if (!p) xalloc_die();
+            return p;
+          }
+          void *xrealloc(void *p, size_t s) {
+            void *q = realloc(p, s ? s : 1);
+            if (!q) xalloc_die();
+            return q;
+          }
+          char *xstrdup(const char *s) {
+            size_t n = strlen(s) + 1;
+            char *p = xmalloc(n);
+            memcpy(p, s, n);
+            return p;
+          }
+          char *xvasprintf(const char *fmt, va_list args) {
+            va_list cp;
+            va_copy(cp, args);
+            int n = vsnprintf(NULL, 0, fmt, cp);
+            va_end(cp);
+            if (n < 0) xalloc_die();
+            char *buf = xmalloc((size_t)n + 1);
+            vsnprintf(buf, (size_t)n + 1, fmt, args);
+            return buf;
+          }
+          char *xasprintf(const char *fmt, ...) {
+            va_list args;
+            va_start(args, fmt);
+            char *buf = xvasprintf(fmt, args);
+            va_end(args);
+            return buf;
+          }
+          EOF
+          "$sdk/bin/clang" --target=wasm32-wasip1 -O2 \
+            -DHAVE_CONFIG_H -DPNG_SETJMP_NOT_SUPPORTED \
+            -I"$compat" -I"$ico" -I"$ico/common" -I"$prefix/include" \
+            "$ico/icotool/create.c" "$ico/icotool/extract.c" \
+            "$ico/icotool/main.c" "$ico/icotool/palette.c" \
+            "$ico/icotool/win32-endian.c" \
+            "$ico/common/error.c" "$ico/common/hmap.c" \
+            "$ico/common/intutil.c" "$ico/common/io-utils.c" \
+            "$ico/common/llist.c" "$ico/common/strbuf.c" \
+            "$ico/common/string-utils.c" "$ico/common/tmap.c" \
+            "$compat/gnulib_stub.c" \
+            "$prefix/lib/libpng16.a" "$prefix/lib/libz.a" \
+            -o "$work/dist/icotool.wasm"
+          "$sdk/bin/llvm-strip" "$work/dist/icotool.wasm"
+
+      - name: Upload module as workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: icotool-wasm
+          path: ${{ runner.temp }}/wasi-build/dist
+
+      - name: Build picrunch for the smoke test
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/picrunch" .
+
+      - name: Smoke-test module inside picrunch
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/wasm-tools" emptybin="$RUNNER_TEMP/empty-bin"
+          home="$RUNNER_TEMP/wasm-home" work="$RUNNER_TEMP/smoke"
+          mkdir -p "$tools" "$emptybin" "$home" "$work"
+          cp "$RUNNER_TEMP/wasi-build/dist/icotool.wasm" "$tools/"
+          cp testdata/fixtures/multi.ico "$work/multi.ico"
+          run_picrunch() {
+            env PATH="$emptybin" PICRUNCH_BIN_DIR="$tools" \
+                XDG_CONFIG_HOME="$home/.config" "$RUNNER_TEMP/picrunch" "$@"
+          }
+          run_picrunch doctor | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d["tools"]["icotool"]["source"] == "wasm", d["tools"]["icotool"]
+          print("doctor: icotool wasm source")'
+          run_picrunch -out "$work/out-ico" "$work/multi.ico" > "$work/ico.json"
+          python3 - "$work/ico.json" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          assert d["ok"], d
+          print("smoke: multi.ico processed cleanly with icotool.wasm")
+          PY
+
+  # Always-run gate (not publish-gated): all eight modules together —
+  # pngquant.wasm refusing the Photographic PNG (exit 99) triggers the
+  # photographic Lanes, whose AVIF Variant comes from avifenc.wasm;
+  # -perceptual exercises avifdec.wasm + dssim.wasm; multi.ico exercises
+  # icotool.wasm BMP/DIB frame extraction; test.gif exercises gifsicle.wasm.
   smoke:
-    needs: [mozjpeg, pngquant, avifenc]
+    needs: [mozjpeg, pngquant, avifenc, dssim, gifsicle, icotool]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -567,20 +1142,51 @@ jobs:
       - name: Build picrunch for the combined smoke test
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/picrunch" .
 
-      - name: Smoke-test all four modules inside picrunch
+      - name: Smoke-test all eight modules inside picrunch
         run: |
           set -euo pipefail
           tools="$RUNNER_TEMP/wasm-tools" emptybin="$RUNNER_TEMP/empty-bin"
           home="$RUNNER_TEMP/wasm-home" work="$RUNNER_TEMP/smoke"
           mkdir -p "$tools" "$emptybin" "$home" "$work"
-          # Guard the expected baseline set so a missing module fails
+          # Guard the expected module set so a missing module fails
           # here with its name, not as an opaque glob miss downstream.
-          for m in avifenc cjpeg jpegtran pngquant; do
+          for m in avifdec avifenc cjpeg dssim gifsicle icotool jpegtran pngquant; do
             test -f "$RUNNER_TEMP/artifacts/$m.wasm"
           done
           cp "$RUNNER_TEMP/artifacts/"*.wasm "$tools/"
           cp testdata/fixtures/flat.png testdata/fixtures/photographic.png \
-             testdata/fixtures/photo.jpg "$work/"
+             testdata/fixtures/photo.jpg testdata/fixtures/multi.ico "$work/"
+          python3 - "$work/test.gif" <<'PY'
+          import struct, sys
+          w, h = 32, 32
+          header = b"GIF89a" + struct.pack("<HHBBB", w, h, 0x80, 0, 0)
+          gct = b"\xff\x00\x00\x00\x00\xff"
+          img = b"\x2c" + struct.pack("<HHHHB", 0, 0, w, h, 0) + b"\x02"
+          bits, nbits, out = 0, 0, bytearray()
+          def emit(code):
+              global bits, nbits
+              bits |= code << nbits
+              nbits += 3
+              while nbits >= 8:
+                  out.append(bits & 0xff)
+                  bits >>= 8
+                  nbits -= 8
+          emit(4)
+          for i in range(w * h):
+              emit((i // w) & 1)
+              if i % 3 == 2:
+                  emit(4)
+          emit(5)
+          if nbits:
+              out.append(bits & 0xff)
+          sub = bytearray()
+          for i in range(0, len(out), 255):
+              chunk = out[i:i+255]
+              sub.append(len(chunk))
+              sub.extend(chunk)
+          sub.append(0)
+          open(sys.argv[1], "wb").write(header + gct + img + sub + b"\x3b")
+          PY
           run_picrunch() {
             env PATH="$emptybin" PICRUNCH_BIN_DIR="$tools" \
                 XDG_CONFIG_HOME="$home/.config" "$RUNNER_TEMP/picrunch" "$@"
@@ -588,10 +1194,10 @@ jobs:
           run_picrunch doctor | python3 -c '
           import json, sys
           d = json.load(sys.stdin)
-          for t in ("cjpeg", "jpegtran", "pngquant", "avifenc"):
+          for t in ("cjpeg", "jpegtran", "pngquant", "avifenc", "avifdec", "dssim", "gifsicle", "icotool"):
               assert d["tools"][t]["source"] == "wasm", (t, d["tools"][t])
           assert d["cjpeg_suitability"] == "suitable", d["cjpeg_suitability"]
-          print("doctor: all four wasm sources + suitable")'
+          print("doctor: all eight wasm sources + suitable")'
           run_picrunch -out "$work/out-flat" "$work/flat.png" > "$work/flat.json"
           run_picrunch -out "$work/out-photo" "$work/photographic.png" > "$work/photo.json"
           run_picrunch -out "$work/out-jpg" "$work/photo.jpg" > "$work/jpeg.json"
@@ -599,7 +1205,14 @@ jobs:
           # (pngquant --speed 1; avifenc -s 4).
           run_picrunch -max -out "$work/out-flatmax" "$work/flat.png" > "$work/flatmax.json"
           run_picrunch -max -out "$work/out-jpgmax" "$work/photo.jpg" > "$work/jpegmax.json"
-          python3 - "$work/flat.json" "$work/photo.json" "$work/jpeg.json" "$work/flatmax.json" "$work/jpegmax.json" "$work/out-photo/photographic.avif" "$work/out-jpg/photo.avif" "$work/out-jpgmax/photo.avif" <<'PY'
+          # Wave 2 exercises: gifsicle (-O3/--lossy=30), icotool (BMP/DIB
+          # frame extraction + pngquant repack), and -perceptual (avifenc +
+          # avifdec + dssim scoring on photographic.png).
+          run_picrunch -out "$work/out-gif" "$work/test.gif" > "$work/gif.json"
+          run_picrunch -lossless -out "$work/out-gifll" "$work/test.gif" > "$work/gifll.json"
+          run_picrunch -out "$work/out-ico" "$work/multi.ico" > "$work/ico.json"
+          run_picrunch -perceptual -out "$work/out-perc" "$work/photographic.png" > "$work/perc.json"
+          python3 - "$work/flat.json" "$work/photo.json" "$work/jpeg.json" "$work/flatmax.json" "$work/jpegmax.json" "$work/out-photo/photographic.avif" "$work/out-jpg/photo.avif" "$work/out-jpgmax/photo.avif" "$work/gif.json" "$work/gifll.json" "$work/ico.json" "$work/perc.json" <<'PY'
           import json, struct, sys
           def load(path):
               d = json.load(open(path))
@@ -648,11 +1261,27 @@ jobs:
           assert out["pipeline"].startswith("avifenc-cq") and out["pipeline"].endswith("-s4"), out
           assert out["status"] == "optimised" and out["bytes_out"] < item["bytes_in"], out
           check_avif(sys.argv[8])
-          print("smoke: pngquant, exit-99 photographic AVIF, MozJPEG+AVIF and -max arguments all pass together")
+          item = load(sys.argv[9])
+          out = out_of(item, "gif")
+          assert out["pipeline"] == "gifsicle-O3-lossy30" and out["status"] == "optimised", out
+          assert out["bytes_out"] < item["bytes_in"], out
+          item = load(sys.argv[10])
+          out = out_of(item, "gif")
+          assert out["pipeline"] == "gifsicle-O3" and out["status"] == "optimised", out
+          assert out["bytes_out"] < item["bytes_in"], out
+          item = load(sys.argv[11])
+          out = out_of(item, "ico")
+          assert out["pipeline"] == "ico-bmp-to-png+repack" and out["status"] == "optimised", out
+          assert out["bytes_out"] < item["bytes_in"], out
+          item = load(sys.argv[12])
+          out = out_of(item, "avif")
+          assert out["pipeline"].startswith("avifenc-cq") and out["status"] == "optimised", out
+          assert out["metric"] > 0, out
+          print("smoke: all eight modules (incl. gifsicle, icotool BMP/DIB, -perceptual avifdec+dssim) pass together")
           PY
 
   publish:
-    needs: [mozjpeg, pngquant, avifenc, smoke]
+    needs: [mozjpeg, pngquant, avifenc, dssim, gifsicle, icotool, smoke]
     if: ${{ github.event_name == 'push' || github.ref_type == 'tag' || inputs.publish_tag != '' }}
     runs-on: ubuntu-latest
     permissions:
@@ -700,7 +1329,10 @@ jobs:
           WASI Preview 1 fallback modules, built by the WASI workflow from pinned sources.
           - MozJPEG ${MOZJPEG_VERSION} (cjpeg.wasm, jpegtran.wasm): single-threaded wasm32-wasip1, SIMD off, stripped
           - pngquant ${PNGQUANT_VERSION} (pngquant.wasm, libimagequant ${LIBIMAGEQUANT_COMMIT}): Rust/C to wasm32-wasip1, stripped
-          - libavif ${LIBAVIF_VERSION} + aom ${AOM_VERSION} (avifenc.wasm): encoder-only, single-threaded generic aom, stripped
+          - libavif ${LIBAVIF_VERSION} + aom ${AOM_VERSION} (avifenc.wasm encoder-only, avifdec.wasm decoder-only): single-threaded generic aom, stripped
+          - dssim ${DSSIM_VERSION} (dssim.wasm): single-threaded Rust/C to wasm32-wasip1, stripped
+          - gifsicle ${GIFSICLE_VERSION} (gifsicle.wasm): single-threaded C to wasm32-wasip1, stripped
+          - icoutils ${ICOUTILS_VERSION} (icotool.wasm): setjmp-free libpng C build to wasm32-wasip1, stripped
           - wasi-sdk ${WASI_SDK_VERSION}, CMake ${CMAKE_VERSION}, Rust ${RUST_TOOLCHAIN_VERSION}
           Verify downloads with: sha256sum -c wasm-checksums.txt
           EOF
