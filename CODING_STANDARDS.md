@@ -18,9 +18,11 @@ only the judgement calls a reviewer must check.
   set `ok=false` and the exit code (2), never only log or be dropped;
   a new error branch in a handler needs a test that checks both.
 - **Docs follow behaviour in the same diff.** A change to flags, report
-  fields, statuses or exit codes updates `skills/picrunch/SKILL.md`,
-  `README.md` and the conventions doc together. The help-sync test
-  covers flags and exit codes only, not example output or wording.
+  fields, statuses or exit codes updates `skills/picrunch/SKILL.md` (the
+  canonical flag table) and the conventions doc together; update
+  `README.md` when its examples or narrative mention the changed
+  behaviour. The help-sync test covers flags and exit codes only, not
+  example output or wording.
   When a subcommand's behaviour changes, grep the verb (`install`,
   `update`, `uninstall`) across `docs/`, `SKILL.md` and `README.md`
   and account for every hit in the diff — the ADR 0001/0002 contract
