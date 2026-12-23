@@ -1,4 +1,4 @@
-![picrunch banner: a cartoon boy smashing a stack of images with a giant flaming mallet](assets/picrunch-banner.avif)
+[![picrunch banner: a cartoon boy smashing a stack of images with a giant flaming mallet](assets/picrunch-banner.avif)](https://raw.githubusercontent.com/charlesroper/picrunch/main/assets/picrunch-banner.avif)
 
 # picrunch
 
