@@ -961,6 +961,7 @@ jobs:
           cat > "$compat/gettext.h" <<'EOF'
           #ifndef PICRUNCH_GETTEXT_H
           #define PICRUNCH_GETTEXT_H
+          #define gettext(s) (s)
           #define _(s) (s)
           #define N_(s) (s)
           #endif
