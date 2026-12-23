@@ -2,7 +2,10 @@ package main
 
 import (
 	"fmt"
+	"image/jpeg"
+	"image/png"
 	"math"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -101,8 +104,8 @@ func (s *perceptualSession) mozjpegSpec() qualityLaneSpec {
 		hi:         92,
 		steps:      4,
 		presetQ:    80,
-		canDecode: func(reg *toolRegistry) bool {
-			return reg.Has(toolVipsthumbnail)
+		canDecode: func(*toolRegistry) bool {
+			return true
 		},
 		candName: func(q int) string { return fmt.Sprintf("jpg-q%d.jpg", q) },
 		decName:  func(q int) string { return fmt.Sprintf("jpg-q%d.png", q) },
@@ -199,7 +202,8 @@ func avifArgs(in, out, speed string, cq, threads int) []string {
 }
 
 func decodeToPNG(src, outPNG string, reg *toolRegistry) string {
-	if strings.EqualFold(filepath.Ext(src), ".png") {
+	ext := strings.ToLower(filepath.Ext(src))
+	if ext == ".png" {
 		return src
 	}
 	if reg.Has(toolVipsthumbnail) {
@@ -207,8 +211,38 @@ func decodeToPNG(src, outPNG string, reg *toolRegistry) string {
 			return outPNG
 		}
 	}
-	// shortcut: djpeg outputs PNM/BMP rather than PNG, so ssimulacra2/dssim needs vipsthumbnail for JPEG reference decoding.
+	if ext == ".jpg" || ext == ".jpeg" {
+		if decodeJPEGToPNG(src, outPNG) {
+			return outPNG
+		}
+	}
 	return ""
+}
+
+func decodeJPEGToPNG(src, outPNG string) bool {
+	in, err := os.Open(src)
+	if err != nil {
+		return false
+	}
+	defer in.Close()
+	img, err := jpeg.Decode(in)
+	if err != nil {
+		return false
+	}
+	out, err := os.Create(outPNG)
+	if err != nil {
+		return false
+	}
+	if err := png.Encode(out, img); err != nil {
+		_ = out.Close()
+		_ = os.Remove(outPNG)
+		return false
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(outPNG)
+		return false
+	}
+	return true
 }
 
 func searchPerceptual(lo, hi, steps int, cfg Config, reg *toolRegistry, refPNG string, encode func(q int) (candPath, decPNG string)) (string, int, float64, bool) {

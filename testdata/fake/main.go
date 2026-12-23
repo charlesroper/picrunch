@@ -24,9 +24,10 @@ import (
 )
 
 type result struct {
-	Size   *int64   `json:"size,omitempty"`
-	Exit   *int     `json:"exit,omitempty"`
-	Metric *float64 `json:"metric,omitempty"`
+	Size      *int64   `json:"size,omitempty"`
+	Exit      *int     `json:"exit,omitempty"`
+	Metric    *float64 `json:"metric,omitempty"`
+	CopyInput bool     `json:"copy_input,omitempty"`
 }
 
 type toolConfig struct {
@@ -81,7 +82,14 @@ func main() {
 		}
 	default:
 		if out != "" {
-			writeSized(out, inputPath(args), sizeFor(res, inputPath(args), extOf(out)))
+			in := inputPath(args)
+			if res.CopyInput && in != "" {
+				if b, err := os.ReadFile(in); err == nil {
+					_ = os.WriteFile(out, b, 0o644)
+					break
+				}
+			}
+			writeSized(out, in, sizeFor(res, in, extOf(out)))
 		}
 	}
 }
@@ -95,6 +103,9 @@ func merge(base, over result) result {
 	}
 	if over.Metric != nil {
 		base.Metric = over.Metric
+	}
+	if over.CopyInput {
+		base.CopyInput = true
 	}
 	return base
 }
