@@ -2067,6 +2067,105 @@ func TestBlackBoxGIFWebPVariantCommitRules(t *testing.T) {
 	}
 }
 
+func TestBlackBoxGifFlags(t *testing.T) {
+	t.Parallel()
+	makeGIF := func(t *testing.T, h *harness) string {
+		t.Helper()
+		src := filepath.Join(h.work, "anim.gif")
+		data := make([]byte, 1000)
+		copy(data, "GIF89a")
+		if err := os.WriteFile(src, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h.setFake("gifsicle", fakeCfg{fakeResult: fakeResult{Size: int64p(400)}})
+		h.setFake("gif2webp", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+		return src
+	}
+
+	cases := []struct {
+		name     string
+		flags    []string
+		wantPipe string
+		wantArgs []string
+		noArgs   []string
+	}{
+		{
+			name:     "custom lossy and colors",
+			flags:    []string{"-gif-lossy", "80", "-gif-colors", "128"},
+			wantPipe: "gifsicle-O3-lossy80-c128",
+			wantArgs: []string{"--lossy=80", "--colors\t128"},
+		},
+		{
+			name:     "lossy disabled",
+			flags:    []string{"-gif-lossy", "0"},
+			wantPipe: "gifsicle-O3",
+			noArgs:   []string{"--lossy", "--colors"},
+		},
+		{
+			name:     "colors only with lossy disabled",
+			flags:    []string{"-gif-lossy", "0", "-gif-colors", "64"},
+			wantPipe: "gifsicle-O3-c64",
+			wantArgs: []string{"--colors\t64"},
+			noArgs:   []string{"--lossy"},
+		},
+		{
+			name:     "lossless alone ignores default lossy",
+			flags:    []string{"-lossless"},
+			wantPipe: "gifsicle-O3",
+			noArgs:   []string{"--lossy", "--colors"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			src := makeGIF(t, h)
+			sum := h.runOK(append(tc.flags, src)...)
+			gifOut := findOutput(t, sum, "gif")
+			if gifOut.Pipeline != tc.wantPipe {
+				t.Fatalf("pipeline=%q, want %q", gifOut.Pipeline, tc.wantPipe)
+			}
+			log := fakeLog(t, h)
+			for _, want := range tc.wantArgs {
+				if !strings.Contains(log, want) {
+					t.Fatalf("fake log missing %q:\n%s", want, log)
+				}
+			}
+			for _, bad := range tc.noArgs {
+				if strings.Contains(log, bad) {
+					t.Fatalf("fake log unexpectedly contains %q:\n%s", bad, log)
+				}
+			}
+		})
+	}
+
+	errCases := []struct {
+		name  string
+		flags []string
+		want  string
+	}{
+		{"negative lossy", []string{"-gif-lossy", "-1"}, "-gif-lossy must be >= 0"},
+		{"colors too low", []string{"-gif-colors", "1"}, "-gif-colors must be 0"},
+		{"colors too high", []string{"-gif-colors", "257"}, "-gif-colors must be 0"},
+		{"lossless with lossy", []string{"-lossless", "-gif-lossy", "80"}, "cannot be combined"},
+		{"lossless with colors", []string{"-lossless", "-gif-colors", "128"}, "cannot be combined"},
+	}
+	for _, tc := range errCases {
+		t.Run("error/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			src := makeGIF(t, h)
+			_, stderr, code := h.run(append(tc.flags, src)...)
+			if code != 1 {
+				t.Fatalf("exit=%d, want 1; stderr=%q", code, stderr)
+			}
+			if !strings.Contains(stderr, tc.want) {
+				t.Fatalf("stderr=%q, want substring %q", stderr, tc.want)
+			}
+		})
+	}
+}
+
 // TestBlackBoxAVIFVariantCommitRules: AVIF commits only when strictly
 // smaller than both the source and any WebP candidate; skipped-larger-
 // than-webp is reported only when a WebP candidate exists, otherwise AVIF

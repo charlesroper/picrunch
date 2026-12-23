@@ -29,6 +29,8 @@ type Config struct {
 	DryRun       bool
 	Photographic bool
 	Graphic      bool
+	GifLossy     int
+	GifColors    int
 }
 
 type OutputItem struct {
@@ -82,6 +84,27 @@ func main() {
 	}
 	if cfg.Photographic && cfg.Graphic {
 		fmt.Fprintln(os.Stderr, "picrunch: -photographic and -graphic cannot be combined: they force opposite PNG classifications")
+		os.Exit(1)
+	}
+	if cfg.GifLossy < 0 {
+		fmt.Fprintln(os.Stderr, "picrunch: -gif-lossy must be >= 0")
+		os.Exit(1)
+	}
+	if cfg.GifColors != 0 && (cfg.GifColors < 2 || cfg.GifColors > 256) {
+		fmt.Fprintln(os.Stderr, "picrunch: -gif-colors must be 0 (unset) or between 2 and 256")
+		os.Exit(1)
+	}
+	var gifLossySet, gifColorsSet bool
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "gif-lossy":
+			gifLossySet = true
+		case "gif-colors":
+			gifColorsSet = true
+		}
+	})
+	if cfg.Lossless && ((gifLossySet && cfg.GifLossy > 0) || (gifColorsSet && cfg.GifColors > 0)) {
+		fmt.Fprintln(os.Stderr, "picrunch: -lossless cannot be combined with -gif-lossy or -gif-colors: -lossless guarantees no lossy encoding step runs")
 		os.Exit(1)
 	}
 	if cfg.InPath == "" {
@@ -230,6 +253,8 @@ Exit codes:
 	flag.BoolVar(&cfg.DryRun, "dry-run", false, "report planned actions without encoding or writing files")
 	flag.BoolVar(&cfg.Photographic, "photographic", false, "treat PNGs as photographic (lossless PNG + lossy WebP/AVIF Variants; pngquant is not run; ignored with -lossless)")
 	flag.BoolVar(&cfg.Graphic, "graphic", false, "treat PNGs as graphic (never photographic: no photo WebP or AVIF Variant; ignored with -lossless)")
+	flag.IntVar(&cfg.GifLossy, "gif-lossy", 30, "gifsicle --lossy level for GIFs (0 disables lossy; higher is smaller and lower quality)")
+	flag.IntVar(&cfg.GifColors, "gif-colors", 0, "gifsicle --colors palette cap for GIFs (0 keeps source palette, else 2..256)")
 	flag.Parse()
 	if flag.NArg() > 0 {
 		cfg.InPath = flag.Arg(0)

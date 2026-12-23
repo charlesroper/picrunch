@@ -89,6 +89,8 @@ Supported inputs are `.png`, `.jpg`/`.jpeg`, `.gif`, `.svg` and `.ico`. A direct
 | Flag | Effect |
 | --- | --- |
 | `-dry-run` | report planned actions without encoding or writing files |
+| `-gif-colors int` | gifsicle --colors palette cap for GIFs (0 keeps source palette, else 2..256) |
+| `-gif-lossy int` | gifsicle --lossy level for GIFs (0 disables lossy; higher is smaller and lower quality) (default 30) |
 | `-graphic` | treat PNGs as graphic (never photographic: no photo WebP or AVIF Variant; ignored with `-lossless`) |
 | `-in-place` | write outputs alongside source files and overwrite originals when smaller |
 | `-jobs int` | parallel file workers (0 = auto based on CPU cores) |
@@ -107,6 +109,7 @@ Pick the smallest mode that fits the request:
 - `-perceptual`: measured quality floor, combines with `-max`;
 - `-lossless`: no lossy step anywhere, still allows lossless Variants, combines with `-max` but not `-perceptual`.
 - `-photographic` / `-graphic`: force PNG classification for a run (photographic PNGs additionally arise from pngquant refusal or the borderline probe); the pair cannot be combined.
+- `-gif-lossy` / `-gif-colors`: tune `gifsicle` aggressiveness for `.gif` outputs when iterating by eye (for web delivery, the animated WebP Variant from `gif2webp -mixed` is usually a much larger size lever). Non-zero values cannot be combined with `-lossless`.
 
 ## Exit codes
 
