@@ -200,7 +200,7 @@ func (s *fakeReleaseServer) handler() http.Handler {
 				tag = "v2.0.0"
 			}
 			var assets []map[string]any
-			for _, tool := range []string{"cjpeg", "jpegtran", "pngquant", "avifenc"} {
+			for _, tool := range []string{"cjpeg", "jpegtran", "pngquant", "avifenc", "avifdec", "dssim", "gifsicle", "icotool"} {
 				assets = append(assets, map[string]any{
 					"name":                 tool + ".wasm",
 					"browser_download_url": "http://" + r.Host + "/dl/" + tool + ".wasm",
@@ -721,14 +721,14 @@ func TestInstallArchiveEscapeRejected(t *testing.T) {
 
 func TestInstallUnavailableReportsFallback(t *testing.T) {
 	t.Parallel()
-	// gifsicle has no downloadable source on any platform (native or
+	// magick has no downloadable source on any platform (native or
 	// WASM), so it stays the unavailable-with-fallback case everywhere.
-	tool, wantSubstr := "gifsicle", "sudo apt install gifsicle"
+	tool, wantSubstr := "magick", "sudo apt install imagemagick"
 	switch runtime.GOOS {
 	case "darwin":
-		wantSubstr = "brew install gifsicle"
+		wantSubstr = "brew install imagemagick"
 	case "windows":
-		wantSubstr = "scoop install gifsicle"
+		wantSubstr = "scoop install imagemagick"
 	}
 	srv := &fakeReleaseServer{}
 	ts := httptest.NewServer(srv.handler())
@@ -810,14 +810,14 @@ func TestInstallPartialContinuesAndPreservesRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// gifsicle first (unavailable on every platform): its outcome must
+	// magick first (unavailable on every platform): its outcome must
 	// not stop oxipng installing after it.
-	rep, _, code := runInstallCLI(t, dir, ts.URL, "", "install", "gifsicle", "oxipng")
+	rep, _, code := runInstallCLI(t, dir, ts.URL, "", "install", "magick", "oxipng")
 	if code != 2 {
-		t.Fatalf("exit=%d, want 2 (gifsicle unavailable, oxipng installed)\nreport=%+v", code, rep)
+		t.Fatalf("exit=%d, want 2 (magick unavailable, oxipng installed)\nreport=%+v", code, rep)
 	}
-	if o := findOutcome(t, rep, "gifsicle"); o.Status != "unavailable" {
-		t.Fatalf("gifsicle outcome=%+v, want unavailable", o)
+	if o := findOutcome(t, rep, "magick"); o.Status != "unavailable" {
+		t.Fatalf("magick outcome=%+v, want unavailable", o)
 	}
 	if o := findOutcome(t, rep, "oxipng"); o.Status != "installed" {
 		t.Fatalf("oxipng outcome=%+v, want installed despite earlier failure", o)
@@ -857,7 +857,7 @@ func TestInstallNoArgumentsWholeCatalogue(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "tools")
 	rep, stderr, code := runInstallCLI(t, dir, ts.URL, "", "install")
 	// Some catalogue tools are unavailable on every platform (svgo,
-	// gifsicle), so a whole-catalogue run is always partial.
+	// magick), so a whole-catalogue run is always partial.
 	if code != 2 {
 		t.Fatalf("exit=%d stderr=%q, want 2\nreport ok=%v tools=%+v", code, stderr, rep.OK, rep.Tools)
 	}
@@ -1991,6 +1991,20 @@ func TestExtractWantedDebAndTarLzSafety(t *testing.T) {
 	if _, err := extractWanted(badCRC, "bad.tar.lz", jxlSrc); err == nil || !strings.Contains(err.Error(), "crc32") {
 		t.Fatalf("bad crc err=%v, want crc32 mismatch", err)
 	}
+	// .tar.gz corrupted trailer checksum (must be caught by shared drain).
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	if _, err := gw.Write(tarBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	badGz := gzBuf.Bytes()
+	badGz[len(badGz)-8] ^= 0xff
+	if _, err := extractWanted(badGz, "bad.tar.gz", jxlSrc); err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("bad gzip trailer err=%v, want checksum error", err)
+	}
 	// .tar.lz path escape, symlink, duplicate
 	if _, err := extractWanted(makeLzipTarArchive(t, []tarTestEntry{
 		{name: "tools/cjxl", body: "ok"},
@@ -2115,6 +2129,166 @@ func TestToolManagerNativeArchiveCatalogueCrossPlatform(t *testing.T) {
 		m := newToolManager(toolManagerOptions{dir: t.TempDir(), goos: plat[0], goarch: plat[1], apiBase: ts.URL, lookup: missingLookup}, nil)
 		if o := m.Install("magick"); o.Status != "unavailable" {
 			t.Fatalf("%s/%s magick=%+v, want unavailable", plat[0], plat[1], o)
+		}
+	}
+}
+
+// TestToolManagerWave2WasmFallbackCrossPlatform covers install, update
+// (current and updated) and uninstall for the four Wave 2 WASM tools
+// (avifdec, dssim, gifsicle, icotool), verifying native-over-WASM
+// preference where a downloadable native prebuilt exists (ADR 0002, #25).
+func TestToolManagerWave2WasmFallbackCrossPlatform(t *testing.T) {
+	t.Parallel()
+	dssimDeb := makeDebArchive(t, []tarTestEntry{{name: "usr/bin/dssim", body: "native dssim\n"}})
+	makeZip := func(entries []archiveEntry) []byte {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for _, e := range entries {
+			w, err := zw.Create(e.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte(e.body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	avifZips := map[string][]byte{
+		"linux-artifacts.zip":   makeZip([]archiveEntry{{"avifdec", "native avifdec\n"}}),
+		"macOS-artifacts.zip":   makeZip([]archiveEntry{{"avifdec", "native avifdec\n"}}),
+		"windows-artifacts.zip": makeZip([]archiveEntry{{"avifdec.exe", "native avifdec\n"}}),
+	}
+	dssimZip := makeZip([]archiveEntry{{"mac/dssim", "native dssim\n"}, {"win/dssim.exe", "native dssim\n"}})
+	wasmTag := "v2.0.0"
+	wasmBody := fakeWasmBody
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/charlesroper/picrunch/releases/latest":
+			var assets []map[string]any
+			for _, tool := range []string{"avifdec", "dssim", "gifsicle", "icotool"} {
+				assets = append(assets, map[string]any{
+					"name":                 tool + ".wasm",
+					"browser_download_url": "http://" + r.Host + "/dl/" + tool + ".wasm",
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": wasmTag, "assets": assets})
+		case "/repos/AOMediaCodec/libavif/releases/latest":
+			var assets []map[string]any
+			for name := range avifZips {
+				assets = append(assets, map[string]any{
+					"name":                 name,
+					"browser_download_url": "http://" + r.Host + "/dl/" + name,
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v1.4.2", "assets": assets})
+		case "/repos/kornelski/dssim/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v3.4.0",
+				"assets": []map[string]any{
+					{"name": "dssim_3.4.0-1_amd64.deb", "browser_download_url": "http://" + r.Host + "/dl/dssim.deb"},
+					{"name": "dssim-3.4.0.zip", "browser_download_url": "http://" + r.Host + "/dl/dssim.zip"},
+				},
+			})
+		case "/dl/dssim.deb":
+			_, _ = w.Write(dssimDeb)
+		case "/dl/dssim.zip":
+			_, _ = w.Write(dssimZip)
+		default:
+			if name := strings.TrimPrefix(r.URL.Path, "/dl/"); strings.HasSuffix(name, ".wasm") {
+				_, _ = w.Write([]byte(wasmBody))
+				return
+			} else if body, ok := avifZips[name]; ok {
+				_, _ = w.Write(body)
+				return
+			}
+			http.NotFound(w, r)
+		}
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	cells := []struct {
+		goos, goarch string
+		tool         string
+		wantAsset    string
+		wantFile     string
+		wantVer      string
+		wantBody     string
+	}{
+		// avifdec: native on linux/amd64, darwin/arm64, windows/amd64; WASM on linux/arm64, darwin/amd64.
+		{"linux", "amd64", "avifdec", "linux-artifacts.zip", "avifdec", "v1.4.2", "native avifdec\n"},
+		{"darwin", "arm64", "avifdec", "macOS-artifacts.zip", "avifdec", "v1.4.2", "native avifdec\n"},
+		{"windows", "amd64", "avifdec", "windows-artifacts.zip", "avifdec.exe", "v1.4.2", "native avifdec\n"},
+		{"linux", "arm64", "avifdec", "avifdec.wasm", "avifdec.wasm", "v2.0.0", fakeWasmBody},
+		{"darwin", "amd64", "avifdec", "avifdec.wasm", "avifdec.wasm", "v2.0.0", fakeWasmBody},
+		// dssim: native on linux/amd64 (.deb), darwin/*, windows/amd64; WASM on linux/arm64.
+		{"linux", "amd64", "dssim", "dssim_3.4.0-1_amd64.deb", "dssim", "v3.4.0", "native dssim\n"},
+		{"darwin", "amd64", "dssim", "dssim-3.4.0.zip", "dssim", "v3.4.0", "native dssim\n"},
+		{"darwin", "arm64", "dssim", "dssim-3.4.0.zip", "dssim", "v3.4.0", "native dssim\n"},
+		{"windows", "amd64", "dssim", "dssim-3.4.0.zip", "dssim.exe", "v3.4.0", "native dssim\n"},
+		{"linux", "arm64", "dssim", "dssim.wasm", "dssim.wasm", "v2.0.0", fakeWasmBody},
+		// gifsicle: WASM on all five platforms.
+		{"linux", "amd64", "gifsicle", "gifsicle.wasm", "gifsicle.wasm", "v2.0.0", fakeWasmBody},
+		{"linux", "arm64", "gifsicle", "gifsicle.wasm", "gifsicle.wasm", "v2.0.0", fakeWasmBody},
+		{"darwin", "amd64", "gifsicle", "gifsicle.wasm", "gifsicle.wasm", "v2.0.0", fakeWasmBody},
+		{"darwin", "arm64", "gifsicle", "gifsicle.wasm", "gifsicle.wasm", "v2.0.0", fakeWasmBody},
+		{"windows", "amd64", "gifsicle", "gifsicle.wasm", "gifsicle.wasm", "v2.0.0", fakeWasmBody},
+		// icotool: WASM on all five platforms.
+		{"linux", "amd64", "icotool", "icotool.wasm", "icotool.wasm", "v2.0.0", fakeWasmBody},
+		{"linux", "arm64", "icotool", "icotool.wasm", "icotool.wasm", "v2.0.0", fakeWasmBody},
+		{"darwin", "amd64", "icotool", "icotool.wasm", "icotool.wasm", "v2.0.0", fakeWasmBody},
+		{"darwin", "arm64", "icotool", "icotool.wasm", "icotool.wasm", "v2.0.0", fakeWasmBody},
+		{"windows", "amd64", "icotool", "icotool.wasm", "icotool.wasm", "v2.0.0", fakeWasmBody},
+	}
+	for _, c := range cells {
+		dir := t.TempDir()
+		mgr := newToolManager(toolManagerOptions{
+			dir: dir, goos: c.goos, goarch: c.goarch, apiBase: ts.URL, lookup: missingLookup,
+		}, nil)
+		o := mgr.Install(c.tool)
+		if o.Status != "installed" || o.Asset != c.wantAsset || o.Version != c.wantVer {
+			t.Fatalf("%s/%s %s install=%+v, want installed %s %s", c.goos, c.goarch, c.tool, o, c.wantVer, c.wantAsset)
+		}
+		if body, err := os.ReadFile(filepath.Join(dir, c.wantFile)); err != nil || string(body) != c.wantBody {
+			t.Fatalf("%s/%s %s body=%q err=%v", c.goos, c.goarch, c.tool, body, err)
+		}
+		records, err := loadInstallRecords(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec := records[c.tool]; rec.Asset != c.wantAsset || !slices.Equal(rec.Files, []string{c.wantFile}) {
+			t.Fatalf("%s/%s %s record=%+v, want asset=%s files=[%s]", c.goos, c.goarch, c.tool, rec, c.wantAsset, c.wantFile)
+		}
+		if o := mgr.Update(c.tool); o.Status != "current" {
+			t.Fatalf("%s/%s %s update=%+v, want current", c.goos, c.goarch, c.tool, o)
+		}
+		if o := mgr.Uninstall(c.tool); o.Status != "uninstalled" {
+			t.Fatalf("%s/%s %s uninstall=%+v, want uninstalled", c.goos, c.goarch, c.tool, o)
+		}
+		assertAbsent(t, filepath.Join(dir, c.wantFile))
+	}
+
+	// Update replaces outdated Wave 2 WASM installs.
+	dir := t.TempDir()
+	mgr := newToolManager(toolManagerOptions{dir: dir, goos: "linux", goarch: "arm64", apiBase: ts.URL, lookup: missingLookup}, nil)
+	for _, tool := range []string{"avifdec", "dssim", "gifsicle", "icotool"} {
+		if o := mgr.Install(tool); o.Status != "installed" {
+			t.Fatalf("install %s=%+v", tool, o)
+		}
+	}
+	wasmTag = "v2.0.1"
+	wasmBody = "\x00asm updated wasm module\n"
+	mgr2 := newToolManager(toolManagerOptions{dir: dir, goos: "linux", goarch: "arm64", apiBase: ts.URL, lookup: missingLookup}, mgr.records)
+	for _, tool := range []string{"avifdec", "dssim", "gifsicle", "icotool"} {
+		if o := mgr2.Update(tool); o.Status != "updated" || o.Version != "v2.0.1" || o.Asset != tool+".wasm" {
+			t.Fatalf("update %s=%+v, want updated v2.0.1 %s.wasm", tool, o, tool)
+		}
+		if body, err := os.ReadFile(filepath.Join(dir, tool+".wasm")); err != nil || string(body) != wasmBody {
+			t.Fatalf("updated %s body=%q err=%v", tool, body, err)
 		}
 	}
 }

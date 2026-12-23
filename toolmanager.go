@@ -191,7 +191,7 @@ var catalogue = map[string]catalogueEntry{
 	"dwebp":    {sources: webpSources("dwebp"), fallback: webpFallback},
 	"gif2webp": {sources: webpSources("gif2webp"), fallback: webpFallback},
 	"avifenc":  {sources: avifSources("avifenc", "avifenc.exe"), wasm: wasmSource("avifenc"), fallback: avifFallback}, // no prebuilt on linux/arm64, darwin/amd64
-	"avifdec":  {sources: avifSources("avifdec", "avifdec.exe"), fallback: avifFallback},
+	"avifdec":  {sources: avifSources("avifdec", "avifdec.exe"), wasm: wasmSource("avifdec"), fallback: avifFallback}, // no prebuilt on linux/arm64, darwin/amd64
 	"cjpeg": {
 		wasm: wasmSource("cjpeg"), // MozJPEG publishes no prebuilt on any platform
 		fallback: map[string]string{
@@ -231,6 +231,7 @@ var catalogue = map[string]catalogueEntry{
 		},
 	},
 	"gifsicle": {
+		wasm: wasmSource("gifsicle"), // no official prebuilt on any platform
 		fallback: map[string]string{
 			"linux":   "sudo apt install gifsicle",
 			"darwin":  "brew install gifsicle",
@@ -262,11 +263,13 @@ var catalogue = map[string]catalogueEntry{
 			"darwin/arm64":  ghSource("kornelski/dssim", "dssim-{v}.zip", "dssim"),
 			"windows/amd64": ghSource("kornelski/dssim", "dssim-{v}.zip", "dssim.exe"),
 		},
+		wasm: wasmSource("dssim"), // linux/arm64 has no official prebuilt
 		fallback: map[string]string{
 			"linux": "build from source with cargo per https://github.com/kornelski/dssim/blob/main/README.md (no extractable prebuilt or distro package for this platform)",
 		},
 	},
 	"icotool": {
+		wasm: wasmSource("icotool"), // no official prebuilt on any platform
 		fallback: map[string]string{
 			"linux":   "sudo apt install icoutils",
 			"darwin":  "brew install icoutils",
@@ -997,6 +1000,7 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 	isBzip2 := bytes.HasPrefix(data, []byte("BZh"))
 	isLzip := bytes.HasPrefix(data, []byte("LZIP"))
 	isDeb := bytes.HasPrefix(data, []byte("!<arch>\n"))
+	var tarReader io.Reader
 	switch {
 	case isZip:
 		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
@@ -1033,21 +1037,11 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 			return nil, fmt.Errorf("read archive %s: %v", asset, err)
 		}
 		defer func() { _ = gr.Close() }()
-		if err := readTarEntries(gr, collect); err != nil {
-			return nil, err
-		}
+		tarReader = gr
 	case isBzip2:
-		if err := readTarEntries(bzip2.NewReader(bytes.NewReader(data)), collect); err != nil {
-			return nil, err
-		}
+		tarReader = bzip2.NewReader(bytes.NewReader(data))
 	case isLzip:
-		lr := newLzipReader(data)
-		if err := readTarEntries(lr, collect); err != nil {
-			return nil, err
-		}
-		if _, err := io.Copy(io.Discard, lr); err != nil {
-			return nil, fmt.Errorf("read archive %s: %v", asset, err)
-		}
+		tarReader = newLzipReader(data)
 	case isDeb:
 		member, err := findDebDataTarXZ(data)
 		if err != nil {
@@ -1057,14 +1051,17 @@ func extractWanted(data []byte, asset string, src installSource) (map[string][]b
 		if err != nil {
 			return nil, fmt.Errorf("read archive %s: %v", asset, err)
 		}
-		if err := readTarEntries(xr, collect); err != nil {
-			return nil, err
-		}
-		if _, err := io.Copy(io.Discard, xr); err != nil {
-			return nil, fmt.Errorf("read archive %s: %v", asset, err)
-		}
+		tarReader = xr
 	default:
 		return nil, fmt.Errorf("unsupported archive format for %s (only zip, tar.gz, tar.bz2, tar.lz and deb can be extracted)", asset)
+	}
+	if tarReader != nil {
+		if err := readTarEntries(tarReader, collect); err != nil {
+			return nil, err
+		}
+		if _, err := io.Copy(io.Discard, tarReader); err != nil {
+			return nil, fmt.Errorf("read archive %s: %v", asset, err)
+		}
 	}
 	for _, f := range src.files {
 		if _, ok := got[f]; !ok {

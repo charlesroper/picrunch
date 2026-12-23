@@ -47,7 +47,7 @@ Run `<picrunch> -h` for the complete reference. Exit codes are 0 (success), 1 (u
 
 ## Encoder tools
 
-picrunch does not bundle the encoders. `picrunch doctor` reports each tool's path and source, `picrunch install` downloads tools with an official prebuilt into the per-user tool directory without administrator rights, `picrunch update` refreshes recorded tools, and `picrunch uninstall <tool>...` (or `picrunch uninstall -all`) removes the files picrunch installed. Uninstall only touches recorded files in the tool directory; system-managed packages on `PATH` are never modified. Where a platform has no official native prebuilt but picrunch publishes a WASM fallback — `cjpeg` and `jpegtran` on every platform, `pngquant` on linux/arm64, `avifenc` on linux/arm64 and darwin/amd64 — install and update download the bare `<tool>.wasm` module from picrunch's GitHub releases instead, and native prebuilts remain preferred where they exist. Remaining tools without a downloadable source are reported as unavailable with the command below; picrunch never runs these commands and never prompts for a password.
+picrunch does not bundle the encoders. `picrunch doctor` reports each tool's path and source, `picrunch install` downloads tools with an official prebuilt into the per-user tool directory without administrator rights, `picrunch update` refreshes recorded tools, and `picrunch uninstall <tool>...` (or `picrunch uninstall -all`) removes the files picrunch installed. Uninstall only touches recorded files in the tool directory; system-managed packages on `PATH` are never modified. Where a platform has no official native prebuilt but picrunch publishes a WASM fallback — `cjpeg`, `jpegtran`, `gifsicle` and `icotool` on every platform, `pngquant` and `dssim` on linux/arm64, `avifenc` and `avifdec` on linux/arm64 and darwin/amd64 — install and update download the bare `<tool>.wasm` module from picrunch's GitHub releases instead, and native prebuilts remain preferred where they exist. Remaining tools without a downloadable source are reported as unavailable with the command below; picrunch never runs these commands and never prompts for a password.
 
 | Tool | Debian/Ubuntu | macOS (Homebrew) | Windows |
 | --- | --- | --- | --- |
@@ -56,24 +56,22 @@ picrunch does not bundle the encoders. `picrunch doctor` reports each tool's pat
 | `ect` | source build\* | `picrunch install ect` | `picrunch install ect` |
 | `cwebp`, `dwebp`, `gif2webp` | `sudo apt install webp` | `brew install webp` | `scoop install webp` |
 | `avifenc` | `picrunch install avifenc` | `picrunch install avifenc` | `picrunch install avifenc` |
-| `avifdec` | `sudo apt install libavif-bin` | `brew install libavif` | `picrunch install avifdec` |
+| `avifdec` | `picrunch install avifdec` | `picrunch install avifdec` | `picrunch install avifdec` |
 | `cjpeg` | `picrunch install cjpeg` | `picrunch install cjpeg` | `picrunch install cjpeg` |
 | `jpegtran` | `picrunch install jpegtran` | `picrunch install jpegtran` | `picrunch install jpegtran` |
 | `cjxl` | `picrunch install cjxl` | `brew install jpeg-xl` | `scoop install libjxl` (or `winget install libjxl.libjxl`) |
 | `vipsthumbnail` | `sudo apt install libvips-tools` | `brew install vips` | `picrunch install vipsthumbnail` |
-| `gifsicle` | `sudo apt install gifsicle` | `brew install gifsicle` | `scoop install gifsicle` |
+| `gifsicle` | `picrunch install gifsicle` | `picrunch install gifsicle` | `picrunch install gifsicle` |
 | `svgo` | `npm install -g svgo` | `brew install svgo` | `npm install -g svgo` |
 | `ssimulacra2` | `picrunch install ssimulacra2` | source build\* | `scoop install libjxl` (or `winget install libjxl.libjxl`) |
-| `dssim` | `picrunch install dssim` (amd64; arm64 source build\*) | `picrunch install dssim` | `picrunch install dssim` |
-| `icotool` | `sudo apt install icoutils` | `brew install icoutils` | source build\* |
+| `dssim` | `picrunch install dssim` | `picrunch install dssim` | `picrunch install dssim` |
+| `icotool` | `picrunch install icotool` | `picrunch install icotool` | `picrunch install icotool` |
 | `magick` | `sudo apt install imagemagick` | `brew install imagemagick` | `scoop install imagemagick` (or `winget install ImageMagick.ImageMagick.Q16`) |
 
 \* Source-build instructions:
 
 - `ect`: `git clone --recursive https://github.com/fhanau/Efficient-Compression-Tool.git && mkdir build && cd build && cmake ../src && make` (requires nasm).
 - `ssimulacra2` (macOS): build from source per <https://github.com/cloudinary/ssimulacra2/blob/main/README.md>.
-- `dssim` (`linux/arm64`): `cargo` build from source per <https://github.com/kornelski/dssim/blob/main/README.md>.
-- Windows `icotool`: build icoutils from source per <https://www.gnu.org/software/icoutils/>.
 
 The command on Linux assumes Debian/Ubuntu; use the equivalent package command on other distributions.
 
