@@ -767,7 +767,7 @@ jobs:
             --disable-threads --disable-simd --disable-gifview --disable-gifdiff \
             CC="$sdk/bin/clang" AR="$sdk/bin/llvm-ar" RANLIB="$sdk/bin/llvm-ranlib" \
             CFLAGS="-O2 -DNDEBUG"
-          make -j"$(nproc)" src/gifsicle
+          make -C src -j"$(nproc)" gifsicle
           cp src/gifsicle "$work/dist/gifsicle.wasm"
           "$sdk/bin/llvm-strip" "$work/dist/gifsicle.wasm"
 
@@ -902,7 +902,9 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="$prefix" \
             -DZLIB_BUILD_EXAMPLES=OFF
           "$cmake" --build "$work/build-zlib" --target zlibstatic --parallel
-          "$cmake" --install "$work/build-zlib"
+          mkdir -p "$prefix/lib" "$prefix/include"
+          cp "$work/build-zlib/libz.a" "$prefix/lib/"
+          cp "$work/zlib-${ZLIB_VERSION#v}/zlib.h" "$work/build-zlib/zconf.h" "$prefix/include/"
           "$cmake" -S "$work/libpng-${LIBPNG_VERSION#v}" -B "$work/build-png" \
             -DCMAKE_TOOLCHAIN_FILE="$sdk/share/cmake/wasi-sdk-p1.cmake" \
             -DCMAKE_BUILD_TYPE=Release \
