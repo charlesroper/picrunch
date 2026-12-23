@@ -156,7 +156,8 @@ Check the run in this order:
 3. `bytes_out_total` equals the sum of `bytes_out` over every output with status `optimised` or `skipped`.
 4. Output status is `optimised`, `skipped`, `skipped-larger-than-webp`, `dry-run`, or `error: <reason>`. A skipped Variant has `bytes_out` 0; a skipped same-format output is copied unchanged in separate-output mode and left alone with `-in-place`.
 5. `missing_tools` names absent encoders that affected this run: core tools, plus `cjxl` under `-lossless` and the metric tools under `-perceptual` when absent. Other optional gaps appear only in `doctor`; mention them but they are not a run failure.
-6. Confirm each written `target` exists and its byte size matches `bytes_out` (`stat -c %s`, `stat -f %z`, or PowerShell `(Get-Item <path>).Length`). Do not inspect pixels.
+6. `metric_tool` (when present) is `ssimulacra2` or `dssim`, naming the perceptual metric tool that scored the run; omitted unless `-perceptual` recorded a non-zero metric.
+7. Confirm each written `target` exists and its byte size matches `bytes_out` (`stat -c %s`, `stat -f %z`, or PowerShell `(Get-Item <path>).Length`). Do not inspect pixels.
 
 Summarise files processed, total bytes in and out, savings, written paths, each output's `pipeline` (and `metric_tool` when present in perceptual runs), and any errors or missing tools. Do not paste the whole Manifest unless asked.
 
