@@ -56,6 +56,7 @@ type Summary struct {
 	Files       int          `json:"files"`
 	BytesIn     int64        `json:"bytes_in_total"`
 	BytesOut    int64        `json:"bytes_out_total"`
+	MetricTool  string       `json:"metric_tool,omitempty"`
 	Items       []FileResult `json:"items"`
 	MissingNote []string     `json:"missing_tools,omitempty"`
 }
@@ -131,6 +132,9 @@ func main() {
 	}
 
 	sum := summarizeRun(modeName(cfg), workers, encThreads, results, missing, os.Stderr)
+	if cfg.Perceptual && hasMeasuredMetric(sum.Items) {
+		sum.MetricTool = metricToolName(reg)
+	}
 
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")

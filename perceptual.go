@@ -62,8 +62,29 @@ func (s *perceptualSession) hasTool(name string) bool {
 	return s.reg.Has(name)
 }
 
+func metricToolName(reg *toolRegistry) string {
+	if reg.Has(toolSsimulacra2) {
+		return toolSsimulacra2
+	}
+	if reg.Has(toolDssim) {
+		return toolDssim
+	}
+	return ""
+}
+
+func hasMeasuredMetric(items []FileResult) bool {
+	for _, r := range items {
+		for _, o := range r.Outputs {
+			if o.Metric != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *perceptualSession) hasMetricTool() bool {
-	return s.hasTool(toolSsimulacra2) || s.hasTool(toolDssim)
+	return metricToolName(s.reg) != ""
 }
 
 func (s *perceptualSession) encode(spec qualityLaneSpec) (candPath, pipe string, metric float64) {
@@ -246,11 +267,11 @@ func decodeJPEGToPNG(src, outPNG string) bool {
 }
 
 func searchPerceptual(lo, hi, steps int, cfg Config, reg *toolRegistry, refPNG string, encode func(q int) (candPath, decPNG string)) (string, int, float64, bool) {
-	if !reg.Has(toolSsimulacra2) && !reg.Has(toolDssim) {
+	metricTool := metricToolName(reg)
+	if metricTool == "" {
 		return "", 0, 0, false
 	}
-	// The guard above guarantees dssim is present when ssimulacra2 is not.
-	useDSSIM := !reg.Has(toolSsimulacra2)
+	useDSSIM := metricTool == toolDssim
 	target := cfg.Target
 	if useDSSIM && target >= 1.0 {
 		target = 0.005
@@ -260,14 +281,7 @@ func searchPerceptual(lo, hi, steps int, cfg Config, reg *toolRegistry, refPNG s
 		if cand == "" || dec == "" {
 			return "", 0, false
 		}
-		var stdout string
-		var code int
-		var err error
-		if useDSSIM {
-			stdout, _, code, err = reg.Run(reg.Path(toolDssim), refPNG, dec)
-		} else {
-			stdout, _, code, err = reg.Run(reg.Path(toolSsimulacra2), refPNG, dec)
-		}
+		stdout, _, code, err := reg.Run(reg.Path(metricTool), refPNG, dec)
 		if err != nil || code != 0 {
 			return "", 0, false
 		}

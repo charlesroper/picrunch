@@ -895,6 +895,9 @@ func TestBlackBoxPerceptualMetric(t *testing.T) {
 	if !sum.OK {
 		t.Fatalf("summary not ok: %+v", sum)
 	}
+	if sum.MetricTool != "ssimulacra2" {
+		t.Fatalf("metric_tool = %q, want ssimulacra2", sum.MetricTool)
+	}
 	jpgOut := findOutput(t, sum, "jpeg")
 	if jpgOut.Status != "optimised" || jpgOut.Metric != 90 {
 		t.Fatalf("jpeg output = %+v, want optimised with metric 90", jpgOut)
@@ -932,6 +935,9 @@ func TestBlackBoxPerceptualJPEGWithoutVipsthumbnail(t *testing.T) {
 	sum := h.runOK("-perceptual", src)
 	if !sum.OK {
 		t.Fatalf("summary not ok: %+v", sum)
+	}
+	if sum.MetricTool != "ssimulacra2" {
+		t.Fatalf("metric_tool = %q, want ssimulacra2", sum.MetricTool)
 	}
 	jpgOut := findOutput(t, sum, "jpeg")
 	if jpgOut.Status != "optimised" || jpgOut.Metric != 90 {
@@ -979,6 +985,9 @@ func TestBlackBoxPerceptualMetricToolFailureDegrades(t *testing.T) {
 	if !sum.OK {
 		t.Fatalf("summary not ok: %+v", sum)
 	}
+	if sum.MetricTool != "" {
+		t.Fatalf("metric_tool = %q, want empty when metric tool fails", sum.MetricTool)
+	}
 	jpgOut := findOutput(t, sum, "jpeg")
 	if jpgOut.Status != "optimised" || jpgOut.Metric != 0 {
 		t.Fatalf("jpeg output = %+v, want optimised without metric", jpgOut)
@@ -1012,6 +1021,9 @@ func TestBlackBoxPerceptualDSSIMMetric(t *testing.T) {
 	sum := h.runOK("-perceptual", src)
 	if !sum.OK {
 		t.Fatalf("summary not ok: %+v", sum)
+	}
+	if sum.MetricTool != "dssim" {
+		t.Fatalf("metric_tool = %q, want dssim", sum.MetricTool)
 	}
 	jpgOut := findOutput(t, sum, "jpeg")
 	if jpgOut.Status != "optimised" || jpgOut.Metric != 0.001 {

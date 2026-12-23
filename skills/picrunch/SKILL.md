@@ -158,7 +158,7 @@ Check the run in this order:
 5. `missing_tools` names absent encoders that affected this run: core tools, plus `cjxl` under `-lossless` and the metric tools under `-perceptual` when absent. Other optional gaps appear only in `doctor`; mention them but they are not a run failure.
 6. Confirm each written `target` exists and its byte size matches `bytes_out` (`stat -c %s`, `stat -f %z`, or PowerShell `(Get-Item <path>).Length`). Do not inspect pixels.
 
-Summarise files processed, total bytes in and out, savings, written paths, and any errors or missing tools. Do not paste the whole Manifest unless asked.
+Summarise files processed, total bytes in and out, savings, written paths, each output's `pipeline` (and `metric_tool` when present in perceptual runs), and any errors or missing tools. Do not paste the whole Manifest unless asked.
 
 ## Guardrails
 
