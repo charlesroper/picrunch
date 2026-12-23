@@ -1,3 +1,5 @@
+![picrunch banner: a cartoon boy smashing a stack of images with a giant flaming mallet](assets/picrunch-banner.avif)
+
 # picrunch
 
 picrunch is a local image optimiser for humans and coding agents. It takes PNG, JPEG, GIF, ICO and SVG inputs and writes an **Optimised output** in the same format only when strictly smaller, plus smaller WebP/AVIF **Variants** where the format allows. Every run prints one JSON **Manifest** on stdout and keeps diagnostics on stderr.
