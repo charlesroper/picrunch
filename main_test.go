@@ -4,6 +4,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -468,5 +473,115 @@ func TestToolManagerUninstallRemovesRecordedCompanions(t *testing.T) {
 	}
 	if onDisk, err := loadInstallRecords(dir); err != nil || len(onDisk) != 0 {
 		t.Fatalf("records on disk=%+v err=%v, want empty", onDisk, err)
+	}
+}
+
+func TestDecodeToPNGJPEGStdlibFallback(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	// Create a valid 8x6 sRGB JPEG fixture in dir.
+	jpgPath := filepath.Join(dir, "sample.jpg")
+	img := image.NewRGBA(image.Rect(0, 0, 8, 6))
+	for y := 0; y < 6; y++ {
+		for x := 0; x < 8; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x * 30), G: uint8(y * 40), B: 120, A: 255})
+		}
+	}
+	f, err := os.Create(jpgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jpeg.Encode(f, img, &jpeg.Options{Quality: 90}); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Without vipsthumbnail, decodeToPNG decodes JPEG to a valid PNG and mozjpegSpec allows search.
+	noVipsReg := newToolRegistry("", missingLookup, nil)
+	sess := newPerceptualSession(Config{Perceptual: true, Target: 82.0}, noVipsReg, jpgPath, dir)
+	if !sess.mozjpegSpec().canDecode(noVipsReg) {
+		t.Fatalf("mozjpegSpec().canDecode without vipsthumbnail = false, want true")
+	}
+	outNoVips := filepath.Join(dir, "no-vips.png")
+	if got := decodeToPNG(jpgPath, outNoVips, noVipsReg); got != outNoVips {
+		t.Fatalf("decodeToPNG without vipsthumbnail = %q, want %q", got, outNoVips)
+	}
+	decFile, err := os.Open(outNoVips)
+	if err != nil {
+		t.Fatalf("open decoded PNG: %v", err)
+	}
+	defer decFile.Close()
+	decoded, err := png.Decode(decFile)
+	if err != nil {
+		t.Fatalf("decode output PNG: %v", err)
+	}
+	if decoded.Bounds().Dx() != 8 || decoded.Bounds().Dy() != 6 {
+		t.Fatalf("decoded bounds = %v, want 8x6", decoded.Bounds())
+	}
+
+	// 2. With vipsthumbnail present and succeeding, vipsthumbnail is preferred.
+	vipsCalls := 0
+	vipsOKReg := newToolRegistry("", func(name string) (string, string) {
+		if name == toolVipsthumbnail {
+			return "/fake/" + name, "env-override"
+		}
+		return "", "missing"
+	}, func(name string, args ...string) (string, string, int, error) {
+		vipsCalls++
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "-o" {
+				_ = os.WriteFile(args[i+1], []byte("from-vips"), 0o644)
+			}
+		}
+		return "", "", 0, nil
+	})
+	outVips := filepath.Join(dir, "from-vips.png")
+	if got := decodeToPNG(jpgPath, outVips, vipsOKReg); got != outVips {
+		t.Fatalf("decodeToPNG with vipsthumbnail = %q, want %q", got, outVips)
+	}
+	if vipsCalls != 1 {
+		t.Fatalf("vipsthumbnail calls = %d, want 1", vipsCalls)
+	}
+	if b, err := os.ReadFile(outVips); err != nil || string(b) != "from-vips" {
+		t.Fatalf("vipsthumbnail output = %q err=%v, want from-vips", string(b), err)
+	}
+
+	// 3. When vipsthumbnail fails, decodeToPNG falls back to Go stdlib.
+	vipsFailReg := newToolRegistry("", func(name string) (string, string) {
+		if name == toolVipsthumbnail {
+			return "/fake/" + name, "env-override"
+		}
+		return "", "missing"
+	}, func(string, ...string) (string, string, int, error) {
+		return "", "boom", 1, errors.New("exit 1")
+	})
+	outFallback := filepath.Join(dir, "fallback.png")
+	if got := decodeToPNG(jpgPath, outFallback, vipsFailReg); got != outFallback {
+		t.Fatalf("decodeToPNG with failing vipsthumbnail = %q, want %q", got, outFallback)
+	}
+	fbFile, err := os.Open(outFallback)
+	if err != nil {
+		t.Fatalf("open fallback PNG: %v", err)
+	}
+	defer fbFile.Close()
+	if _, err := png.Decode(fbFile); err != nil {
+		t.Fatalf("decode fallback PNG: %v", err)
+	}
+
+	// 4. Corrupt JPEG returns "" and leaves no output file.
+	corruptPath := filepath.Join(dir, "corrupt.jpg")
+	if err := os.WriteFile(corruptPath, []byte("not a jpeg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outCorrupt := filepath.Join(dir, "corrupt.png")
+	if got := decodeToPNG(corruptPath, outCorrupt, noVipsReg); got != "" {
+		t.Fatalf("decodeToPNG on corrupt JPEG = %q, want empty", got)
+	}
+	if _, err := os.Stat(outCorrupt); !os.IsNotExist(err) {
+		t.Fatalf("corrupt JPEG output file exists (err=%v)", err)
 	}
 }

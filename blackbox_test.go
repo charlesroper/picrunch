@@ -160,9 +160,10 @@ func ensureBuilt(t *testing.T) (picrunch, fake string) {
 
 // fakeResult/fakeCfg mirror the JSON shape testdata/fake reads; keep in sync.
 type fakeResult struct {
-	Size   *int64   `json:"size,omitempty"`
-	Exit   *int     `json:"exit,omitempty"`
-	Metric *float64 `json:"metric,omitempty"`
+	Size      *int64   `json:"size,omitempty"`
+	Exit      *int     `json:"exit,omitempty"`
+	Metric    *float64 `json:"metric,omitempty"`
+	CopyInput bool     `json:"copy_input,omitempty"`
 }
 
 type fakeCfg struct {
@@ -257,6 +258,9 @@ func (h *harness) setFake(tool string, cfg fakeCfg) {
 	}
 	if cfg.Metric != nil {
 		cur.Metric = cfg.Metric
+	}
+	if cfg.CopyInput {
+		cur.CopyInput = true
 	}
 	if len(cfg.ByOutput) > 0 {
 		if cur.ByOutput == nil {
@@ -903,6 +907,60 @@ func TestBlackBoxPerceptualMetric(t *testing.T) {
 		if o.Status != "optimised" || o.Metric != 90 {
 			t.Fatalf("%s output = %+v, want optimised with metric 90", format, o)
 		}
+	}
+}
+
+func TestBlackBoxPerceptualJPEGWithoutVipsthumbnail(t *testing.T) {
+	t.Parallel()
+	var names []string
+	for _, name := range allToolNames() {
+		if name != "vipsthumbnail" {
+			names = append(names, name)
+		}
+	}
+	h := newHarness(t, names...)
+	src := h.copyFixture("photo.jpg")
+	srcSize := fixtureSize(t, src)
+
+	// Copy the valid input JPEG so Go's stdlib image/jpeg decoder can decode candidates.
+	h.setFake("cjpeg", fakeCfg{fakeResult: fakeResult{CopyInput: true}})
+	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize * 2 / 5)}})
+	h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize * 3 / 10)}})
+	h.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 5)}})
+	h.setFake("ssimulacra2", fakeCfg{fakeResult: fakeResult{Metric: floatp(90)}})
+
+	sum := h.runOK("-perceptual", src)
+	if !sum.OK {
+		t.Fatalf("summary not ok: %+v", sum)
+	}
+	jpgOut := findOutput(t, sum, "jpeg")
+	if jpgOut.Status != "optimised" || jpgOut.Metric != 90 {
+		t.Fatalf("jpeg output = %+v, want optimised with metric 90", jpgOut)
+	}
+	if !strings.Contains(jpgOut.Pipeline, "mozjpeg") {
+		t.Fatalf("jpeg pipeline %q, want perceptual mozjpeg lane", jpgOut.Pipeline)
+	}
+
+	// Corrupt JPEG input without vipsthumbnail falls back cleanly to preset quality.
+	h2 := newHarness(t, names...)
+	corrupt := filepath.Join(h2.work, "corrupt.jpg")
+	if err := os.WriteFile(corrupt, []byte("not a valid jpeg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	jpegPhotoFakes(h2, 1000)
+	h2.setFake("avifenc", fakeCfg{fakeResult: fakeResult{Size: int64p(200)}})
+	h2.setFake("ssimulacra2", fakeCfg{fakeResult: fakeResult{Metric: floatp(90)}})
+
+	sum2 := h2.runOK("-perceptual", corrupt)
+	if !sum2.OK {
+		t.Fatalf("corrupt summary not ok: %+v", sum2)
+	}
+	jpgOut2 := findOutput(t, sum2, "jpeg")
+	if jpgOut2.Metric != 0 {
+		t.Fatalf("corrupt jpeg output = %+v, want metric 0 (preset fallback)", jpgOut2)
+	}
+	if !strings.Contains(jpgOut2.Pipeline, "mozjpeg-q80") {
+		t.Fatalf("corrupt jpeg pipeline %q, want mozjpeg-q80 fallback", jpgOut2.Pipeline)
 	}
 }
 
