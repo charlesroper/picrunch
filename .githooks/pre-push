@@ -8,4 +8,26 @@ if [ -n "$last_go" ] && [ -n "$last_bin" ] && ! git merge-base --is-ancestor "$l
 	exit 1
 fi
 
+zero=0000000000000000000000000000000000000000
+saw_ref=0
+workflow_only=1
+while read -r local_ref local_oid remote_ref remote_oid; do
+	[ -n "${local_oid:-}" ] || continue
+	saw_ref=1
+	if [ "$local_oid" = "$zero" ] || [ "$remote_oid" = "$zero" ]; then
+		workflow_only=0
+		break
+	fi
+	changed=$(git diff --name-only "$remote_oid..$local_oid")
+	if [ -z "$changed" ] || printf '%s\n' "$changed" | grep -qv '^\.github/workflows/'; then
+		workflow_only=0
+		break
+	fi
+done
+
+if [ "$saw_ref" -eq 1 ] && [ "$workflow_only" -eq 1 ]; then
+	echo "pre-push: only .github/workflows/ changed; skipping make check-fast (CI runs actionlint + make check)" >&2
+	exit 0
+fi
+
 exec make check-fast
