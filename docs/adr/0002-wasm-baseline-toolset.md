@@ -87,6 +87,22 @@ Ticket #19 wired the four published modules into the Catalogue:
   pngquant native, `windows/amd64` cjpeg wasm, native-over-WASM
   preference, and stock-`cjpeg` update/uninstall).
 
+Ticket #25 wired the four Wave 2 modules (`avifdec`, `dssim`, `gifsicle`,
+`icotool`) into the Catalogue using the same `wasmSource` helper and
+native-over-WASM precedence:
+
+- `avifdec` falls back to `avifdec.wasm` on `linux/arm64` and
+  `darwin/amd64` (native remains preferred on `linux/amd64`,
+  `darwin/arm64` and `windows/amd64`).
+- `dssim` falls back to `dssim.wasm` on `linux/arm64` (native remains
+  preferred on `linux/amd64` via ADR 0003 `.deb`, `darwin/*` and
+  `windows/amd64`).
+- `gifsicle` and `icotool` fall back to `gifsicle.wasm` and
+  `icotool.wasm` on all five platforms.
+- Offline cross-platform tests in `install_test.go` verify install,
+  update (`current` and `updated`), uninstall and native-over-WASM
+  preference across all four Wave 2 tools.
+
 ## Uninstall contract (as built)
 
 Ticket #15 implemented decision 7 on the shared runner:

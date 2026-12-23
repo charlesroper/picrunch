@@ -69,7 +69,7 @@ Run `<picrunch> doctor`. It prints JSON with `version`, `os`, `arch`, `cores`, `
 
 If `missing_core` is non-empty, or the task needs an optional tool that is missing, tell the user and offer to install it. Ask before downloading anything.
 
-- `<picrunch> install` installs every catalogue tool with an official prebuilt for this platform. Tools with no official native prebuilt but a published WASM fallback (`cjpeg`, `jpegtran`, `pngquant`, `avifenc`) download their `<tool>.wasm` module from picrunch's GitHub releases instead; native prebuilts are preferred where they exist.
+- `<picrunch> install` installs every catalogue tool with an official prebuilt for this platform. Tools with no official native prebuilt but a published WASM fallback (`cjpeg`, `jpegtran`, `pngquant`, `avifenc`, `avifdec`, `dssim`, `gifsicle`, `icotool`) download their `<tool>.wasm` module from picrunch's GitHub releases instead; native prebuilts are preferred where they exist.
 - `<picrunch> install <tool>...` installs only the named tools.
 - A tool with no downloadable source (no native prebuilt and no WASM fallback) returns `"status": "unavailable"` with a `fallback` command. Give that command to the user to run themselves; never run it for them.
 - Downloads land in the per-user tool directory (`local_bin` in `doctor`), outside the skill folder, so skill updates keep them.
