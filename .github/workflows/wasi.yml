@@ -1083,7 +1083,7 @@ jobs:
             "$ico/common/llist.c" "$ico/common/strbuf.c" \
             "$ico/common/string-utils.c" "$ico/common/tmap.c" \
             "$compat/gnulib_stub.c" \
-            "$prefix/lib/libpng16.a" "$prefix/lib/libz.a" \
+            "$prefix/lib/libpng.a" "$prefix/lib/libz.a" \
             -o "$work/dist/icotool.wasm"
           "$sdk/bin/llvm-strip" "$work/dist/icotool.wasm"
 
