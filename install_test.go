@@ -2292,3 +2292,65 @@ func TestToolManagerWave2WasmFallbackCrossPlatform(t *testing.T) {
 		}
 	}
 }
+
+func TestToolsReferenceMatrixMatchesCatalogue(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join("skills", "picrunch", "references", "tools.md"))
+	if err != nil {
+		t.Fatalf("read tools.md: %v", err)
+	}
+	platforms := []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64"}
+	inMatrix := false
+	seen := map[string]bool{}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "## Per-platform matrix") {
+			inMatrix = true
+			continue
+		}
+		if !inMatrix {
+			continue
+		}
+		if strings.HasPrefix(line, "## ") {
+			break
+		}
+		if !strings.HasPrefix(line, "| `") {
+			continue
+		}
+		parts := strings.Split(line, "|")
+		if len(parts) != len(platforms)+3 {
+			t.Fatalf("unexpected column count in matrix row: %q", line)
+		}
+		tool := strings.Trim(strings.TrimSpace(parts[1]), "`")
+		entry, ok := catalogue[tool]
+		if !ok {
+			t.Errorf("tools.md matrix lists unknown tool %q", tool)
+			continue
+		}
+		seen[tool] = true
+		for i, plat := range platforms {
+			got := strings.TrimSpace(parts[i+2])
+			_, hasNative := entry.sources[plat]
+			hasWasm := entry.wasm.asset != ""
+			switch {
+			case hasNative:
+				if got != "native" {
+					t.Errorf("%s %s = %q, want \"native\"", tool, plat, got)
+				}
+			case hasWasm:
+				if got != "WASM" {
+					t.Errorf("%s %s = %q, want \"WASM\"", tool, plat, got)
+				}
+			default:
+				if got == "" || got == "native" || got == "WASM" {
+					t.Errorf("%s %s = %q, want manual fallback instruction", tool, plat, got)
+				}
+			}
+		}
+	}
+	for _, tool := range catalogueOrder {
+		if !seen[tool] {
+			t.Errorf("tools.md matrix missing tool %q", tool)
+		}
+	}
+}
