@@ -122,3 +122,20 @@ Ticket #15 implemented decision 7 on the shared runner:
   `-all` combined with tool names print usage on stderr and exit 1
   without touching anything. Unknown names reject the whole request
   (exit 1); `system-managed` or `error` outcomes exit 2.
+
+## Disk compilation cache (as built)
+
+Ticket #41 configures `wazero.NewCompilationCacheWithDir` under
+`<os.UserCacheDir()>/picrunch/wasm-cache` (for example
+`$XDG_CACHE_HOME/picrunch/wasm-cache` on Linux) in `wasm.go`, so repeat
+CLI invocations skip recompiling unchanged `.wasm` modules.
+
+- `wazero` keys cache entries by runtime version, module content hash,
+  and architecture, so picrunch and `.wasm` upgrades never execute stale
+  code.
+- If `os.UserCacheDir()` fails or the cache directory cannot be created
+  or opened (read-only or sandboxed filesystems), the runtime falls back
+  silently to in-memory compilation without failing the run or altering
+  the Manifest.
+- No `PICRUNCH_*` environment variable, CLI flag, or `doctor` JSON field
+  is added.
