@@ -262,7 +262,9 @@ jobs:
           export CXX_wasm32_wasip1="$sdk/bin/clang++"
           export AR_wasm32_wasip1="$sdk/bin/llvm-ar"
           export CFLAGS_wasm32_wasip1="-DPNG_SETJMP_NOT_SUPPORTED"
-          export RUSTFLAGS="-C target-feature=+simd128 -C lto=fat -C codegen-units=1"
+          export CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-C target-feature=+simd128"
+          export CARGO_PROFILE_RELEASE_LTO=fat
+          export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
           cd "$pq"
           cargo fetch --locked
           # libpng-sys' prebuilt config claims setjmp + simplified-API
@@ -637,7 +639,9 @@ jobs:
           export CC_wasm32_wasip1="$sdk/bin/clang"
           export CXX_wasm32_wasip1="$sdk/bin/clang++"
           export AR_wasm32_wasip1="$sdk/bin/llvm-ar"
-          export RUSTFLAGS="-C target-feature=+simd128 -C lto=fat -C codegen-units=1"
+          export CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-C target-feature=+simd128"
+          export CARGO_PROFILE_RELEASE_LTO=fat
+          export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
           cd "$ds"
           # Replace unconditional std::thread::scope in src/main.rs with
           # sequential decoding (wazero has no WASI threads).
