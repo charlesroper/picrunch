@@ -139,6 +139,42 @@ gates on both architectures:
   and `-11.62%` / `-11.19%` (`p=0.000`) on `arm64`, with no
   regression on `TierAPngquant`.
 
+## C SIMD128 + LTO (`avifenc`, as built)
+
+Ticket #42 evaluated `-O3 -msimd128 -flto` (with matching `-flto`
+linker flags) across the four compute-heavy C modules (`avifenc`,
+`avifdec`, `cjpeg`, `jpegtran`) and vendored `libjpeg-turbo` in
+`bench.yml` run `51599300124` against `v0.4.0` (`rounds=8`), leaving
+native SIMD assembly off, AOM single-threaded generic, the 16 MiB
+stack on `avifenc`/`avifdec`, relaxed SIMD off, and `gifsicle` and
+`icotool` untouched. Under the strict per-module gate (`p < 0.05` and
+`>5%` speedup on at least one architecture, no regression on the
+other, `<=25%` size growth unless `>15%` faster, invariants passing):
+
+- `avifenc.wasm` with `-O3 -msimd128 -flto` sped up `-9.54%`
+  (`p=0.021`) on `amd64` and `-13.89%` (`p=0.000`) on `arm64`, but
+  grew `+43.49%` (`+1,866,171 B`), missing the size gate.
+- `avifdec.wasm` (`+15.42%` size) showed no statistically significant
+  speedup (`p=1.000` `amd64`, `p=0.065` `arm64`) and was reverted.
+- `cjpeg.wasm` (`-12.97%` size) showed `-4.50%` (`p=0.065`) on `amd64`
+  and `-3.44%` (`p=0.003`) on `arm64`, missing the `>5%` speed gate;
+  `mozjpeg` (`cjpeg.wasm` and `jpegtran.wasm`, `-14.70%` size) and
+  vendored `libjpeg-turbo` were reverted.
+
+Retesting `avifenc.wasm` alone with `-O2 -msimd128 -flto` (linking
+against baseline non-LTO `libjpeg.a`) in `bench.yml` run
+`51601623959` against `v0.4.0` (`rounds=8`) cleared every gate:
+
+- `avifenc.wasm` builds with:
+  - `CMAKE_C_FLAGS="-DPNG_SETJMP_NOT_SUPPORTED"`
+  - `CMAKE_C_FLAGS_RELEASE="-O2 -msimd128 -flto -DNDEBUG"`
+  - `CMAKE_CXX_FLAGS_RELEASE="-O2 -msimd128 -flto -DNDEBUG"`
+  - `CMAKE_EXE_LINKER_FLAGS="-Wl,-z,stack-size=16777216 -flto"`
+- `TierAAvifenc` improved `-11.43%` (`p=0.000`) on `amd64` and
+  `-12.96%` (`p=0.000`) on `arm64`, with `+11.05%` size growth
+  (`+473,950 B`, `4,290,755 B` → `4,764,705 B`) and `invariant: true`
+  on both architectures.
+
 ## Uninstall contract (as built)
 
 Ticket #15 implemented decision 7 on the shared runner:
