@@ -4,6 +4,9 @@ on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
+env:
+  NO_COLOR: "1"
+
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -23,3 +26,5 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # GoReleaser forces ANSI colour when CI is set.
+          CI: ""
