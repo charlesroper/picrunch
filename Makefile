@@ -1,4 +1,4 @@
-.PHONY: guards check check-fast check-release lint-workflows
+.PHONY: guards check check-fast lint-workflows
 # guards: gofmt, glossary terms, toolchain pin vs ci.yml, and t.Parallel()
 # on every black-box test (allowlisted: TestBlackBoxDoctorUsesToolDirOverride).
 guards:
@@ -15,11 +15,6 @@ check: guards
 # skipped; they run under full `make check` in CI).
 check-fast: guards
 	go test -short ./...
-
-# Release-pipeline tests are build-tagged out of the default check (slow
-# cross-compiles on the maintainer's phone); CI's release job runs them.
-check-release:
-	go test -tags=release -run TestRelease -count=1 .
 
 # Workflow lint mirroring CI's check job: same actionlint pin, derived
 # from ci.yml so it stays single-sourced there. Not part of `guards`:
