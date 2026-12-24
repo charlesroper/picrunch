@@ -23,8 +23,9 @@ only the judgement calls a reviewer must check.
   `doctor`/`install`/`update`/`uninstall` details and Manifest semantics)
   and the conventions doc together; update
   `README.md` when its examples or narrative mention the changed
-  behaviour. The help-sync test covers flags and exit codes only, not
-  example output or wording.
+  behaviour. The help-sync test covers flags, subcommands, exit codes,
+  `references/*.md` links and tool names across `SKILL.md` +
+  `references/*.md` — not example output or wording.
   When a subcommand's behaviour changes, grep the verb (`install`,
   `update`, `uninstall`) across `docs/`, `SKILL.md` and `README.md`
   and account for every hit in the diff — the ADR 0001/0002 contract
