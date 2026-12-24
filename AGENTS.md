@@ -10,7 +10,7 @@ Default canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `read
 
 ### Domain docs
 
-Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`. Installer/update/uninstall/WASM tickets: read `docs/adr/0001-downloadable-tool-catalogue.md` (catalogue & as-built contracts), `docs/adr/0002-wasm-baseline-toolset.md` (WASM baseline & `uninstall`) and `docs/adr/0003-pure-go-archive-decompression.md` (pure-Go archive decompression) before designing. Release/packaging/installer-script tickets: read `docs/adr/0004-release-distribution-and-packaging.md`.
+Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`. Installer/update/uninstall/WASM tickets: read `docs/adr/0001-downloadable-tool-catalogue.md` (catalogue & as-built contracts), `docs/adr/0002-wasm-baseline-toolset.md` (WASM baseline & `uninstall`), `docs/adr/0003-pure-go-archive-decompression.md` (pure-Go archive decompression) and `docs/adr/0005-wazy-wasm-runtime.md` (WASM runtime) before designing. Release/packaging/installer-script tickets: read `docs/adr/0004-release-distribution-and-packaging.md`.
 
 ### Spec
 
