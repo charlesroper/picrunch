@@ -32,6 +32,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  NO_COLOR: "1"
   CORPUS_TAG: bench-corpus-v1
   CORPUS_ASSET: bench-corpus-v1.tar.gz
   CORPUS_SHA256: c2b01ede02a71f99b5266edbe1a537c3ab75494d6ffcb76ae6861efcbbda1baa
