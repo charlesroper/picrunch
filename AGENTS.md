@@ -30,8 +30,3 @@ Parent spec snapshot (#1): `docs/picrunch-spec-issue.md`. If the snapshot and Gi
 - Release & packaging: GoReleaser v2 config in `.goreleaser.yaml`, tag-push workflow in `.github/workflows/release.yml` (publishes five platform archives + `checksums.txt` with `release.mode: append`, coexisting with `.github/workflows/wasi.yml`'s `wasm-checksums.txt`), and user-local installers in `install.sh` / `install.ps1` (ADR 0004). Prebuilt binaries live on GitHub Releases, guarded by `TestBlackBoxHelpMatchesSkillDefinition`. CI validates `.goreleaser.yaml` and builds snapshot archives on every push and pull request.
 - Installable skill and docs: `skills/picrunch/SKILL.md` (with `skills/picrunch/references/tools.md` and `skills/picrunch/references/manifest.md`) and `README.md`. `TestBlackBoxHelpMatchesSkillDefinition` guards flags, subcommands, exit codes and `references/*.md` links in `SKILL.md`, and tool names across `SKILL.md` + `references/*.md`.
 - Checks: run `make check-fast` locally on the phone (full `make check` runs real-encoder tests and belongs in CI on push). When adding, removing, or moving modules, sync Codebase pointers in `AGENTS.md`, `CODING_STANDARDS.md`, and `docs/agents/` in the same commit.
-
-### Benchmark recaps
-
-- While Phase 4 (`#39`) is open, save a `/wait-what` ASD-STE100 recap (using `GLOSSARY.md` terms) to `docs/research/YYYY-MM-DD-bench-<label>.md` after each live `bench.yml` run, matching the structure of `docs/research/2026-12-24-bench-baseline-v0.4.0.md`.
-- Once `#39` is closed, stop writing recaps automatically; generate one only when the user asks for a bench recap or invokes `/wait-what` on a run.

@@ -8,6 +8,11 @@ on:
         required: false
         type: string
         default: "v0.4.0"
+      baseline_wasi_run_id:
+        description: "Completed WASI workflow run ID for baseline .wasm assets (blank downloads from baseline_ref release tag)"
+        required: false
+        type: string
+        default: ""
       wasi_run_id:
         description: "Completed WASI workflow run ID for candidate .wasm assets (blank reuses baseline release .wasm set)"
         required: false
@@ -74,11 +79,16 @@ jobs:
       - name: Prepare workspace and install benchstat
         env:
           INPUT_ROUNDS: ${{ inputs.rounds || env.DEFAULT_ROUNDS }}
+          INPUT_BASELINE_WASI_RUN_ID: ${{ inputs.baseline_wasi_run_id }}
           INPUT_WASI_RUN_ID: ${{ inputs.wasi_run_id }}
         run: |
           set -euo pipefail
           if ! [[ "$INPUT_ROUNDS" =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::rounds must be a positive integer, got '$INPUT_ROUNDS'" >&2
+            exit 1
+          fi
+          if [ -n "$INPUT_BASELINE_WASI_RUN_ID" ] && ! [[ "$INPUT_BASELINE_WASI_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::baseline_wasi_run_id must be numeric, got '$INPUT_BASELINE_WASI_RUN_ID'" >&2
             exit 1
           fi
           if [ -n "$INPUT_WASI_RUN_ID" ] && ! [[ "$INPUT_WASI_RUN_ID" =~ ^[0-9]+$ ]]; then
@@ -140,43 +150,59 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BASELINE_REF: ${{ inputs.baseline_ref || env.BASELINE_WASM_FALLBACK_TAG }}
+          BASELINE_WASI_RUN_ID: ${{ inputs.baseline_wasi_run_id }}
           WASI_RUN_ID: ${{ inputs.wasi_run_id }}
         run: |
           set -euo pipefail
-          wasm_tag="$BASELINE_REF"
-          if ! gh release download "$wasm_tag" \
-            --pattern '*.wasm' \
-            --pattern 'wasm-checksums.txt' \
-            --dir "$WORK/arms/wasm-baseline/tools" \
-            --repo "$GITHUB_REPOSITORY" 2>/dev/null; then
-            echo "No release assets for '$wasm_tag'; falling back to '$BASELINE_WASM_FALLBACK_TAG'"
-            wasm_tag="$BASELINE_WASM_FALLBACK_TAG"
-            rm -f "$WORK/arms/wasm-baseline/tools/"*.wasm "$WORK/arms/wasm-baseline/tools/wasm-checksums.txt"
-            gh release download "$wasm_tag" \
+          stage_wasi_run() {
+            local run_id="$1"
+            local dst="$2"
+            local tmp="$WORK/wasi-artifacts-${run_id}"
+            if [ ! -d "$tmp" ]; then
+              mkdir -p "$tmp"
+              gh run download "$run_id" \
+                --repo "$GITHUB_REPOSITORY" \
+                --dir "$tmp"
+            fi
+            find "$tmp" -type f -name '*.wasm' -exec cp {} "$dst/" \;
+            local checksum
+            checksum="$(find "$tmp" -type f -name 'wasm-checksums.txt' | head -n 1 || true)"
+            if [ -n "$checksum" ]; then
+              cp "$checksum" "$dst/wasm-checksums.txt"
+              (cd "$dst" && sha256sum -c wasm-checksums.txt)
+            else
+              echo "::warning::No wasm-checksums.txt found in WASI run $run_id artifacts"
+            fi
+            for tool in $WASM_TOOLS; do
+              test -s "$dst/${tool}.wasm"
+            done
+          }
+
+          if [ -n "$BASELINE_WASI_RUN_ID" ]; then
+            stage_wasi_run "$BASELINE_WASI_RUN_ID" "$WORK/arms/wasm-baseline/tools"
+            echo "baseline_wasm_source=run:${BASELINE_WASI_RUN_ID}" >> "$GITHUB_ENV"
+          else
+            wasm_tag="$BASELINE_REF"
+            if ! gh release download "$wasm_tag" \
               --pattern '*.wasm' \
               --pattern 'wasm-checksums.txt' \
               --dir "$WORK/arms/wasm-baseline/tools" \
-              --repo "$GITHUB_REPOSITORY"
+              --repo "$GITHUB_REPOSITORY" 2>/dev/null; then
+              echo "No release assets for '$wasm_tag'; falling back to '$BASELINE_WASM_FALLBACK_TAG'"
+              wasm_tag="$BASELINE_WASM_FALLBACK_TAG"
+              rm -f "$WORK/arms/wasm-baseline/tools/"*.wasm "$WORK/arms/wasm-baseline/tools/wasm-checksums.txt"
+              gh release download "$wasm_tag" \
+                --pattern '*.wasm' \
+                --pattern 'wasm-checksums.txt' \
+                --dir "$WORK/arms/wasm-baseline/tools" \
+                --repo "$GITHUB_REPOSITORY"
+            fi
+            echo "baseline_wasm_source=tag:${wasm_tag}" >> "$GITHUB_ENV"
+            (cd "$WORK/arms/wasm-baseline/tools" && sha256sum -c wasm-checksums.txt)
           fi
-          echo "baseline_wasm_tag=$wasm_tag" >> "$GITHUB_ENV"
-          (cd "$WORK/arms/wasm-baseline/tools" && sha256sum -c wasm-checksums.txt)
 
           if [ -n "$WASI_RUN_ID" ]; then
-            mkdir -p "$WORK/wasi-artifacts"
-            gh run download "$WASI_RUN_ID" \
-              --repo "$GITHUB_REPOSITORY" \
-              --dir "$WORK/wasi-artifacts"
-            find "$WORK/wasi-artifacts" -type f -name '*.wasm' -exec cp {} "$WORK/arms/wasm-candidate/tools/" \;
-            cand_checksum="$(find "$WORK/wasi-artifacts" -type f -name 'wasm-checksums.txt' | head -n 1 || true)"
-            if [ -n "$cand_checksum" ]; then
-              cp "$cand_checksum" "$WORK/arms/wasm-candidate/tools/wasm-checksums.txt"
-              (cd "$WORK/arms/wasm-candidate/tools" && sha256sum -c wasm-checksums.txt)
-            else
-              echo "::warning::No wasm-checksums.txt found in WASI run $WASI_RUN_ID artifacts"
-            fi
-            for tool in $WASM_TOOLS; do
-              test -s "$WORK/arms/wasm-candidate/tools/${tool}.wasm"
-            done
+            stage_wasi_run "$WASI_RUN_ID" "$WORK/arms/wasm-candidate/tools"
           else
             cp "$WORK/arms/wasm-baseline/tools/"*.wasm "$WORK/arms/wasm-candidate/tools/"
           fi
@@ -453,11 +479,11 @@ jobs:
             echo "## Benchmark Summary (\`${ARCH}\`)"
             echo ""
             echo "- **Runner:** \`${RUNNER_NAME_LABEL}\`"
-            echo "- **Baseline ref:** \`${BASELINE_REF}\` (\`.wasm\` tag: \`${baseline_wasm_tag:-unknown}\`)"
+            echo "- **Baseline ref:** \`${BASELINE_REF}\` (\`.wasm\` source: \`${baseline_wasm_source:-unknown}\`)"
             if [ -n "$WASI_RUN_ID" ]; then
               echo "- **Candidate WASI run ID:** \`${WASI_RUN_ID}\`"
             else
-              echo "- **Candidate WASI assets:** reused baseline release \`.wasm\` set"
+              echo "- **Candidate WASI assets:** reused baseline \`.wasm\` set"
             fi
             echo "- **Interleaved rounds:** \`${ROUNDS}\`"
             echo "- **Separate baseline Tier A test binary:** \`${HAS_BASELINE_BENCH:-false}\`"
