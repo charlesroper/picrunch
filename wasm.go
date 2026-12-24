@@ -47,14 +47,38 @@ var (
 	wasmRuntimeInst wazero.Runtime
 )
 
+// defaultWasmCacheDir returns the OS user cache directory for compiled
+// WASM modules (<UserCacheDir>/picrunch/wasm-cache).
+func defaultWasmCacheDir() (string, error) {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "picrunch", "wasm-cache"), nil
+}
+
+// newWasmRuntime constructs a wazero runtime with WASI Preview 1
+// instantiated. When cacheDir is non-empty, compiled modules are
+// persisted there; any cache setup error falls back silently to
+// in-memory compilation so read-only or sandboxed hosts still run.
+func newWasmRuntime(ctx context.Context, cacheDir string) wazero.Runtime {
+	cfg := wazero.NewRuntimeConfig()
+	if cacheDir != "" {
+		if cache, err := wazero.NewCompilationCacheWithDir(cacheDir); err == nil {
+			cfg = cfg.WithCompilationCache(cache)
+		}
+	}
+	r := wazero.NewRuntimeWithConfig(ctx, cfg)
+	wasi_snapshot_preview1.MustInstantiate(ctx, r)
+	return r
+}
+
 // wasmRuntime is the process-wide wazero runtime with WASI Preview 1
 // instantiated. It is never closed; compiled modules and instances are.
 func wasmRuntime() wazero.Runtime {
 	wasmRuntimeOnce.Do(func() {
-		ctx := context.Background()
-		r := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig())
-		wasi_snapshot_preview1.MustInstantiate(ctx, r)
-		wasmRuntimeInst = r
+		cacheDir, _ := defaultWasmCacheDir()
+		wasmRuntimeInst = newWasmRuntime(context.Background(), cacheDir)
 	})
 	return wasmRuntimeInst
 }

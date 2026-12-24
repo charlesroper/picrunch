@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -8,9 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/tetratelabs/wazero"
 )
 
 var (
@@ -481,5 +486,130 @@ func TestBlackBoxCjpegWasmOverridesStock(t *testing.T) {
 	st2 := rep2.Tools[toolCjpeg]
 	if st2.Source != toolSourceEnv || rep2.CjpegSuitability != cjpegSuitable {
 		t.Fatalf("suitable native status=%+v suitability=%q, want env-override/suitable", st2, rep2.CjpegSuitability)
+	}
+}
+
+// runFixtureOnce compiles bin on r and instantiates it with stdout captured.
+func runFixtureOnce(t *testing.T, ctx context.Context, r wazero.Runtime, bin []byte) string {
+	t.Helper()
+	compiled, err := r.CompileModule(ctx, bin)
+	if err != nil {
+		t.Fatalf("CompileModule: %v", err)
+	}
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "in.bin"), "cache-test")
+	var stdout bytes.Buffer
+	cfg := wazero.NewModuleConfig().
+		WithName("").
+		WithArgs("fixture", "-o", "/tmp/out.bin", "/tmp/in.bin").
+		WithStdout(&stdout).
+		WithFSConfig(wazero.NewFSConfig().WithDirMount(dir, "/tmp"))
+	mod, err := r.InstantiateModule(ctx, compiled, cfg)
+	if mod != nil {
+		_ = mod.Close(ctx)
+	}
+	if err != nil {
+		t.Fatalf("InstantiateModule: %v", err)
+	}
+	return stdout.String()
+}
+
+// TestWasmRuntimeDiskCache verifies that newWasmRuntime populates the cache
+// directory, reuses it across fresh runtimes, and falls back silently to
+// in-memory compilation when the cache path cannot be created (e.g., ENOTDIR
+// beneath a regular file, which fails even as root).
+func TestWasmRuntimeDiskCache(t *testing.T) {
+	t.Parallel()
+	bin, err := os.ReadFile(buildWasmFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	cacheDir := filepath.Join(t.TempDir(), "wasm-cache")
+	r1 := newWasmRuntime(ctx, cacheDir)
+	defer func() { _ = r1.Close(ctx) }()
+	if got := runFixtureOnce(t, ctx, r1, bin); got != "wasmfixture ok\n" {
+		t.Fatalf("r1 stdout=%q, want %q", got, "wasmfixture ok\n")
+	}
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("cacheDir %q not populated: entries=%d err=%v", cacheDir, len(entries), err)
+	}
+
+	r2 := newWasmRuntime(ctx, cacheDir)
+	defer func() { _ = r2.Close(ctx) }()
+	if got := runFixtureOnce(t, ctx, r2, bin); got != "wasmfixture ok\n" {
+		t.Fatalf("r2 stdout=%q, want %q", got, "wasmfixture ok\n")
+	}
+
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	writeTestFile(t, blocker, "x")
+	badCache := filepath.Join(blocker, "wasm-cache")
+	r3 := newWasmRuntime(ctx, badCache)
+	defer func() { _ = r3.Close(ctx) }()
+	if got := runFixtureOnce(t, ctx, r3, bin); got != "wasmfixture ok\n" {
+		t.Fatalf("r3 fallback stdout=%q, want %q", got, "wasmfixture ok\n")
+	}
+	if _, err := os.Stat(badCache); err == nil {
+		t.Fatalf("expected badCache %q not to exist", badCache)
+	}
+}
+
+func runWithCacheEnv(t *testing.T, h *harness, xdgCache string, args ...string) Summary {
+	t.Helper()
+	cmd := exec.Command(h.picrunch, args...)
+	cmd.Dir = h.work
+	env := []string{
+		"PICRUNCH_BIN_DIR=" + h.binDir,
+		"PICRUNCH_FAKE_CONFIG=" + h.cfgPath,
+		"PICRUNCH_FAKE_LOG=" + h.logPath,
+		"PATH=" + h.emptyPath,
+		"XDG_CACHE_HOME=" + xdgCache,
+	}
+	if runtime.GOOS == "windows" {
+		env = append(env, "SYSTEMROOT="+os.Getenv("SYSTEMROOT"))
+	}
+	cmd.Env = env
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("picrunch %v (XDG_CACHE_HOME=%s) failed: %v stderr=%q", args, xdgCache, err, stderr.String())
+	}
+	var sum Summary
+	if err := json.Unmarshal(stdout, &sum); err != nil {
+		t.Fatalf("picrunch %v manifest: %v\nstdout=%s stderr=%q", args, err, stdout, stderr.String())
+	}
+	return sum
+}
+
+// TestBlackBoxWasmDiskCache verifies that running a .wasm tool populates
+// $XDG_CACHE_HOME/picrunch/wasm-cache, and an unwritable XDG_CACHE_HOME
+// falls back silently to in-memory compilation with exit 0 and valid Manifest.
+func TestBlackBoxWasmDiskCache(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	stockCjpeg(h)
+	installWasmTool(t, h, toolCjpeg)
+	removeFakeTool(t, h, toolEct)
+	src := h.copyFixture("photo.jpg")
+
+	cacheHome := t.TempDir()
+	sum := runWithCacheEnv(t, h, cacheHome, src)
+	if jpgOut := findOutput(t, sum, "jpeg"); !strings.Contains(jpgOut.Pipeline, "mozjpeg-q80") {
+		t.Fatalf("jpeg pipeline=%q, want mozjpeg-q80 lane through wasm", jpgOut.Pipeline)
+	}
+	wasmCacheDir := filepath.Join(cacheHome, "picrunch", "wasm-cache")
+	entries, err := os.ReadDir(wasmCacheDir)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("wasmCacheDir %q not populated: entries=%d err=%v", wasmCacheDir, len(entries), err)
+	}
+
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	writeTestFile(t, blocker, "x")
+	sumFallback := runWithCacheEnv(t, h, blocker, src)
+	if jpgOut := findOutput(t, sumFallback, "jpeg"); !strings.Contains(jpgOut.Pipeline, "mozjpeg-q80") {
+		t.Fatalf("fallback jpeg pipeline=%q, want mozjpeg-q80 lane through wasm", jpgOut.Pipeline)
 	}
 }
