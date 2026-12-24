@@ -1351,7 +1351,7 @@ jobs:
           WASI Preview 1 fallback modules, built by the WASI workflow from pinned sources.
           - MozJPEG ${MOZJPEG_VERSION} (cjpeg.wasm, jpegtran.wasm): single-threaded wasm32-wasip1, SIMD off, stripped
           - pngquant ${PNGQUANT_VERSION} (pngquant.wasm, libimagequant ${LIBIMAGEQUANT_COMMIT}): Rust/C to wasm32-wasip1 (Rust +simd128, fat LTO, 1 codegen unit), stripped
-          - libavif ${LIBAVIF_VERSION} + aom ${AOM_VERSION} (avifenc.wasm encoder-only, avifdec.wasm decoder-only): single-threaded generic aom, stripped
+          - libavif ${LIBAVIF_VERSION} + aom ${AOM_VERSION} (avifenc.wasm encoder-only with C/C++ -O2 -msimd128 -flto, avifdec.wasm decoder-only): single-threaded generic aom, stripped
           - dssim ${DSSIM_VERSION} (dssim.wasm): single-threaded Rust/C to wasm32-wasip1 (Rust +simd128, fat LTO, 1 codegen unit), stripped
           - gifsicle ${GIFSICLE_VERSION} (gifsicle.wasm): single-threaded C to wasm32-wasip1, stripped
           - icoutils ${ICOUTILS_VERSION} (icotool.wasm): setjmp-free libpng C build to wasm32-wasip1, stripped
