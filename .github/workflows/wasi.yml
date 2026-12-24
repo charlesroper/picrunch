@@ -138,6 +138,8 @@ jobs:
           "$cmake" -S "$work/mozjpeg-${MOZJPEG_VERSION#v}" -B "$work/build" \
             -DCMAKE_TOOLCHAIN_FILE="$sdk/share/cmake/wasi-sdk-p1.cmake" \
             -DCMAKE_BUILD_TYPE=Release -DBUILD=wasm \
+            -DCMAKE_C_FLAGS_RELEASE="-O3 -msimd128 -flto -DNDEBUG" \
+            -DCMAKE_EXE_LINKER_FLAGS="-flto" \
             -DWITH_SIMD=OFF -DENABLE_SHARED=OFF -DPNG_SUPPORTED=OFF -DWITH_TURBOJPEG=OFF
           "$cmake" --build "$work/build" --target cjpeg-static jpegtran-static
           cp "$work/build/cjpeg-static" "$work/dist/cjpeg.wasm"
@@ -439,6 +441,7 @@ jobs:
           "$cmake" -S "$src" -B "$src/build.libavif" \
             -DCMAKE_TOOLCHAIN_FILE="$sdk/share/cmake/wasi-sdk-p1.cmake" \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS_RELEASE="-O3 -msimd128 -flto -DNDEBUG" \
             -DENABLE_SHARED=OFF -DENABLE_STATIC=ON \
             -DWITH_TURBOJPEG=OFF -DWITH_SIMD=OFF
           "$cmake" --build "$src/build.libavif" --target jpeg-static
@@ -500,8 +503,10 @@ jobs:
             -DPNG_HARDWARE_OPTIMIZATIONS=OFF \
             -DCONFIG_MULTITHREAD=0 -DAOM_TARGET_CPU=generic \
             -DFETCHCONTENT_SOURCE_DIR_LIBAOM="$av/ext/aom" \
-            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,stack-size=16777216" \
-            -DCMAKE_C_FLAGS=-DPNG_SETJMP_NOT_SUPPORTED
+            -DCMAKE_C_FLAGS="-DPNG_SETJMP_NOT_SUPPORTED" \
+            -DCMAKE_C_FLAGS_RELEASE="-O3 -msimd128 -flto -DNDEBUG" \
+            -DCMAKE_CXX_FLAGS_RELEASE="-O3 -msimd128 -flto -DNDEBUG" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,stack-size=16777216 -flto"
           # The generated libpng config must not claim setjmp (or the
           # simplified API, which requires it) — see header note.
           conf=$(find "$work/build" -name pnglibconf.h -print -quit)
@@ -532,8 +537,10 @@ jobs:
             -DPNG_HARDWARE_OPTIMIZATIONS=OFF \
             -DCONFIG_MULTITHREAD=0 -DAOM_TARGET_CPU=generic \
             -DFETCHCONTENT_SOURCE_DIR_LIBAOM="$av/ext/aom" \
-            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,stack-size=16777216" \
-            -DCMAKE_C_FLAGS=-DPNG_SETJMP_NOT_SUPPORTED
+            -DCMAKE_C_FLAGS="-DPNG_SETJMP_NOT_SUPPORTED" \
+            -DCMAKE_C_FLAGS_RELEASE="-O3 -msimd128 -flto -DNDEBUG" \
+            -DCMAKE_CXX_FLAGS_RELEASE="-O3 -msimd128 -flto -DNDEBUG" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,stack-size=16777216 -flto"
           conf=$(find "$work/build-dec" -name pnglibconf.h -print -quit)
           sed -i 's/#define PNG_SETJMP_SUPPORTED//; s/#define PNG_SIMPLIFIED_READ_SUPPORTED//; s/#define PNG_SIMPLIFIED_WRITE_SUPPORTED//' "$conf"
           if grep -q 'PNG_SETJMP_SUPPORTED\|PNG_SIMPLIFIED_READ_SUPPORTED\|PNG_SIMPLIFIED_WRITE_SUPPORTED' "$conf"; then
