@@ -500,8 +500,10 @@ jobs:
             -DPNG_HARDWARE_OPTIMIZATIONS=OFF \
             -DCONFIG_MULTITHREAD=0 -DAOM_TARGET_CPU=generic \
             -DFETCHCONTENT_SOURCE_DIR_LIBAOM="$av/ext/aom" \
-            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,stack-size=16777216" \
-            -DCMAKE_C_FLAGS=-DPNG_SETJMP_NOT_SUPPORTED
+            -DCMAKE_C_FLAGS="-DPNG_SETJMP_NOT_SUPPORTED" \
+            -DCMAKE_C_FLAGS_RELEASE="-O2 -msimd128 -flto -DNDEBUG" \
+            -DCMAKE_CXX_FLAGS_RELEASE="-O2 -msimd128 -flto -DNDEBUG" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,stack-size=16777216 -flto"
           # The generated libpng config must not claim setjmp (or the
           # simplified API, which requires it) — see header note.
           conf=$(find "$work/build" -name pnglibconf.h -print -quit)
@@ -1349,7 +1351,7 @@ jobs:
           WASI Preview 1 fallback modules, built by the WASI workflow from pinned sources.
           - MozJPEG ${MOZJPEG_VERSION} (cjpeg.wasm, jpegtran.wasm): single-threaded wasm32-wasip1, SIMD off, stripped
           - pngquant ${PNGQUANT_VERSION} (pngquant.wasm, libimagequant ${LIBIMAGEQUANT_COMMIT}): Rust/C to wasm32-wasip1 (Rust +simd128, fat LTO, 1 codegen unit), stripped
-          - libavif ${LIBAVIF_VERSION} + aom ${AOM_VERSION} (avifenc.wasm encoder-only, avifdec.wasm decoder-only): single-threaded generic aom, stripped
+          - libavif ${LIBAVIF_VERSION} + aom ${AOM_VERSION} (avifenc.wasm encoder-only with C/C++ -O2 -msimd128 -flto, avifdec.wasm decoder-only): single-threaded generic aom, stripped
           - dssim ${DSSIM_VERSION} (dssim.wasm): single-threaded Rust/C to wasm32-wasip1 (Rust +simd128, fat LTO, 1 codegen unit), stripped
           - gifsicle ${GIFSICLE_VERSION} (gifsicle.wasm): single-threaded C to wasm32-wasip1, stripped
           - icoutils ${ICOUTILS_VERSION} (icotool.wasm): setjmp-free libpng C build to wasm32-wasip1, stripped
