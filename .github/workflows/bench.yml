@@ -196,8 +196,10 @@ jobs:
           d = json.load(sys.stdin)
           for t in tools:
               info = d.get("tools", {}).get(t, {})
-              assert info.get("source") == "wasm", f"{arm}: {t} source={info.get(\"source\")}"
-          assert d.get("cjpeg_suitability") == "suitable", f"{arm}: cjpeg_suitability={d.get(\"cjpeg_suitability\")}"
+              src = info.get("source")
+              assert src == "wasm", f"{arm}: {t} source={src}"
+          suit = d.get("cjpeg_suitability")
+          assert suit == "suitable", f"{arm}: cjpeg_suitability={suit}"
           print(f"{arm}: verified all {len(tools)} WASM tools and cjpeg_suitability=suitable")
           ' "$arm"
           }
