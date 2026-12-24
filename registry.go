@@ -208,7 +208,7 @@ func newToolRegistry(localBin string, lookup toolLookup, run commandRunner) *too
 	if run == nil {
 		run = runCmd
 	}
-	// .wasm paths dispatch to the wazero runner; everything else
+	// .wasm paths dispatch to the wazy runner; everything else
 	// (native binaries, injected test fakes) uses the given runner.
 	baseRun := run
 	run = func(name string, args ...string) (string, string, int, error) {
@@ -292,7 +292,7 @@ func (r *toolRegistry) CjpegSuitability() string {
 		suit := cjpegSuitability(r.run, path)
 		// Single exception to native-over-WASM: a stock native cjpeg
 		// cannot run the lossy lane, so an installed cjpeg.wasm wins
-		// and is itself probed (through wazero) for suitability.
+		// and is itself probed (through wazy) for suitability.
 		if suit == cjpegStock && r.cjpegWasmPath != "" && r.cjpegWasmPath != path {
 			r.cjpegWasmResolved = r.cjpegWasmPath
 			suit = cjpegSuitability(r.run, r.cjpegWasmPath)

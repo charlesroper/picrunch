@@ -15,7 +15,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/tetratelabs/wazero"
+	"github.com/samyfodil/wazy"
 )
 
 var (
@@ -334,7 +334,7 @@ func TestLookToolNativeThenWasmPrecedence(t *testing.T) {
 // TestCjpegWasmOverridesStockNative: when the resolved native cjpeg
 // probes as stock and a cjpeg.wasm candidate exists, the registry
 // swaps to the wasm module (source "wasm") and reports suitable,
-// probing the real fixture module through wazero.
+// probing the real fixture module through wazy.
 func TestCjpegWasmOverridesStockNative(t *testing.T) {
 	t.Parallel()
 	wasmPath := wasmToolCopy(t, t.TempDir(), toolCjpeg)
@@ -455,7 +455,7 @@ func TestBlackBoxDoctorWasmFallback(t *testing.T) {
 // TestBlackBoxCjpegWasmOverridesStock: stock native cjpeg plus
 // cjpeg.wasm gives doctor source "wasm" / suitability "suitable" and
 // the JPEG lane keeps its native pipeline name "mozjpeg-q80" while
-// running through wazero. A suitable native cjpeg keeps winning.
+// running through wazy. A suitable native cjpeg keeps winning.
 func TestBlackBoxCjpegWasmOverridesStock(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -490,7 +490,7 @@ func TestBlackBoxCjpegWasmOverridesStock(t *testing.T) {
 }
 
 // runFixtureOnce compiles bin on r and instantiates it with stdout captured.
-func runFixtureOnce(t *testing.T, ctx context.Context, r wazero.Runtime, bin []byte) string {
+func runFixtureOnce(t *testing.T, ctx context.Context, r wazy.Runtime, bin []byte) string {
 	t.Helper()
 	compiled, err := r.CompileModule(ctx, bin)
 	if err != nil {
@@ -499,11 +499,11 @@ func runFixtureOnce(t *testing.T, ctx context.Context, r wazero.Runtime, bin []b
 	dir := t.TempDir()
 	writeTestFile(t, filepath.Join(dir, "in.bin"), "cache-test")
 	var stdout bytes.Buffer
-	cfg := wazero.NewModuleConfig().
+	cfg := wazy.NewModuleConfig().
 		WithName("").
 		WithArgs("fixture", "-o", "/tmp/out.bin", "/tmp/in.bin").
 		WithStdout(&stdout).
-		WithFSConfig(wazero.NewFSConfig().WithDirMount(dir, "/tmp"))
+		WithFSConfig(wazy.NewFSConfig().WithDirMount(dir, "/tmp"))
 	mod, err := r.InstantiateModule(ctx, compiled, cfg)
 	if mod != nil {
 		_ = mod.Close(ctx)
