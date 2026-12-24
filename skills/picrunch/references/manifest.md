@@ -1,0 +1,55 @@
+# Manifest reference
+
+Read this file when:
+
+- parsing or explaining an unexpected `Manifest` output status,
+- checking `bytes_out_total`, `missing_tools` or `metric_tool` semantics, or
+- inspecting the full JSON shape of a run report.
+
+## Example Manifest
+
+```json
+{
+  "ok": true,
+  "mode": "fast",
+  "workers": 1,
+  "encoder_threads": 8,
+  "files": 1,
+  "bytes_in_total": 123456,
+  "bytes_out_total": 98765,
+  "items": [
+    {
+      "source": "photo.jpg",
+      "bytes_in": 123456,
+      "outputs": [
+        {
+          "target": "optimised/photo.jpg",
+          "format": "jpeg",
+          "pipeline": "mozjpeg-q80+ect-3",
+          "bytes_out": 98765,
+          "saved_pct": 20,
+          "status": "optimised"
+        }
+      ]
+    }
+  ],
+  "missing_tools": ["gifsicle"]
+}
+```
+
+## Output statuses
+
+| Status | Meaning |
+| --- | --- |
+| `optimised` | Written to `target`; strictly smaller than the source (and for an AVIF Variant, smaller than the WebP Variant from the same source). |
+| `skipped` | Not improved. A skipped Variant has `bytes_out` `0` and no file is written. A skipped same-format Optimised output is copied unchanged in separate-output mode and left untouched with `-in-place`. |
+| `skipped-larger-than-webp` | AVIF Variant was not smaller than the WebP Variant from the same source; not written, `bytes_out` `0`. |
+| `dry-run` | Reported under `-dry-run` with no encoding or file writes. |
+| `error: <reason>` | Per-output failure. Sets `ok` to `false` and run exit code to `2`. |
+
+## Field semantics
+
+- **`ok`**: `true` only when no `items[].error` and no output with status `error: <reason>` occurred.
+- **`bytes_out_total`**: sum of `bytes_out` over every output whose status is `optimised` or `skipped`.
+- **`missing_tools`**: lists absent encoders that affected this run — core tools, plus `cjxl` under `-lossless` and perceptual metric tools under `-perceptual` when absent. Other optional gaps appear only in `doctor`; mention them, but they do not fail the run.
+- **`metric_tool`**: `ssimulacra2` or `dssim`, naming the perceptual metric tool that scored the run. Omitted unless `-perceptual` recorded a non-zero metric.

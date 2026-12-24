@@ -1734,9 +1734,34 @@ func TestBlackBoxHelpMatchesSkillDefinition(t *testing.T) {
 		}
 		return string(data)
 	}
-	skillPath := filepath.Join("skills", "picrunch", "SKILL.md")
+	skillDir := filepath.Join("skills", "picrunch")
+	skillPath := filepath.Join(skillDir, "SKILL.md")
 	skill := read(skillPath)
 	readme := read("README.md")
+
+	refPaths, err := filepath.Glob(filepath.Join(skillDir, "references", "*.md"))
+	if err != nil {
+		t.Fatalf("glob references: %v", err)
+	}
+	var skillAndRefs strings.Builder
+	skillAndRefs.WriteString(skill)
+	for _, p := range refPaths {
+		skillAndRefs.WriteByte('\n')
+		skillAndRefs.WriteString(read(p))
+	}
+	skillAll := skillAndRefs.String()
+
+	refLinkRE := regexp.MustCompile(`references/[A-Za-z0-9._-]+\.md`)
+	seenRefs := map[string]bool{}
+	for _, rel := range refLinkRE.FindAllString(skill, -1) {
+		if seenRefs[rel] {
+			continue
+		}
+		seenRefs[rel] = true
+		if _, err := os.Stat(filepath.Join(skillDir, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("%s references missing file %s: %v", skillPath, rel, err)
+		}
+	}
 
 	// Exact token boundaries: -max must not be satisfied by -max-width.
 	mentions := func(text, token string) bool {
@@ -1782,15 +1807,14 @@ func TestBlackBoxHelpMatchesSkillDefinition(t *testing.T) {
 	}
 
 	for _, tool := range catalogueOrder {
-		if !mentions(skill, tool) {
-			t.Errorf("%s does not document tool %s", skillPath, tool)
+		if !mentions(skillAll, tool) {
+			t.Errorf("%s (or references/*.md) does not document tool %s", skillPath, tool)
 		}
 		if !mentions(readme, tool) {
 			t.Errorf("README.md does not document tool %s", tool)
 		}
 	}
 
-	skillDir := filepath.Join("skills", "picrunch")
 	entries, err := os.ReadDir(skillDir)
 	if err != nil {
 		t.Fatalf("read %s: %v", skillDir, err)
