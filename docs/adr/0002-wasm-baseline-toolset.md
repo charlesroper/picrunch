@@ -1,6 +1,7 @@
 # ADR 0002: WASM baseline toolset and `uninstall` subcommand
 
 - Status: Accepted — 2026-12-12
+- Runtime decision: Superseded (runtime only) by ADR 0005 (`docs/adr/0005-wazy-wasm-runtime.md`); all other decisions and as-built contracts stand
 - Extends: ADR 0001 (`docs/adr/0001-downloadable-tool-catalogue.md`)
 
 ## Decision

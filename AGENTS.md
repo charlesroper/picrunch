@@ -10,7 +10,7 @@ Default canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `read
 
 ### Domain docs
 
-Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`. Installer/update/uninstall/WASM tickets: read `docs/adr/0001-downloadable-tool-catalogue.md` (catalogue & as-built contracts), `docs/adr/0002-wasm-baseline-toolset.md` (WASM baseline & `uninstall`) and `docs/adr/0003-pure-go-archive-decompression.md` (pure-Go archive decompression) before designing. Release/packaging/installer-script tickets: read `docs/adr/0004-release-distribution-and-packaging.md`.
+Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`. Installer/update/uninstall/WASM tickets: read `docs/adr/0001-downloadable-tool-catalogue.md` (catalogue & as-built contracts), `docs/adr/0002-wasm-baseline-toolset.md` (WASM baseline & `uninstall`), `docs/adr/0003-pure-go-archive-decompression.md` (pure-Go archive decompression) and `docs/adr/0005-wazy-wasm-runtime.md` (WASM runtime) before designing. Release/packaging/installer-script tickets: read `docs/adr/0004-release-distribution-and-packaging.md`.
 
 ### Spec
 
@@ -20,7 +20,7 @@ Parent spec snapshot (#1): `docs/picrunch-spec-issue.md`. If the snapshot and Gi
 
 - CLI entry & config: `main.go`.
 - Tool inventory, lookup tiers & `doctor`: `registry.go`. WASM (`<tool>.wasm`) fallback execution: `wasm.go`.
-- Wazero runner & lookup tests: `wasm_test.go` (tiny WASI fixture in `testdata/wasmfixture/`).
+- Wazy runner & lookup tests: `wasm_test.go` (tiny WASI fixture in `testdata/wasmfixture/`).
 - WASI module builds (pinned MozJPEG/pngquant/libavif+aom/dssim/gifsicle/icoutils → `cjpeg.wasm`/`jpegtran.wasm`/`pngquant.wasm`/`avifenc.wasm`/`avifdec.wasm`/`dssim.wasm`/`gifsicle.wasm`/`icotool.wasm` release assets + smoke, all 8 wired into `catalogue` in `toolmanager.go`; Rust crates pinned in `.github/workflows/pngquant.Cargo.lock` and `.github/workflows/dssim.Cargo.lock`): `.github/workflows/wasi.yml` (ADR 0002).
 - Format pipeline, collision preflight, Lane racing & commit rules: `pipeline.go`.
 - ICO framing: `ico.go`; perceptual search & presets: `perceptual.go`.

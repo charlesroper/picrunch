@@ -32,7 +32,7 @@ Read this file when:
 
 ## Per-platform matrix (native, WASM and fallback)
 
-Legend: **native** = official prebuilt downloaded by `picrunch install`; **WASM** = `<tool>.wasm` fetched from picrunch GitHub Releases and executed via `wazero`; otherwise the manual `fallback` command reported with `"status": "unavailable"`.
+Legend: **native** = official prebuilt downloaded by `picrunch install`; **WASM** = `<tool>.wasm` fetched from picrunch GitHub Releases and executed via `wazy`; otherwise the manual `fallback` command reported with `"status": "unavailable"`.
 
 | Tool | `linux/amd64` | `linux/arm64` | `darwin/amd64` | `darwin/arm64` | `windows/amd64` |
 | --- | --- | --- | --- | --- | --- |
