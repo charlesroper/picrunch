@@ -40,6 +40,9 @@ jobs:
           distribution: goreleaser
           version: "~> v2"
           install-only: true
+        env:
+          # GoReleaser forces ANSI colour when CI is set.
+          CI: ""
       - name: Validate GoReleaser configuration
         run: goreleaser check
         env:
