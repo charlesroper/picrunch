@@ -19,7 +19,7 @@ name: WASI modules
 # rebuild only when changing pins. On the maintainer's arm64 machine the
 # wasi-sdk/CMake downloads are cached in /tmp/opencode/wasmtest.
 #
-# Setjmp note: wazero has no WebAssembly exception-handling support, so
+# Setjmp note: wazy has no WebAssembly exception-handling support, so
 # the modules are built setjmp-free. libpng is configured with
 # PNG_SETJMP_NOT_SUPPORTED and its simplified API (which requires setjmp)
 # removed from the generated config; pngquant's rwpng, libavif's PNG/JPEG
@@ -132,7 +132,7 @@ jobs:
           work="$RUNNER_TEMP/wasi-build"
           sdk="$work/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux"
           cmake="$work/cmake-${CMAKE_VERSION}-linux-x86_64/bin/cmake"
-          # Single-threaded WASI Preview 1 only (wazero has no threads):
+          # Single-threaded WASI Preview 1 only (wazy has no threads):
           # no SIMD, no shared libs, no PNG input (picrunch feeds JPEG only),
           # no TurboJPEG API (unused by picrunch).
           "$cmake" -S "$work/mozjpeg-${MOZJPEG_VERSION#v}" -B "$work/build" \
@@ -489,7 +489,7 @@ jobs:
           # mistyped FETCHCONTENT_SOURCE_DIR_AOM, so name the seeded aom
           # tree explicitly — otherwise FetchContent clones aom.git.
           # CONFIG_MULTITHREAD=0 + AOM_TARGET_CPU=generic: single-threaded
-          # generic aom (wazero has no threads, no SIMD probing). The
+          # generic aom (wazy has no threads, no SIMD probing). The
           # 16 MiB stack is load-bearing: aom's speed-4 partition search
           # traps with out-of-bounds access on the default wasm stack.
           "$cmake" -S "$av" -B "$work/build" \
@@ -648,7 +648,7 @@ jobs:
           export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
           cd "$ds"
           # Replace unconditional std::thread::scope in src/main.rs with
-          # sequential decoding (wazero has no WASI threads).
+          # sequential decoding (wazy has no WASI threads).
           python3 - <<'PY'
           p = "src/main.rs"
           s = open(p).read()
