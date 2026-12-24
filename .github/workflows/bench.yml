@@ -1,0 +1,520 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: "Baseline git ref (tag, branch, or SHA)"
+        required: false
+        type: string
+        default: "v0.4.0"
+      wasi_run_id:
+        description: "Completed WASI workflow run ID for candidate .wasm assets (blank reuses baseline release .wasm set)"
+        required: false
+        type: string
+        default: ""
+      rounds:
+        description: "Number of interleaved benchmark rounds"
+        required: false
+        type: string
+        default: "8"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CORPUS_TAG: bench-corpus-v1
+  CORPUS_ASSET: bench-corpus-v1.tar.gz
+  CORPUS_SHA256: c2b01ede02a71f99b5266edbe1a537c3ab75494d6ffcb76ae6861efcbbda1baa
+  BENCHSTAT_VERSION: 331cfee220ce54d788076ce2dacde2fcfb53519a
+  BASELINE_WASM_FALLBACK_TAG: v0.4.0
+  WASM_TOOLS: "avifdec avifenc cjpeg dssim gifsicle icotool jpegtran pngquant"
+
+jobs:
+  bench:
+    name: Bench (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Checkout baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.baseline_ref || 'v0.4.0' }}
+          path: baseline
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: candidate/go.mod
+          cache-dependency-path: candidate/go.sum
+
+      - name: Prepare workspace and install benchstat
+        env:
+          INPUT_ROUNDS: ${{ inputs.rounds || '8' }}
+          INPUT_WASI_RUN_ID: ${{ inputs.wasi_run_id }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$INPUT_ROUNDS" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::rounds must be a positive integer, got '$INPUT_ROUNDS'" >&2
+            exit 1
+          fi
+          if [ -n "$INPUT_WASI_RUN_ID" ] && ! [[ "$INPUT_WASI_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::wasi_run_id must be numeric, got '$INPUT_WASI_RUN_ID'" >&2
+            exit 1
+          fi
+          work="$RUNNER_TEMP/bench"
+          mkdir -p \
+            "$work/bin" \
+            "$work/empty-bin" \
+            "$work/corpus" \
+            "$work/corpus-images" \
+            "$work/results" \
+            "$work/manifests" \
+            "$work/arms/wasm-baseline/bin" \
+            "$work/arms/wasm-baseline/tools" \
+            "$work/arms/wasm-baseline/cfg" \
+            "$work/arms/wasm-baseline/cache" \
+            "$work/arms/wasm-candidate/bin" \
+            "$work/arms/wasm-candidate/tools" \
+            "$work/arms/wasm-candidate/cfg" \
+            "$work/arms/wasm-candidate/cache" \
+            "$work/arms/native/bin" \
+            "$work/arms/native/tools" \
+            "$work/arms/native/cfg" \
+            "$work/arms/native/cache"
+          GOBIN="$RUNNER_TEMP/bin" go install "golang.org/x/perf/cmd/benchstat@${BENCHSTAT_VERSION}"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "WORK=$work" >> "$GITHUB_ENV"
+
+      - name: Download and verify benchmark corpus
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$CORPUS_TAG" \
+            --pattern "$CORPUS_ASSET" \
+            --dir "$WORK" \
+            --repo "$GITHUB_REPOSITORY"
+          echo "${CORPUS_SHA256}  ${WORK}/${CORPUS_ASSET}" | sha256sum -c -
+          tar -xzf "${WORK}/${CORPUS_ASSET}" -C "$WORK/corpus"
+          (cd "$WORK/corpus" && sha256sum -c SHA256SUMS)
+          cp "$WORK/corpus/"*.jpg "$WORK/corpus/"*.png "$WORK/corpus/"*.gif "$WORK/corpus/"*.ico "$WORK/corpus-images/"
+
+      - name: Build baseline and candidate binaries
+        id: build
+        run: |
+          set -euo pipefail
+          (cd candidate && go build -o "$WORK/arms/wasm-candidate/bin/picrunch" .)
+          (cd baseline && go build -o "$WORK/arms/wasm-baseline/bin/picrunch" .)
+          cp "$WORK/arms/wasm-candidate/bin/picrunch" "$WORK/arms/native/bin/picrunch"
+          (cd candidate && go test -c -tags=bench -o "$WORK/bin/bench-candidate.test" .)
+          if [ -f baseline/bench_test.go ]; then
+            (cd baseline && go test -c -tags=bench -o "$WORK/bin/bench-baseline.test" .)
+            echo "has_baseline_bench=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_baseline_bench=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Stage WASM baseline and candidate arms
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_REF: ${{ inputs.baseline_ref || 'v0.4.0' }}
+          WASI_RUN_ID: ${{ inputs.wasi_run_id }}
+        run: |
+          set -euo pipefail
+          wasm_tag="$BASELINE_REF"
+          if ! gh release download "$wasm_tag" \
+            --pattern '*.wasm' \
+            --pattern 'wasm-checksums.txt' \
+            --dir "$WORK/arms/wasm-baseline/tools" \
+            --repo "$GITHUB_REPOSITORY" 2>/dev/null; then
+            echo "No release assets for '$wasm_tag'; falling back to '$BASELINE_WASM_FALLBACK_TAG'"
+            wasm_tag="$BASELINE_WASM_FALLBACK_TAG"
+            rm -f "$WORK/arms/wasm-baseline/tools/"*.wasm "$WORK/arms/wasm-baseline/tools/wasm-checksums.txt"
+            gh release download "$wasm_tag" \
+              --pattern '*.wasm' \
+              --pattern 'wasm-checksums.txt' \
+              --dir "$WORK/arms/wasm-baseline/tools" \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+          echo "baseline_wasm_tag=$wasm_tag" >> "$GITHUB_ENV"
+          (cd "$WORK/arms/wasm-baseline/tools" && sha256sum -c wasm-checksums.txt)
+
+          if [ -n "$WASI_RUN_ID" ]; then
+            mkdir -p "$WORK/wasi-artifacts"
+            gh run download "$WASI_RUN_ID" \
+              --repo "$GITHUB_REPOSITORY" \
+              --dir "$WORK/wasi-artifacts"
+            find "$WORK/wasi-artifacts" -type f -name '*.wasm' -exec cp {} "$WORK/arms/wasm-candidate/tools/" \;
+            for tool in $WASM_TOOLS; do
+              test -s "$WORK/arms/wasm-candidate/tools/${tool}.wasm"
+            done
+          else
+            cp "$WORK/arms/wasm-baseline/tools/"*.wasm "$WORK/arms/wasm-candidate/tools/"
+          fi
+
+          verify_wasm_arm() {
+            local arm="$1"
+            local out
+            out=$(env PATH="$WORK/empty-bin" \
+              PICRUNCH_BIN_DIR="$WORK/arms/${arm}/tools" \
+              XDG_CONFIG_HOME="$WORK/arms/${arm}/cfg" \
+              XDG_CACHE_HOME="$WORK/arms/${arm}/cache" \
+              "$WORK/arms/${arm}/bin/picrunch" doctor)
+            printf '%s' "$out" | python3 -c '
+          import json, os, sys
+          arm = sys.argv[1]
+          tools = os.environ["WASM_TOOLS"].split()
+          d = json.load(sys.stdin)
+          for t in tools:
+              info = d.get("tools", {}).get(t, {})
+              assert info.get("source") == "wasm", f"{arm}: {t} source={info.get(\"source\")}"
+          assert d.get("cjpeg_suitability") == "suitable", f"{arm}: cjpeg_suitability={d.get(\"cjpeg_suitability\")}"
+          print(f"{arm}: verified all {len(tools)} WASM tools and cjpeg_suitability=suitable")
+          ' "$arm"
+          }
+          verify_wasm_arm wasm-baseline
+          verify_wasm_arm wasm-candidate
+
+      - name: Stage best-effort native arm
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          native_tools="$WORK/arms/native/tools"
+          native_bin="$WORK/arms/native/bin/picrunch"
+          notes="$WORK/results/native-notes.md"
+
+          # Catalogue native prebuilts (explicitly excluding ssimulacra2 so
+          # amd64 uses dssim at the same 0.005 target as the WASM arms).
+          if [ "$ARCH" = "amd64" ]; then
+            env PICRUNCH_BIN_DIR="$native_tools" \
+              XDG_CONFIG_HOME="$WORK/arms/native/cfg" \
+              XDG_CACHE_HOME="$WORK/arms/native/cache" \
+              "$native_bin" install pngquant avifenc avifdec dssim oxipng || true
+          else
+            env PICRUNCH_BIN_DIR="$native_tools" \
+              XDG_CONFIG_HOME="$WORK/arms/native/cfg" \
+              XDG_CACHE_HOME="$WORK/arms/native/cache" \
+              "$native_bin" install oxipng || true
+          fi
+          rm -f "$native_tools/"*.wasm "$native_tools/ssimulacra2"
+
+          # Best-effort Ubuntu packages for codecs without Linux catalogue prebuilts.
+          # Do not install libjpeg-turbo-progs for cjpeg: stock libjpeg is rejected
+          # by probeCjpeg and MozJPEG is not packaged in Ubuntu.
+          sudo apt-get update -qq || true
+          apt_pkgs="gifsicle icoutils"
+          if [ "$ARCH" = "arm64" ]; then
+            apt_pkgs="$apt_pkgs pngquant libavif-bin"
+          fi
+          # shellcheck disable=SC2086
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $apt_pkgs || true
+
+          # Symlink discovered native system tools into native_tools so Tier B/C
+          # can run with the same scrubbed-PATH harness helper as WASM arms,
+          # while never exposing ssimulacra2 or stock cjpeg.
+          for tool in pngquant avifenc avifdec dssim gifsicle icotool oxipng; do
+            if [ ! -x "$native_tools/$tool" ] && command -v "$tool" >/dev/null 2>&1; then
+              ln -sf "$(command -v "$tool")" "$native_tools/$tool"
+            fi
+          done
+
+          distro="$(grep -E '^PRETTY_NAME=' /etc/os-release | cut -d= -f2- | tr -d '"')"
+          {
+            echo "Distro: \`${distro}\` (\`${ARCH}\`)"
+            echo ""
+            echo "| Tool | Status | Notes |"
+            echo "|---|---|---|"
+            for tool in avifenc avifdec dssim pngquant cjpeg gifsicle icotool oxipng ssimulacra2; do
+              if [ "$tool" = "ssimulacra2" ]; then
+                echo "| \`${tool}\` | excluded | Intentionally omitted for \`dssim\` parity with WASM arms |"
+              elif [ "$tool" = "cjpeg" ]; then
+                echo "| \`${tool}\` | skipped | MozJPEG not packaged on Ubuntu / Linux catalogue; stock libjpeg rejected |"
+              elif [ -e "$native_tools/$tool" ]; then
+                ver="$(dpkg-query -W -f='${Version}' "$tool" 2>/dev/null || echo 'catalogue/linked')"
+                echo "| \`${tool}\` | staged | \`${ver}\` |"
+              else
+                echo "| \`${tool}\` | skipped | No prebuilt or Ubuntu package available on \`${ARCH}\` |"
+              fi
+            done
+          } > "$notes"
+          cat "$notes"
+
+      - name: Run interleaved benchmark rounds
+        env:
+          ROUNDS: ${{ inputs.rounds || '8' }}
+          HAS_BASELINE_BENCH: ${{ steps.build.outputs.has_baseline_bench }}
+        run: |
+          set -euo pipefail
+          results="$WORK/results"
+          manifests="$WORK/manifests"
+          touch \
+            "$results/tier-a-baseline.txt" "$results/tier-a-candidate.txt" "$results/tier-a-native.txt" \
+            "$results/tier-b-baseline.txt" "$results/tier-b-candidate.txt" "$results/tier-b-native.txt" \
+            "$results/tier-c-baseline.txt" "$results/tier-c-candidate.txt" "$results/tier-c-native.txt"
+
+          run_tier_a() {
+            local arm="$1"
+            local out="$2"
+            local test_bin="$WORK/bin/bench-candidate.test"
+            local run_dir="candidate"
+            if [ "$arm" = "wasm-baseline" ] && [ "$HAS_BASELINE_BENCH" = "true" ]; then
+              test_bin="$WORK/bin/bench-baseline.test"
+              run_dir="baseline"
+            fi
+            (
+              cd "$run_dir"
+              env PICRUNCH_BENCH_BIN_DIR="$WORK/arms/${arm}/tools" \
+                "$test_bin" \
+                -test.run='^$' \
+                -test.bench='^BenchmarkTierA' \
+                -test.benchtime=1x \
+                -test.count=1 \
+                -test.cpu=1 \
+                -test.timeout=10m
+            ) >> "$out"
+          }
+
+          run_tier_b() {
+            local arm="$1"
+            local out="$2"
+            env PICRUNCH_BENCH_BIN="$WORK/arms/${arm}/bin/picrunch" \
+              PICRUNCH_BENCH_BIN_DIR="$WORK/arms/${arm}/tools" \
+              PICRUNCH_BENCH_CACHE_DIR="$WORK/arms/${arm}/cache" \
+              PICRUNCH_BENCH_SINGLE_IMAGE="$WORK/corpus-images/flat.png" \
+              "$WORK/bin/bench-candidate.test" \
+              -test.run='^$' \
+              -test.bench='^BenchmarkTierB' \
+              -test.benchtime=1x \
+              -test.count=1 \
+              -test.timeout=10m >> "$out"
+          }
+
+          invariant_ok="true"
+          invariant_log="$results/invariant-details.txt"
+          : > "$invariant_log"
+
+          run_tier_c() {
+            local arm="$1"
+            local round="$2"
+            local out="$3"
+            local snap_out=""
+            local snap_base=""
+            if [ "$round" -eq 1 ]; then
+              snap_out="$manifests/${arm}-manifest.json"
+            fi
+            if [ "$arm" = "wasm-candidate" ] && [ -s "$manifests/wasm-baseline-manifest.json" ]; then
+              snap_base="$manifests/wasm-baseline-manifest.json"
+            fi
+            local tmp_out
+            tmp_out="$(mktemp)"
+            if ! env PICRUNCH_BENCH_BIN="$WORK/arms/${arm}/bin/picrunch" \
+              PICRUNCH_BENCH_BIN_DIR="$WORK/arms/${arm}/tools" \
+              PICRUNCH_BENCH_CACHE_DIR="$WORK/arms/${arm}/cache" \
+              PICRUNCH_BENCH_CORPUS="$WORK/corpus-images" \
+              PICRUNCH_BENCH_OUT="$snap_out" \
+              PICRUNCH_BENCH_BASELINE="$snap_base" \
+              "$WORK/bin/bench-candidate.test" \
+              -test.run='^$' \
+              -test.bench='^BenchmarkTierCBatch$' \
+              -test.benchtime=1x \
+              -test.count=1 \
+              -test.timeout=10m > "$tmp_out" 2>&1; then
+              if [ "$arm" = "wasm-candidate" ]; then
+                invariant_ok="false"
+                {
+                  echo "=== Round $round ($arm) ==="
+                  cat "$tmp_out"
+                } >> "$invariant_log"
+              else
+                echo "::warning::Tier C failed for arm $arm in round $round"
+              fi
+            fi
+            cat "$tmp_out" >> "$out"
+            rm -f "$tmp_out"
+          }
+
+          for round in $(seq 1 "$ROUNDS"); do
+            echo "::group::Round $round of $ROUNDS"
+            if [ $((round % 2)) -eq 1 ]; then
+              order="wasm-baseline wasm-candidate"
+            else
+              order="wasm-candidate wasm-baseline"
+            fi
+            for arm in $order; do
+              if [ "$arm" = "wasm-baseline" ]; then
+                suffix="baseline"
+              else
+                suffix="candidate"
+              fi
+              echo "--- $arm (round $round) ---"
+              run_tier_a "$arm" "$results/tier-a-${suffix}.txt" || echo "::warning::Tier A failed for $arm in round $round"
+              run_tier_b "$arm" "$results/tier-b-${suffix}.txt" || echo "::warning::Tier B failed for $arm in round $round"
+              run_tier_c "$arm" "$round" "$results/tier-c-${suffix}.txt"
+            done
+            echo "--- native (round $round) ---"
+            run_tier_a "native" "$results/tier-a-native.txt" || echo "::warning::Tier A failed for native in round $round"
+            run_tier_b "native" "$results/tier-b-native.txt" || echo "::warning::Tier B failed for native in round $round"
+            run_tier_c "native" "$round" "$results/tier-c-native.txt"
+            echo "::endgroup::"
+          done
+
+          echo "$invariant_ok" > "$results/invariant-status.txt"
+
+      - name: Compute benchstat and publish job summary
+        if: always()
+        env:
+          ARCH: ${{ matrix.arch }}
+          RUNNER_NAME_LABEL: ${{ matrix.runner }}
+          BASELINE_REF: ${{ inputs.baseline_ref || 'v0.4.0' }}
+          WASI_RUN_ID: ${{ inputs.wasi_run_id }}
+          ROUNDS: ${{ inputs.rounds || '8' }}
+          HAS_BASELINE_BENCH: ${{ steps.build.outputs.has_baseline_bench }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WORK:-}" ] || [ ! -d "$WORK/results" ]; then
+            {
+              echo "## Benchmark Summary (\`${ARCH}\`)"
+              echo ""
+              echo "Benchmark setup did not complete."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          results="$WORK/results"
+          inv="$(cat "$results/invariant-status.txt" 2>/dev/null || echo 'unknown')"
+
+          run_benchstat() {
+            local tier="$1"
+            local base_file="$results/tier-${tier}-baseline.txt"
+            local cand_file="$results/tier-${tier}-candidate.txt"
+            local out_file="$results/benchstat-tier-${tier}.txt"
+            if [ -s "$base_file" ] && [ -s "$cand_file" ]; then
+              benchstat -alpha 0.05 "$base_file" "$cand_file" > "$out_file" 2>&1 || true
+            else
+              echo "No benchmark samples recorded for tier ${tier}." > "$out_file"
+            fi
+            local native_file="$results/tier-${tier}-native.txt"
+            if [ -s "$cand_file" ] && [ -s "$native_file" ]; then
+              {
+                echo ""
+                echo "--- candidate vs native ---"
+                benchstat -alpha 0.05 "$cand_file" "$native_file" 2>&1 || true
+              } >> "$out_file"
+            fi
+          }
+          run_benchstat a
+          run_benchstat b
+          run_benchstat c
+          cat "$results/benchstat-tier-a.txt" "$results/benchstat-tier-b.txt" "$results/benchstat-tier-c.txt" > "$results/benchstat.txt"
+
+          {
+            echo "## Benchmark Summary (\`${ARCH}\`)"
+            echo ""
+            echo "- **Runner:** \`${RUNNER_NAME_LABEL}\`"
+            echo "- **Baseline ref:** \`${BASELINE_REF}\` (\`.wasm\` tag: \`${baseline_wasm_tag:-unknown}\`)"
+            if [ -n "$WASI_RUN_ID" ]; then
+              echo "- **Candidate WASI run ID:** \`${WASI_RUN_ID}\`"
+            else
+              echo "- **Candidate WASI assets:** reused baseline release \`.wasm\` set"
+            fi
+            echo "- **Interleaved rounds:** \`${ROUNDS}\`"
+            echo "- **Separate baseline Tier A test binary:** \`${HAS_BASELINE_BENCH:-false}\`"
+            if [ "$inv" = "true" ]; then
+              echo "- **Invariant gate:** PASS"
+            else
+              echo "- **Invariant gate:** FAIL (see details below)"
+            fi
+            echo "- **Significance threshold:** \`p < 0.05\` and \`> 5%\` noise floor (speed regressions never fail CI; only invariant violations fail)."
+            echo ""
+
+            for tier in a b c; do
+              tier_upper="$(echo "$tier" | tr '[:lower:]' '[:upper:]')"
+              echo "### Tier ${tier_upper} (\`benchstat\` baseline vs candidate)"
+              echo ""
+              echo '```text'
+              cat "$results/benchstat-tier-${tier}.txt"
+              echo '```'
+              echo ""
+            done
+
+            echo "### \`.wasm\` Byte-Size Deltas"
+            echo ""
+            echo "| Module | Baseline (B) | Candidate (B) | Delta (B) | Delta (%) |"
+            echo "|---|---:|---:|---:|---:|"
+            for tool in $WASM_TOOLS; do
+              bpath="$WORK/arms/wasm-baseline/tools/${tool}.wasm"
+              cpath="$WORK/arms/wasm-candidate/tools/${tool}.wasm"
+              if [ -f "$bpath" ] && [ -f "$cpath" ]; then
+                bsize="$(wc -c < "$bpath" | tr -d ' ')"
+                csize="$(wc -c < "$cpath" | tr -d ' ')"
+                # shellcheck disable=SC2016
+                python3 -c '
+          import sys
+          tool, b, c = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+          delta = c - b
+          pct = (delta / b * 100.0) if b else 0.0
+          print(f"| `{tool}.wasm` | {b:,} | {c:,} | {delta:+,} | {pct:+.2f}% |")
+          ' "$tool" "$bsize" "$csize"
+              fi
+            done
+            echo ""
+
+            if [ -f "$results/native-notes.md" ]; then
+              echo "### Native Reference Arm"
+              echo ""
+              cat "$results/native-notes.md"
+              echo ""
+            fi
+
+            if [ "$inv" != "true" ] && [ -s "$results/invariant-details.txt" ]; then
+              echo "### Invariant Violations"
+              echo ""
+              echo '```text'
+              cat "$results/invariant-details.txt"
+              echo '```'
+              echo ""
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-results-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/bench/results/
+            ${{ runner.temp }}/bench/manifests/
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Enforce invariant gate
+        run: |
+          set -euo pipefail
+          inv="$(cat "$WORK/results/invariant-status.txt" 2>/dev/null || echo 'false')"
+          if [ "$inv" != "true" ]; then
+            echo "::error::Benchmark invariant gate failed. Check the job summary and uploaded artifacts." >&2
+            exit 1
+          fi
