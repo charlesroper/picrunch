@@ -63,7 +63,7 @@ The `skills` CLI prompts for the target agents. For a non-interactive global ins
 npx skills add charlesroper/picrunch --skill picrunch -g -a opencode -y
 ```
 
-Project installs go to the agent's project skill directory; `-g` installs go to the user skill directory. The CLI prints the target path. The installed skill folder contains only `SKILL.md` (no prebuilt binaries). On first run, the skill uses `picrunch` on `PATH` if present; otherwise it asks before downloading and verifying only the single matching host archive into the per-user config directory. Downloaded encoder tools live outside the skill folder, so skill updates do not replace them. Skill installation needs no Go toolchain and compiles nothing.
+Project installs go to the agent's project skill directory; `-g` installs go to the user skill directory. The CLI prints the target path. The installed skill folder contains `SKILL.md` and `references/` (no prebuilt binaries). On first run, the skill uses `picrunch` on `PATH` if present; otherwise it asks before downloading and verifying only the single matching host archive into the per-user config directory. Downloaded encoder tools live outside the skill folder, so skill updates do not replace them. Skill installation needs no Go toolchain and compiles nothing.
 
 To test this checkout as a global OpenCode skill before publishing (replaces an existing global `picrunch` skill):
 

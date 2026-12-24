@@ -19,7 +19,9 @@ only the judgement calls a reviewer must check.
   a new error branch in a handler needs a test that checks both.
 - **Docs follow behaviour in the same diff.** A change to flags, report
   fields, statuses or exit codes updates `skills/picrunch/SKILL.md` (the
-  canonical flag table) and the conventions doc together; update
+  canonical flag table), `skills/picrunch/references/` (tool matrix,
+  `doctor`/`install`/`update`/`uninstall` details and Manifest semantics)
+  and the conventions doc together; update
   `README.md` when its examples or narrative mention the changed
   behaviour. The help-sync test covers flags and exit codes only, not
   example output or wording.
