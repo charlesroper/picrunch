@@ -15,7 +15,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/tetratelabs/wazero"
+	"github.com/samyfodil/wazy"
 )
 
 var (
@@ -490,7 +490,7 @@ func TestBlackBoxCjpegWasmOverridesStock(t *testing.T) {
 }
 
 // runFixtureOnce compiles bin on r and instantiates it with stdout captured.
-func runFixtureOnce(t *testing.T, ctx context.Context, r wazero.Runtime, bin []byte) string {
+func runFixtureOnce(t *testing.T, ctx context.Context, r wazy.Runtime, bin []byte) string {
 	t.Helper()
 	compiled, err := r.CompileModule(ctx, bin)
 	if err != nil {
@@ -499,11 +499,11 @@ func runFixtureOnce(t *testing.T, ctx context.Context, r wazero.Runtime, bin []b
 	dir := t.TempDir()
 	writeTestFile(t, filepath.Join(dir, "in.bin"), "cache-test")
 	var stdout bytes.Buffer
-	cfg := wazero.NewModuleConfig().
+	cfg := wazy.NewModuleConfig().
 		WithName("").
 		WithArgs("fixture", "-o", "/tmp/out.bin", "/tmp/in.bin").
 		WithStdout(&stdout).
-		WithFSConfig(wazero.NewFSConfig().WithDirMount(dir, "/tmp"))
+		WithFSConfig(wazy.NewFSConfig().WithDirMount(dir, "/tmp"))
 	mod, err := r.InstantiateModule(ctx, compiled, cfg)
 	if mod != nil {
 		_ = mod.Close(ctx)

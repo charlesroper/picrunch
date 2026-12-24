@@ -25,9 +25,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/tetratelabs/wazero"
-	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
-	"github.com/tetratelabs/wazero/sys"
+	"github.com/samyfodil/wazy"
+	"github.com/samyfodil/wazy/imports/wasi_snapshot_preview1"
+	"github.com/samyfodil/wazy/sys"
 )
 
 func isWasmPath(name string) bool {
@@ -44,7 +44,7 @@ func wasmToolName(modulePath string) string {
 
 var (
 	wasmRuntimeOnce sync.Once
-	wasmRuntimeInst wazero.Runtime
+	wasmRuntimeInst wazy.Runtime
 )
 
 // defaultWasmCacheDir returns the OS user cache directory for compiled
@@ -61,21 +61,21 @@ func defaultWasmCacheDir() (string, error) {
 // instantiated. When cacheDir is non-empty, compiled modules are
 // persisted there; any cache setup error falls back silently to
 // in-memory compilation so read-only or sandboxed hosts still run.
-func newWasmRuntime(ctx context.Context, cacheDir string) wazero.Runtime {
-	cfg := wazero.NewRuntimeConfig()
+func newWasmRuntime(ctx context.Context, cacheDir string) wazy.Runtime {
+	cfg := wazy.NewRuntimeConfig()
 	if cacheDir != "" {
-		if cache, err := wazero.NewCompilationCacheWithDir(cacheDir); err == nil {
+		if cache, err := wazy.NewCompilationCacheWithDir(cacheDir); err == nil {
 			cfg = cfg.WithCompilationCache(cache)
 		}
 	}
-	r := wazero.NewRuntimeWithConfig(ctx, cfg)
+	r := wazy.NewRuntimeWithConfig(ctx, cfg)
 	wasi_snapshot_preview1.MustInstantiate(ctx, r)
 	return r
 }
 
-// wasmRuntime is the process-wide wazero runtime with WASI Preview 1
+// wasmRuntime is the process-wide wazy runtime with WASI Preview 1
 // instantiated. It is never closed; compiled modules and instances are.
-func wasmRuntime() wazero.Runtime {
+func wasmRuntime() wazy.Runtime {
 	wasmRuntimeOnce.Do(func() {
 		cacheDir, _ := defaultWasmCacheDir()
 		wasmRuntimeInst = newWasmRuntime(context.Background(), cacheDir)
@@ -89,15 +89,15 @@ func wasmRuntime() wazero.Runtime {
 // bytes share one engine entry in wazero, so a duplicate must never
 // be compiled (closing it would uncompile the cached winner).
 var (
-	wasmCompiled  sync.Map // path -> wazero.CompiledModule
+	wasmCompiled  sync.Map // path -> wazy.CompiledModule
 	wasmCompileMu sync.Mutex
 )
 
-func compileWasmModule(ctx context.Context, modulePath string) (wazero.CompiledModule, error) {
+func compileWasmModule(ctx context.Context, modulePath string) (wazy.CompiledModule, error) {
 	wasmCompileMu.Lock()
 	defer wasmCompileMu.Unlock()
 	if v, ok := wasmCompiled.Load(modulePath); ok {
-		return v.(wazero.CompiledModule), nil
+		return v.(wazy.CompiledModule), nil
 	}
 	bin, err := os.ReadFile(modulePath)
 	if err != nil {
@@ -286,7 +286,7 @@ func runWasmModule(name string, args ...string) (string, string, int, error) {
 		return "", "", -1, err
 	}
 
-	fsConfig := wazero.NewFSConfig()
+	fsConfig := wazy.NewFSConfig()
 	for _, m := range mounts {
 		if m.readOnly {
 			fsConfig = fsConfig.WithReadOnlyDirMount(m.hostDir, m.guestDir)
@@ -295,7 +295,7 @@ func runWasmModule(name string, args ...string) (string, string, int, error) {
 		}
 	}
 	var stdout, stderr bytes.Buffer
-	cfg := wazero.NewModuleConfig().
+	cfg := wazy.NewModuleConfig().
 		WithName("").
 		WithArgs(append([]string{tool}, guestArgs...)...).
 		WithStdin(bytes.NewReader(nil)).
