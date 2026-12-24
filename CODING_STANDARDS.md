@@ -33,7 +33,9 @@ only the judgement calls a reviewer must check.
 - **Assert mechanisms, not assumptions.** A test about rename, commit
   or presence behaviour must reflect the actual helper semantics
   (e.g. `atomicCommit`'s remove-and-retry fallback, `lookTool`'s
-  directory skip). Read the helper before asserting its failure.
+  directory skip). Read the helper before asserting its failure. When a
+  benchmark or test invokes a tool directly, match the input format and
+  env isolation (`PATH`, `XDG_CONFIG_HOME`) of the production caller.
 - **Test the owning seam.** When a ticket says a command records or
   writes X, the test must run that command and assert X. A fixture
   that seeds X proves only the reader; for example, install a
