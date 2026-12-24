@@ -44,27 +44,3 @@ checksum:
 
 release:
   mode: append
-
-homebrew_casks:
-  - name: picrunch
-    repository:
-      owner: charlesroper
-      name: homebrew-tap
-      branch: main
-      token: "{{ .Env.TAP_GITHUB_TOKEN }}"
-    homepage: https://github.com/charlesroper/picrunch
-    description: Fast image optimiser wrapping MozJPEG, oxipng, pngquant, libavif, gifsicle, and more
-    license: MIT
-    binaries:
-      - picrunch
-
-scoops:
-  - name: picrunch
-    repository:
-      owner: charlesroper
-      name: scoop-bucket
-      branch: main
-      token: "{{ .Env.TAP_GITHUB_TOKEN }}"
-    homepage: https://github.com/charlesroper/picrunch
-    description: Fast image optimiser wrapping MozJPEG, oxipng, pngquant, libavif, gifsicle, and more
-    license: MIT

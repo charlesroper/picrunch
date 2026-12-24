@@ -19,19 +19,6 @@ Image runs print one JSON **Manifest** on stdout and diagnostics on stderr. `doc
 
 Choose the install method that matches your environment. None of them require compiling Go from source except `go install`.
 
-### Homebrew (macOS and Linux)
-
-```sh
-brew install --cask charlesroper/tap/picrunch
-```
-
-### Scoop (Windows)
-
-```powershell
-scoop bucket add charlesroper https://github.com/charlesroper/scoop-bucket
-scoop install charlesroper/picrunch
-```
-
 ### Shell installer (POSIX: Linux and macOS)
 
 ```sh
@@ -177,12 +164,7 @@ git tag v0.4.0
 git push origin v0.4.0
 ```
 
-Tag pushes trigger `.github/workflows/release.yml`, which runs GoReleaser (`.goreleaser.yaml`) to build reproducible archives for all five targets (`CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `main.version=vX.Y.Z`), publish them with `checksums.txt` to the GitHub Release (`release.mode: append`, coexisting with `.github/workflows/wasi.yml`'s `wasm-checksums.txt`), and update the Homebrew cask tap and Scoop bucket. On every push and pull request, CI's `release` job validates `.goreleaser.yaml` and runs `goreleaser release --snapshot --clean`.
-
-One-time human prerequisites before the first GoReleaser tag push:
-
-- Create `charlesroper/homebrew-tap` and `charlesroper/scoop-bucket` on GitHub.
-- Generate a fine-grained personal access token with `Contents: Read and write` access to those two repositories and store it as the `TAP_GITHUB_TOKEN` GitHub Actions secret on `charlesroper/picrunch`.
+Tag pushes trigger `.github/workflows/release.yml`, which runs GoReleaser (`.goreleaser.yaml`) to build reproducible archives for all five targets (`CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `main.version=vX.Y.Z`) and publish them with `checksums.txt` to the GitHub Release (`release.mode: append`, coexisting with `.github/workflows/wasi.yml`'s `wasm-checksums.txt`). On every push and pull request, CI's `release` job validates `.goreleaser.yaml` and runs `goreleaser release --snapshot --clean`.
 
 ## Licence
 
