@@ -263,6 +263,7 @@ jobs:
           export AR_wasm32_wasip1="$sdk/bin/llvm-ar"
           export CFLAGS_wasm32_wasip1="-DPNG_SETJMP_NOT_SUPPORTED"
           export CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-C target-feature=+simd128"
+          # LTO/codegen-units via Cargo profile env (rustc rejects -C lto=fat in RUSTFLAGS on rlibs).
           export CARGO_PROFILE_RELEASE_LTO=fat
           export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
           cd "$pq"
@@ -642,6 +643,7 @@ jobs:
           export CXX_wasm32_wasip1="$sdk/bin/clang++"
           export AR_wasm32_wasip1="$sdk/bin/llvm-ar"
           export CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-C target-feature=+simd128"
+          # LTO/codegen-units via Cargo profile env (rustc rejects -C lto=fat in RUSTFLAGS on rlibs).
           export CARGO_PROFILE_RELEASE_LTO=fat
           export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
           cd "$ds"
@@ -1160,6 +1162,21 @@ jobs:
           pattern: "*-wasm"
           path: ${{ runner.temp }}/artifacts
           merge-multiple: true
+
+      - name: Generate and upload WASI checksums
+        if: matrix.arch == 'amd64'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/checksums"
+          (cd "$RUNNER_TEMP/artifacts" && LC_ALL=C sha256sum -- *.wasm > "$RUNNER_TEMP/checksums/wasm-checksums.txt")
+          cat "$RUNNER_TEMP/checksums/wasm-checksums.txt"
+
+      - name: Upload checksums artifact
+        if: matrix.arch == 'amd64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-checksums
+          path: ${{ runner.temp }}/checksums/wasm-checksums.txt
 
       - name: Build picrunch for the combined smoke test
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/picrunch" .

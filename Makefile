@@ -7,7 +7,7 @@ guards:
 	@! grep -rniwE 'routes?|tracks?|photo[-_]?like' --include='*.go' .
 	@! grep -rnE '^[[:space:]]*go-version:' .github/workflows/*.yml
 	@test -z "$$(awk 'FNR==1{p=0} /^permissions:/{p=1; next} /^[^[:space:]#]/{p=0} p && /contents:[[:space:]]*write/{print FILENAME":"FNR": "$$0}' .github/workflows/*.yml)"
-	@test -z "$$(awk '/^func TestBlackBox/ { if (name != "" && !seen && name != "TestBlackBoxDoctorUsesToolDirOverride") print name; name=$$2; sub(/\(.*/, "", name); seen=0 } index($$0, "t.Parallel()") { seen=1 } END { if (name != "" && !seen && name != "TestBlackBoxDoctorUsesToolDirOverride") print name }' blackbox_test.go)"
+	@test -z "$$(awk '/^func TestBlackBox/ { if (name != "" && !seen && name != "TestBlackBoxDoctorUsesToolDirOverride") print name; name=$$2; sub(/\(.*/, "", name); seen=0 } index($$0, "t.Parallel()") { seen=1 } END { if (name != "" && !seen && name != "TestBlackBoxDoctorUsesToolDirOverride") print name }' *_test.go)"
 	go vet ./...
 	go vet -tags=bench ./...
 
