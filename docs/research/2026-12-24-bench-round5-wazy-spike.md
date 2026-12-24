@@ -1,6 +1,7 @@
 # Benchmark round 5: `wazy v0.10.0` vs `wazero v1.10.1` spike
 
 - **Benchmark run:** [`51611164731`](https://github.com/charlesroper/picrunch/actions/runs/51611164731) (`workflow_dispatch` on `ticket/44-wazy-spike` at `f0c79da`)
+- **Dual-arch WASI smoke run:** [`51612978404`](https://github.com/charlesroper/picrunch/actions/runs/51612978404) (`workflow_dispatch` on `ticket/44-wazy-spike` at `fc7fbe8`) — all 6 build jobs passed; `Smoke (amd64)`: **PASS** (`31 s`); `Smoke (arm64)`: **PASS** (`22 s`)
 - **WASI artifacts (identical to Round 2):** [`51601091009`](https://github.com/charlesroper/picrunch/actions/runs/51601091009) (`d65d330`)
 - **Compared against (Round 2 `wazero`):** [`51601623959`](https://github.com/charlesroper/picrunch/actions/runs/51601623959)
 - **Baseline ref:** `v0.4.0` (`baseline_ref=v0.4.0`, `rounds=8`)
@@ -22,6 +23,7 @@ After Round 2 (`51601623959`) and Round 4 (`51607190628`, Binaryen dropped), the
 On the isolated spike branch `ticket/44-wazy-spike` (`f0c79da`), we swapped `github.com/tetratelabs/wazero` for `github.com/samyfodil/wazy v0.10.0` in `wasm.go`, `wasm_test.go`, `go.mod`, and `go.sum` (4 files changed, `+26/-22` lines).
 
 - Local checks passed with `CGO_ENABLED=0`: `go vet ./...`, `go vet -tags=bench ./...`, `go test -short ./...`, and `go test -tags=bench -short -run '^TestBench' .`.
+- `wasi.yml` run `51612978404` rebuilt all eight `.wasm` modules and smoke-tested them inside `wazy v0.10.0` across default, lossless, max, and perceptual Modes: `Smoke (amd64)` **PASS** (`31 s`), `Smoke (arm64)` **PASS** (`22 s`).
 - `bench.yml` run `51611164731` passed on both architectures with `invariant: true` and zero runtime warnings (`amd64`: **4 min 50 s**; `arm64`: **6 min 04 s**).
 
 ## Within-run results (`51611164731`: `v0.4.0` `wazero` vs `wazy v0.10.0`)
