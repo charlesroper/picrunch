@@ -1,6 +1,6 @@
 ---
 name: picrunch
-description: Optimise PNG, JPEG, GIF, ICO and SVG images with bundled prebuilt binaries, producing smaller same-format outputs and WebP/AVIF variants. Use when asked to compress, shrink or reduce the size of images or web assets, create modern image formats, or check, install, update and remove the image encoders picrunch needs.
+description: Optimise PNG, JPEG, GIF, ICO and SVG images, producing smaller same-format outputs and WebP/AVIF variants. Use when asked to compress, shrink or reduce the size of images or web assets, create modern image formats, or check, install, update and remove the image encoders picrunch needs.
 ---
 
 # picrunch
@@ -18,25 +18,46 @@ Use this skill when the user asks to:
 
 Do not use it for image editing, lossy JPEG XL encoding, or JPEG XL input. picrunch only optimises existing images and writes an Optimised output or Variants.
 
-## 1. Select the binary
+## 1. Locate or fetch the binary
 
-The five prebuilt binaries and `checksums.txt` are in this skill's directory, beside this `SKILL.md`. Never compile picrunch at install time; no Go toolchain is needed.
+Never compile picrunch at install time; no Go toolchain is needed. No prebuilt binaries are bundled in this skill's directory.
 
-| OS | Architecture | Binary |
+First, check `PATH` for an existing `picrunch` binary and reuse it if found (never download a duplicate copy):
+
+- Linux/macOS: `command -v picrunch`
+- Windows PowerShell: `Get-Command picrunch -ErrorAction SilentlyContinue`
+
+If `picrunch` is not on `PATH`, check whether a previous run already extracted it into the per-user config directory:
+
+- Linux: `${XDG_CONFIG_HOME:-$HOME/.config}/picrunch/bin/picrunch`
+- macOS: `$HOME/Library/Application Support/picrunch/bin/picrunch`
+- Windows: `%APPDATA%\picrunch\bin\picrunch.exe`
+
+If neither exists, **ask the user before downloading anything**. Do not pipe a remote script into a shell (never run `curl ... | sh` or `irm ... | iex`).
+
+Detect the platform with `uname -s` and `uname -m` on Linux/macOS, or `$env:PROCESSOR_ARCHITECTURE` (`AMD64`) on Windows. Only these five targets are supported:
+
+| OS | Architecture | Archive |
 | --- | --- | --- |
-| Linux | amd64 (x86_64) | `picrunch-linux-amd64` |
-| Linux | arm64 (aarch64) | `picrunch-linux-arm64` |
-| macOS | amd64 (Intel) | `picrunch-darwin-amd64` |
-| macOS | arm64 (Apple silicon) | `picrunch-darwin-arm64` |
-| Windows | amd64 | `picrunch-windows-amd64.exe` |
+| Linux | amd64 (x86_64) | `picrunch_<version>_linux_amd64.tar.gz` |
+| Linux | arm64 (aarch64) | `picrunch_<version>_linux_arm64.tar.gz` |
+| macOS | amd64 (Intel) | `picrunch_<version>_darwin_amd64.tar.gz` |
+| macOS | arm64 (Apple silicon) | `picrunch_<version>_darwin_arm64.tar.gz` |
+| Windows | amd64 | `picrunch_<version>_windows_amd64.zip` |
 
-Detect the platform with `uname -s` and `uname -m` on Linux/macOS, or `$env:PROCESSOR_ARCHITECTURE` (`AMD64`) on Windows. Only these five targets are supported. On POSIX, restore the executable bit with `chmod +x <binary>` if the installed copy lost it.
+After the user confirms, download and verify only the single matching archive from GitHub Releases into a temporary directory:
 
-Verify the binary against the checksum manifest before first use:
-
-- Linux: `cd <skill-dir> && sha256sum -c checksums.txt`
-- macOS: `cd <skill-dir> && shasum -a 256 -c checksums.txt`
-- Windows PowerShell: `cd <skill-dir>; Get-FileHash picrunch-windows-amd64.exe -Algorithm SHA256` and compare with the `.exe` line in `checksums.txt`.
+1. Download the release checksum manifest:
+   `https://github.com/charlesroper/picrunch/releases/latest/download/checksums.txt`
+2. Find the single line matching `<os>_<arch>.tar.gz` (or `windows_amd64.zip`) to read the exact archive filename (which embeds `<version>` without a leading `v`) and its SHA-256 digest.
+3. Download only that matching archive:
+   `https://github.com/charlesroper/picrunch/releases/latest/download/<archive>`
+4. Verify SHA-256 against `checksums.txt` before extracting anything:
+   - Linux: `grep "<archive>$" checksums.txt | sha256sum -c -`
+   - macOS: `grep "<archive>$" checksums.txt | shasum -a 256 -c -`
+   - Windows PowerShell: compare `(Get-FileHash <archive> -Algorithm SHA256).Hash` (case-insensitive) against the digest for `<archive>` in `checksums.txt`.
+   If verification fails, stop and delete the downloaded files.
+5. Extract only the `picrunch` (or `picrunch.exe`) binary into the per-user config directory listed above, creating the directory if needed. On POSIX, set the executable bit with `chmod +x <picrunch>`. Delete the temporary directory afterwards.
 
 Below, `<picrunch>` is the path to the selected binary.
 

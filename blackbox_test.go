@@ -1789,6 +1789,18 @@ func TestBlackBoxHelpMatchesSkillDefinition(t *testing.T) {
 			t.Errorf("README.md does not document tool %s", tool)
 		}
 	}
+
+	skillDir := filepath.Join("skills", "picrunch")
+	entries, err := os.ReadDir(skillDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", skillDir, err)
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, "picrunch-") || strings.HasSuffix(name, ".exe") || name == "checksums.txt" {
+			t.Errorf("%s must not contain committed binary or checksum manifest: %s", skillDir, name)
+		}
+	}
 }
 
 func TestBlackBoxDryRunWritesNothing(t *testing.T) {
