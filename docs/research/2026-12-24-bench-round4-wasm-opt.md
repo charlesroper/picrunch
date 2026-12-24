@@ -10,7 +10,7 @@
 
 ## Entry gate
 
-After Round 2 (`51601623959`), meaningful gap remained between WASM and native:
+After Round 2 (`51601623959`), a meaningful gap remained between WASM and native:
 - `avifenc.wasm`: `38.52 ms` vs `7.634 ms` native (`amd64`), `34.65 ms` vs `9.466 ms` native (`arm64`).
 - `avifdec.wasm`: `4.516 ms` vs `3.251 ms` native (`amd64`), `4.180 ms` vs `3.758 ms` native (`arm64`).
 - Tier C `-perceptual` batch: `19.49 s` vs `2.788 s` native (`amd64`), `20.43 s` vs `2.119 s` native (`arm64`).
