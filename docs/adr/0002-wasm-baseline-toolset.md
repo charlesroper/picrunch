@@ -175,6 +175,37 @@ against baseline non-LTO `libjpeg.a`) in `bench.yml` run
   (`+473,950 B`, `4,290,755 B` → `4,764,705 B`) and `invariant: true`
   on both architectures.
 
+## Binaryen `wasm-opt` evaluation (dropped, as built)
+
+Ticket #43 evaluated Binaryen `version_134.a`
+(`SHA-256 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd`)
+running `wasm-opt -O3 --enable-simd` before `llvm-strip` on all eight
+WASI modules (`wasi.yml` run `51606424006`, `bench.yml` run
+`51607190628`, `rounds=8`, `baseline_ref=v0.4.0`), compared
+incrementally against post-Round-2 (`51601623959`, `d65d330`).
+
+Zero modules cleared the strict gate (`>=5%` statistically significant
+speedup at `p < 0.05` with no cross-arch regression, or `>=15%` `.wasm`
+size reduction):
+
+- Size deltas ranged from `-11.23%` (`gifsicle.wasm`) and `-10.58%`
+  (`icotool.wasm`) to `+2.75%` (`avifenc.wasm`); `dssim.wasm` was
+  byte-identical (`0.00%`).
+- On `arm64` (direct `benchstat -alpha 0.05`, Round 2 vs Round 4),
+  `avifdec` (`+15.27%`, `p=0.010`), `pngquant` (`+11.55%`, `p=0.010`),
+  `gifsicle` (`+4.25%`, `p=0.007`), and `TierBCold-4` (`+5.01%`,
+  `p=0.000`) regressed; `avifenc`, `dssim`, `cjpeg`, and `TierCBatch-4`
+  were statistically unchanged.
+- On `amd64`, runner CPUs differed between Round 2 (`AMD EPYC 9V74`)
+  and Round 4 (`AMD EPYC 9V45`), so within-run deltas vs `v0.4.0` were
+  compared: `avifenc` was `-8.45%` (`p=0.005`) vs Round 2's `-11.43%`
+  (`p=0.000`), `cjpeg` was `-6.01%` (`p=0.050`, missing `p < 0.05`),
+  and `avifdec`, `dssim`, `pngquant`, and `gifsicle` were `~`.
+
+Binaryen was therefore dropped completely from
+`.github/workflows/wasi.yml`. See
+`docs/research/2026-12-24-bench-round4-wasm-opt.md` for full numbers.
+
 ## Uninstall contract (as built)
 
 Ticket #15 implemented decision 7 on the shared runner:
