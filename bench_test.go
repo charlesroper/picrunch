@@ -498,7 +498,8 @@ func BenchmarkTierACjpeg(b *testing.B) {
 		b.Skipf("tool %s not available", toolCjpeg)
 	}
 	tmp := b.TempDir()
-	in := copyFixture(b, "photographic.png", filepath.Join(tmp, "in.png"))
+	// MozJPEG cjpeg.wasm disables PNG decoding; feed JPEG input directly.
+	in := copyFixture(b, "photo.jpg", filepath.Join(tmp, "in.jpg"))
 	out := filepath.Join(tmp, "out.jpg")
 	args := cjpegArgs("80", out, in)
 	if _, stderr, code, err := reg.Run(reg.Path(toolCjpeg), args...); err != nil || code != 0 {
