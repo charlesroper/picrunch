@@ -67,20 +67,11 @@ trap 'rm -rf "$tmpdir"' EXIT INT TERM
 checksums_file="$tmpdir/checksums.txt"
 download "$url_prefix/checksums.txt" "$checksums_file" || fail "failed to download $url_prefix/checksums.txt"
 
-if [ -n "$asset" ]; then
-	entry="$(awk -v target="$asset" '{
-		name = $2
-		sub(/^\*/, "", name)
-		if (name == target) { print $1, name; exit }
-	}' "$checksums_file")"
-else
-	pattern="^picrunch_[^/]+_${os}_${arch}\\.tar\\.gz$"
-	entry="$(awk -v pat="$pattern" '{
-		name = $2
-		sub(/^\*/, "", name)
-		if (name ~ pat) { print $1, name; exit }
-	}' "$checksums_file")"
-fi
+entry="$(awk -v target="$asset" -v pat="^picrunch_[^/]+_${os}_${arch}\\.tar\\.gz$" '{
+	name = $2
+	sub(/^\*/, "", name)
+	if (target != "" ? name == target : name ~ pat) { print $1, name; exit }
+}' "$checksums_file")"
 
 if [ -z "$entry" ]; then
 	fail "no checksum entry found for ${os}/${arch} in checksums.txt"
