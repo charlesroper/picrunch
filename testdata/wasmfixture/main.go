@@ -1,4 +1,4 @@
-// Tiny WASI Preview 1 test fixture for picrunch's wazero runner tests
+// Tiny WASI Preview 1 test fixture for picrunch's wazy runner tests
 // (see wasm_test.go). Built with GOOS=wasip1 GOARCH=wasm and invoked
 // through the same commandRunner seam as a real encoder module.
 //
