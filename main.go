@@ -13,7 +13,7 @@ import (
 )
 
 // version is stamped at release time via -ldflags "-X main.version=vX.Y.Z"
-// (see release.sh); unstamped builds report "dev".
+// (see .goreleaser.yaml and .github/workflows/release.yml); unstamped builds report "dev".
 var version = "dev"
 
 type Config struct {
