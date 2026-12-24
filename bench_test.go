@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -40,6 +41,7 @@ const (
 type benchOutputSnapshot struct {
 	Target         string  `json:"target"`
 	Format         string  `json:"format"`
+	Status         string  `json:"status,omitempty"`
 	Path           string  `json:"path,omitempty"`
 	BytesOut       int64   `json:"bytes_out"`
 	DSSIM          float64 `json:"dssim,omitempty"`
@@ -47,6 +49,18 @@ type benchOutputSnapshot struct {
 	SSIMULACRA2    float64 `json:"ssimulacra2,omitempty"`
 	HasSSIMULACRA2 bool    `json:"has_ssimulacra2,omitempty"`
 }
+
+const (
+	violationExitCode         = "exit-code"
+	violationMissingFile      = "missing-file"
+	violationMissingOutput    = "missing-output"
+	violationStatusMismatch   = "status-mismatch"
+	violationEmptyOutput      = "empty-output"
+	violationCorruptOutput    = "corrupt-output"
+	violationSizeDrift        = "size-drift"
+	violationDSSIMDrift       = "dssim-drift"
+	violationSSIMULACRA2Drift = "ssimulacra2-drift"
+)
 
 type benchFileSnapshot struct {
 	Source   string                `json:"source"`
@@ -99,8 +113,16 @@ func validateOutputBytes(format string, data []byte) error {
 		if len(data) < 12 || string(data[4:8]) != "ftyp" {
 			return fmt.Errorf("corrupt avif header")
 		}
+	case "ico":
+		if len(data) < 6 || binary.LittleEndian.Uint16(data[0:2]) != 0 || binary.LittleEndian.Uint16(data[2:4]) != 1 || binary.LittleEndian.Uint16(data[4:6]) == 0 {
+			return fmt.Errorf("corrupt ico header")
+		}
 	}
 	return nil
+}
+
+func isSkippedStatus(status string) bool {
+	return status == statusSkipped || status == statusSkippedLargerWebP
 }
 
 func checkInvariants(baseline, candidate benchSnapshot) []invariantViolation {
@@ -108,7 +130,7 @@ func checkInvariants(baseline, candidate benchSnapshot) []invariantViolation {
 
 	if baseline.ExitCode != candidate.ExitCode {
 		violations = append(violations, invariantViolation{
-			Kind:    "exit-code",
+			Kind:    violationExitCode,
 			Message: fmt.Sprintf("exit code mismatch: baseline=%d candidate=%d", baseline.ExitCode, candidate.ExitCode),
 		})
 	}
@@ -118,7 +140,7 @@ func checkInvariants(baseline, candidate benchSnapshot) []invariantViolation {
 		if !ok {
 			violations = append(violations, invariantViolation{
 				File:    name,
-				Kind:    "missing-file",
+				Kind:    violationMissingFile,
 				Message: "missing from candidate snapshot",
 			})
 			continue
@@ -126,7 +148,7 @@ func checkInvariants(baseline, candidate benchSnapshot) []invariantViolation {
 		if bFile.ExitCode != cFile.ExitCode {
 			violations = append(violations, invariantViolation{
 				File:    name,
-				Kind:    "exit-code",
+				Kind:    violationExitCode,
 				Message: fmt.Sprintf("file exit code mismatch: baseline=%d candidate=%d", bFile.ExitCode, cFile.ExitCode),
 			})
 		}
@@ -144,15 +166,25 @@ func checkInvariants(baseline, candidate benchSnapshot) []invariantViolation {
 			if !ok {
 				violations = append(violations, invariantViolation{
 					File:    name,
-					Kind:    "missing-output",
+					Kind:    violationMissingOutput,
 					Message: fmt.Sprintf("missing output %s", bOut.Target),
 				})
+				continue
+			}
+			if bOut.Status != cOut.Status {
+				violations = append(violations, invariantViolation{
+					File:    name,
+					Kind:    violationStatusMismatch,
+					Message: fmt.Sprintf("output %s status mismatch: baseline=%q candidate=%q", cOut.Target, bOut.Status, cOut.Status),
+				})
+			}
+			if isSkippedStatus(bOut.Status) || isSkippedStatus(cOut.Status) {
 				continue
 			}
 			if cOut.BytesOut <= 0 {
 				violations = append(violations, invariantViolation{
 					File:    name,
-					Kind:    "empty-output",
+					Kind:    violationEmptyOutput,
 					Message: fmt.Sprintf("output %s has %d bytes", cOut.Target, cOut.BytesOut),
 				})
 				continue
@@ -162,13 +194,13 @@ func checkInvariants(baseline, candidate benchSnapshot) []invariantViolation {
 				if err != nil {
 					violations = append(violations, invariantViolation{
 						File:    name,
-						Kind:    "corrupt-output",
+						Kind:    violationCorruptOutput,
 						Message: fmt.Sprintf("read output %s: %v", cOut.Target, err),
 					})
 				} else if err := validateOutputBytes(cOut.Format, data); err != nil {
 					violations = append(violations, invariantViolation{
 						File:    name,
-						Kind:    "corrupt-output",
+						Kind:    violationCorruptOutput,
 						Message: fmt.Sprintf("output %s: %v", cOut.Target, err),
 					})
 				}
@@ -178,7 +210,7 @@ func checkInvariants(baseline, candidate benchSnapshot) []invariantViolation {
 				if drift > benchMaxByteDrift {
 					violations = append(violations, invariantViolation{
 						File: name,
-						Kind: "size-drift",
+						Kind: violationSizeDrift,
 						Message: fmt.Sprintf("output %s byte drift %.2f%% exceeds ±%.2f%% (baseline=%d candidate=%d)",
 							cOut.Target, drift*100, benchMaxByteDrift*100, bOut.BytesOut, cOut.BytesOut),
 					})
@@ -189,7 +221,7 @@ func checkInvariants(baseline, candidate benchSnapshot) []invariantViolation {
 				if drift > benchMaxDSSIMDrift {
 					violations = append(violations, invariantViolation{
 						File: name,
-						Kind: "dssim-drift",
+						Kind: violationDSSIMDrift,
 						Message: fmt.Sprintf("output %s DSSIM drift %.6f exceeds ±%.4f (baseline=%.6f candidate=%.6f)",
 							cOut.Target, drift, benchMaxDSSIMDrift, bOut.DSSIM, cOut.DSSIM),
 					})
@@ -200,7 +232,7 @@ func checkInvariants(baseline, candidate benchSnapshot) []invariantViolation {
 				if drift > benchMaxSSIMULACRA2Drift {
 					violations = append(violations, invariantViolation{
 						File: name,
-						Kind: "ssimulacra2-drift",
+						Kind: violationSSIMULACRA2Drift,
 						Message: fmt.Sprintf("output %s SSIMULACRA2 drift %.4f exceeds ±%.1f (baseline=%.4f candidate=%.4f)",
 							cOut.Target, drift, benchMaxSSIMULACRA2Drift, bOut.SSIMULACRA2, cOut.SSIMULACRA2),
 					})
@@ -227,8 +259,9 @@ func snapshotFromSummary(sum *Summary, exitCode int, metricTool string) benchSna
 		}
 		for _, out := range item.Outputs {
 			o := benchOutputSnapshot{
-				Target:   out.Target,
+				Target:   filepath.Base(out.Target),
 				Format:   out.Format,
+				Status:   out.Status,
 				Path:     out.Target,
 				BytesOut: out.BytesOut,
 			}
@@ -333,6 +366,7 @@ func benchToolRegistry(b *testing.B) *toolRegistry {
 	b.Helper()
 	if d := os.Getenv(benchEnvBinDir); d != "" {
 		b.Setenv(toolDirEnv, d)
+		b.Setenv("PATH", "")
 	}
 	return discoverToolRegistry(nil)
 }
@@ -683,7 +717,7 @@ func TestBenchInvariantsExitCodeMismatch(t *testing.T) {
 		t.Fatalf("expected top-level and per-file exit-code violations, got %v", vs)
 	}
 	for _, v := range vs {
-		if v.Kind != "exit-code" {
+		if v.Kind != violationExitCode {
 			t.Fatalf("unexpected violation kind: %v", v)
 		}
 	}
@@ -691,26 +725,117 @@ func TestBenchInvariantsExitCodeMismatch(t *testing.T) {
 
 func TestBenchInvariantsPreservesPngquantExit99(t *testing.T) {
 	t.Parallel()
-	base := benchSnapshot{
-		ExitCode: 0,
-		Files: map[string]benchFileSnapshot{
-			"photographic.png": {Source: "photographic.png", ExitCode: 99},
+	baseSum := &Summary{
+		Items: []FileResult{
+			{
+				Source: "photographic.png",
+				Outputs: []OutputItem{
+					{Target: filepath.Join(t.TempDir(), "photographic.png"), Format: "png", Status: statusSkipped, BytesOut: 0},
+				},
+			},
 		},
 	}
-	// Both 99: preserved, must pass.
-	if vs := checkInvariants(base, base); len(vs) != 0 {
-		t.Fatalf("expected matching exit 99 to pass, got %v", vs)
-	}
-	// Mismatch (99 vs 0): must fail.
-	cand := benchSnapshot{
-		ExitCode: 0,
-		Files: map[string]benchFileSnapshot{
-			"photographic.png": {Source: "photographic.png", ExitCode: 0},
+	candSkipSum := &Summary{
+		Items: []FileResult{
+			{
+				Source: "photographic.png",
+				Outputs: []OutputItem{
+					{Target: filepath.Join(t.TempDir(), "photographic.png"), Format: "png", Status: statusSkipped, BytesOut: 0},
+				},
+			},
 		},
 	}
-	vs := checkInvariants(base, cand)
-	if len(vs) != 1 || vs[0].Kind != "exit-code" {
+	base := snapshotFromSummary(baseSum, 0, toolDssim)
+	candSkip := snapshotFromSummary(candSkipSum, 0, toolDssim)
+	// Both skipped: preserved, must pass without empty/corrupt violations.
+	if vs := checkInvariants(base, candSkip); len(vs) != 0 {
+		t.Fatalf("expected matching skipped status to pass, got %v", vs)
+	}
+	// Mismatch (skipped vs optimised): must fail with status-mismatch.
+	candOptSum := &Summary{
+		Items: []FileResult{
+			{
+				Source: "photographic.png",
+				Outputs: []OutputItem{
+					{Target: filepath.Join(t.TempDir(), "photographic.png"), Format: "png", Status: statusOptimised, BytesOut: 100},
+				},
+			},
+		},
+	}
+	vs := checkInvariants(base, snapshotFromSummary(candOptSum, 0, toolDssim))
+	if len(vs) != 1 || vs[0].Kind != violationStatusMismatch {
+		t.Fatalf("expected status-mismatch violation when skipped differs, got %v", vs)
+	}
+	// File-level exit 99 mismatch must still fail with exit-code.
+	exitBase := benchSnapshot{
+		ExitCode: 0,
+		Files:    map[string]benchFileSnapshot{"photographic.png": {Source: "photographic.png", ExitCode: 99}},
+	}
+	exitCand := benchSnapshot{
+		ExitCode: 0,
+		Files:    map[string]benchFileSnapshot{"photographic.png": {Source: "photographic.png", ExitCode: 0}},
+	}
+	vs = checkInvariants(exitBase, exitCand)
+	if len(vs) != 1 || vs[0].Kind != violationExitCode {
 		t.Fatalf("expected exit-code violation when exit 99 differs, got %v", vs)
+	}
+}
+
+func TestBenchInvariantsNormalizesTargetAcrossTempDirs(t *testing.T) {
+	t.Parallel()
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	candAVIF := filepath.Join(dirB, "photo.avif")
+	if err := os.WriteFile(candAVIF, []byte{0, 0, 0, 20, 'f', 't', 'y', 'p', 'a', 'v', 'i', 'f'}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	baseSum := &Summary{
+		MetricTool: toolDssim,
+		Items: []FileResult{
+			{
+				Source: "photo.jpg",
+				Outputs: []OutputItem{
+					{Target: filepath.Join(dirA, "photo.avif"), Format: "avif", Status: statusOptimised, BytesOut: 1000, Metric: 0.0040},
+				},
+			},
+		},
+	}
+	candSum := &Summary{
+		MetricTool: toolDssim,
+		Items: []FileResult{
+			{
+				Source: "photo.jpg",
+				Outputs: []OutputItem{
+					{Target: candAVIF, Format: "avif", Status: statusOptimised, BytesOut: 1000, Metric: 0.0040},
+				},
+			},
+		},
+	}
+	base := snapshotFromSummary(baseSum, 0, toolDssim)
+	cand := snapshotFromSummary(candSum, 0, toolDssim)
+	if vs := checkInvariants(base, cand); len(vs) != 0 {
+		t.Fatalf("expected snapshots from different temp dirs to match, got %v", vs)
+	}
+
+	// Drift must still be caught across different temp dirs.
+	driftSum := &Summary{
+		MetricTool: toolDssim,
+		Items: []FileResult{
+			{
+				Source: "photo.jpg",
+				Outputs: []OutputItem{
+					{Target: filepath.Join(dirB, "photo.avif"), Format: "avif", Status: statusOptimised, BytesOut: 1200, Metric: 0.0050},
+				},
+			},
+		},
+	}
+	vs := checkInvariants(base, snapshotFromSummary(driftSum, 0, toolDssim))
+	kinds := map[string]bool{}
+	for _, v := range vs {
+		kinds[v.Kind] = true
+	}
+	if !kinds[violationSizeDrift] || !kinds[violationDSSIMDrift] {
+		t.Fatalf("expected size-drift and dssim-drift across temp dirs, got %v", vs)
 	}
 }
 
@@ -720,6 +845,13 @@ func TestBenchInvariantsEmptyAndCorruptOutputs(t *testing.T) {
 	corruptPNG := filepath.Join(dir, "corrupt.png")
 	if err := os.WriteFile(corruptPNG, []byte("not a png"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	corruptICO := filepath.Join(dir, "multi.ico")
+	if err := os.WriteFile(corruptICO, []byte{0, 0, 2, 0, 1, 0, 0, 0}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateOutputBytes("ico", []byte{0, 0, 1, 0, 1, 0, 16, 16}); err != nil {
+		t.Fatalf("expected valid ico header to pass: %v", err)
 	}
 	base := benchSnapshot{
 		ExitCode: 0,
@@ -733,6 +865,11 @@ func TestBenchInvariantsEmptyAndCorruptOutputs(t *testing.T) {
 				Source:   "corrupt.png",
 				ExitCode: 0,
 				Outputs:  []benchOutputSnapshot{{Target: "out.png", Format: "png", BytesOut: 100}},
+			},
+			"multi.ico": {
+				Source:   "multi.ico",
+				ExitCode: 0,
+				Outputs:  []benchOutputSnapshot{{Target: "multi.ico", Format: "ico", BytesOut: 100}},
 			},
 		},
 	}
@@ -749,18 +886,23 @@ func TestBenchInvariantsEmptyAndCorruptOutputs(t *testing.T) {
 				ExitCode: 0,
 				Outputs:  []benchOutputSnapshot{{Target: "out.png", Format: "png", Path: corruptPNG, BytesOut: 9}},
 			},
+			"multi.ico": {
+				Source:   "multi.ico",
+				ExitCode: 0,
+				Outputs:  []benchOutputSnapshot{{Target: "multi.ico", Format: "ico", Path: corruptICO, BytesOut: 8}},
+			},
 		},
 	}
 	vs := checkInvariants(base, cand)
-	kinds := map[string]bool{}
+	kinds := map[string]int{}
 	for _, v := range vs {
-		kinds[v.Kind] = true
+		kinds[v.Kind]++
 	}
-	if !kinds["empty-output"] {
-		t.Fatalf("expected empty-output violation, got %v", vs)
+	if kinds[violationEmptyOutput] != 1 {
+		t.Fatalf("expected 1 empty-output violation, got %v", vs)
 	}
-	if !kinds["corrupt-output"] {
-		t.Fatalf("expected corrupt-output violation, got %v", vs)
+	if kinds[violationCorruptOutput] != 2 {
+		t.Fatalf("expected 2 corrupt-output violations (png + ico), got %v", vs)
 	}
 }
 
@@ -796,7 +938,7 @@ func TestBenchInvariantsByteSizeDrift(t *testing.T) {
 		},
 	}
 	vs := checkInvariants(base, badCand)
-	if len(vs) != 1 || vs[0].Kind != "size-drift" {
+	if len(vs) != 1 || vs[0].Kind != violationSizeDrift {
 		t.Fatalf("expected size-drift violation, got %v", vs)
 	}
 }
@@ -844,7 +986,7 @@ func TestBenchInvariantsPerceptualDrift(t *testing.T) {
 	for _, v := range vs {
 		kinds[v.Kind] = true
 	}
-	if !kinds["dssim-drift"] || !kinds["ssimulacra2-drift"] {
+	if !kinds[violationDSSIMDrift] || !kinds[violationSSIMULACRA2Drift] {
 		t.Fatalf("expected both dssim-drift and ssimulacra2-drift, got %v", vs)
 	}
 }
