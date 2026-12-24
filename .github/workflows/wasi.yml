@@ -52,9 +52,6 @@ env:
   WASI_SDK_RELEASE: wasi-sdk-35
   WASI_SDK_VERSION: "35.0"
   WASI_SDK_SHA256: 92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72
-  # WebAssembly/binaryen: wasm-opt post-link optimisation pass (ticket #43).
-  BINARYEN_VERSION: version_134.a
-  BINARYEN_SHA256: 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd
   # MozJPEG's CMakeLists requires < 3.5-compatible CMake; pin the last 3.31.
   CMAKE_VERSION: 3.31.9
   CMAKE_SHA256: 312d78e0b7c5c9b4a97a87a46c3e525aa84895fe8135c238c4616bba73dc9518
@@ -125,13 +122,9 @@ jobs:
           fetch mozjpeg.tar.gz \
             "https://github.com/mozilla/mozjpeg/archive/refs/tags/${MOZJPEG_VERSION}.tar.gz" \
             "$MOZJPEG_SHA256"
-          fetch binaryen.tar.gz \
-            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
-            "$BINARYEN_SHA256"
           tar -xzf "$work/wasi-sdk.tar.gz" -C "$work"
           tar -xzf "$work/cmake.tar.gz" -C "$work"
           tar -xzf "$work/mozjpeg.tar.gz" -C "$work"
-          tar -xzf "$work/binaryen.tar.gz" -C "$work"
 
       - name: Build MozJPEG WASI modules (cjpeg, jpegtran)
         run: |
@@ -149,10 +142,6 @@ jobs:
           "$cmake" --build "$work/build" --target cjpeg-static jpegtran-static
           cp "$work/build/cjpeg-static" "$work/dist/cjpeg.wasm"
           cp "$work/build/jpegtran-static" "$work/dist/jpegtran.wasm"
-          wasm_opt="$work/binaryen-${BINARYEN_VERSION}/bin/wasm-opt"
-          for m in "$work/dist/cjpeg.wasm" "$work/dist/jpegtran.wasm"; do
-            "$wasm_opt" -O3 --enable-simd "$m" -o "$m.opt" && mv "$m.opt" "$m"
-          done
           # Strip DWARF/name sections: smaller, and removes build-path bytes
           # so the hashes no longer depend on the build directory.
           "$sdk/bin/llvm-strip" "$work/dist/cjpeg.wasm" "$work/dist/jpegtran.wasm"
@@ -239,13 +228,9 @@ jobs:
           fetch libimagequant.tar.gz \
             "https://github.com/ImageOptim/libimagequant/archive/${LIBIMAGEQUANT_COMMIT}.tar.gz" \
             "$LIBIMAGEQUANT_SHA256"
-          fetch binaryen.tar.gz \
-            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
-            "$BINARYEN_SHA256"
           tar -xzf "$work/wasi-sdk.tar.gz" -C "$work"
           tar -xzf "$work/pngquant.tar.gz" -C "$work"
           tar -xzf "$work/libimagequant.tar.gz" -C "$work"
-          tar -xzf "$work/binaryen.tar.gz" -C "$work"
           # The tarball's lib/ submodule is empty; seed it with libimagequant.
           pq="$work/pngquant-${PNGQUANT_VERSION}"
           rm -rf "${pq:?}/lib"
@@ -315,9 +300,6 @@ jobs:
           cargo build --release --target wasm32-wasip1 \
             --features static,z-static --locked
           cp target/wasm32-wasip1/release/pngquant.wasm "$work/dist/pngquant.wasm"
-          "$work/binaryen-${BINARYEN_VERSION}/bin/wasm-opt" -O3 --enable-simd \
-            "$work/dist/pngquant.wasm" -o "$work/dist/pngquant.wasm.opt" \
-            && mv "$work/dist/pngquant.wasm.opt" "$work/dist/pngquant.wasm"
           "$sdk/bin/llvm-strip" "$work/dist/pngquant.wasm"
 
       - name: Upload module as workflow artifact
@@ -406,9 +388,6 @@ jobs:
           fetch libargparse.tar.gz \
             "https://github.com/kmurray/libargparse/archive/${LIBARGPARSE_COMMIT}.tar.gz" \
             "$LIBARGPARSE_SHA256"
-          fetch binaryen.tar.gz \
-            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
-            "$BINARYEN_SHA256"
           # aom's googlesource archive is not byte-stable between
           # downloads; verify the extracted tree (modes, types, symlink
           # targets and file contents) hash instead of the gzip bytes.
@@ -431,7 +410,6 @@ jobs:
           tar -xzf "$work/libpng.tar.gz" -C "$work"
           tar -xzf "$work/libjpeg.tar.gz" -C "$work"
           tar -xzf "$work/libargparse.tar.gz" -C "$work"
-          tar -xzf "$work/binaryen.tar.gz" -C "$work"
           # Seed libavif's ext/ LOCAL layout (see its cmake/Modules) with
           # the verified tarballs so nothing is cloned at configure time.
           av="$work/libavif-${LIBAVIF_VERSION#v}"
@@ -536,9 +514,6 @@ jobs:
           fi
           "$cmake" --build "$work/build" --target avifenc --parallel
           cp "$work/build/avifenc" "$work/dist/avifenc.wasm"
-          "$work/binaryen-${BINARYEN_VERSION}/bin/wasm-opt" -O3 --enable-simd \
-            "$work/dist/avifenc.wasm" -o "$work/dist/avifenc.wasm.opt" \
-            && mv "$work/dist/avifenc.wasm.opt" "$work/dist/avifenc.wasm"
           "$sdk/bin/llvm-strip" "$work/dist/avifenc.wasm"
 
       - name: Build libavif (avifdec) WASI module
@@ -569,9 +544,6 @@ jobs:
           fi
           "$cmake" --build "$work/build-dec" --target avifdec --parallel
           cp "$work/build-dec/avifdec" "$work/dist/avifdec.wasm"
-          "$work/binaryen-${BINARYEN_VERSION}/bin/wasm-opt" -O3 --enable-simd \
-            "$work/dist/avifdec.wasm" -o "$work/dist/avifdec.wasm.opt" \
-            && mv "$work/dist/avifdec.wasm.opt" "$work/dist/avifdec.wasm"
           "$sdk/bin/llvm-strip" "$work/dist/avifdec.wasm"
 
       - name: Upload modules as workflow artifact
@@ -643,12 +615,8 @@ jobs:
           fetch dssim.tar.gz \
             "https://github.com/kornelski/dssim/archive/refs/tags/${DSSIM_VERSION}.tar.gz" \
             "$DSSIM_SHA256"
-          fetch binaryen.tar.gz \
-            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
-            "$BINARYEN_SHA256"
           tar -xzf "$work/wasi-sdk.tar.gz" -C "$work"
           tar -xzf "$work/dssim.tar.gz" -C "$work"
-          tar -xzf "$work/binaryen.tar.gz" -C "$work"
           cp "$GITHUB_WORKSPACE/.github/workflows/dssim.Cargo.lock" "$work/dssim-${DSSIM_VERSION}/Cargo.lock"
 
       - name: Install pinned Rust toolchain
@@ -723,9 +691,6 @@ jobs:
           cargo build --release --target wasm32-wasip1 \
             --no-default-features --features no-macos-vimage --locked
           cp target/wasm32-wasip1/release/dssim.wasm "$work/dist/dssim.wasm"
-          "$work/binaryen-${BINARYEN_VERSION}/bin/wasm-opt" -O3 --enable-simd \
-            "$work/dist/dssim.wasm" -o "$work/dist/dssim.wasm.opt" \
-            && mv "$work/dist/dssim.wasm.opt" "$work/dist/dssim.wasm"
           "$sdk/bin/llvm-strip" "$work/dist/dssim.wasm"
 
       - name: Upload module as workflow artifact
@@ -776,12 +741,8 @@ jobs:
           fetch gifsicle.tar.gz \
             "https://github.com/kohler/gifsicle/archive/refs/tags/${GIFSICLE_VERSION}.tar.gz" \
             "$GIFSICLE_SHA256"
-          fetch binaryen.tar.gz \
-            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
-            "$BINARYEN_SHA256"
           tar -xzf "$work/wasi-sdk.tar.gz" -C "$work"
           tar -xzf "$work/gifsicle.tar.gz" -C "$work"
-          tar -xzf "$work/binaryen.tar.gz" -C "$work"
 
       - name: Build gifsicle WASI module
         run: |
@@ -816,9 +777,6 @@ jobs:
             CFLAGS="-O2 -DNDEBUG"
           make -C src -j"$(nproc)" gifsicle
           cp src/gifsicle "$work/dist/gifsicle.wasm"
-          "$work/binaryen-${BINARYEN_VERSION}/bin/wasm-opt" -O3 --enable-simd \
-            "$work/dist/gifsicle.wasm" -o "$work/dist/gifsicle.wasm.opt" \
-            && mv "$work/dist/gifsicle.wasm.opt" "$work/dist/gifsicle.wasm"
           "$sdk/bin/llvm-strip" "$work/dist/gifsicle.wasm"
 
       - name: Upload module as workflow artifact
@@ -932,15 +890,11 @@ jobs:
           fetch icoutils.tar.bz2 \
             "https://download-mirror.savannah.gnu.org/releases/icoutils/icoutils-${ICOUTILS_VERSION}.tar.bz2" \
             "$ICOUTILS_SHA256"
-          fetch binaryen.tar.gz \
-            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
-            "$BINARYEN_SHA256"
           tar -xzf "$work/wasi-sdk.tar.gz" -C "$work"
           tar -xzf "$work/cmake.tar.gz" -C "$work"
           tar -xzf "$work/zlib.tar.gz" -C "$work"
           tar -xzf "$work/libpng.tar.gz" -C "$work"
           tar -xjf "$work/icoutils.tar.bz2" -C "$work"
-          tar -xzf "$work/binaryen.tar.gz" -C "$work"
 
       - name: Build zlib and setjmp-free libpng
         run: |
@@ -1139,9 +1093,6 @@ jobs:
             "$compat/gnulib_stub.c" \
             "$prefix/lib/libpng.a" "$prefix/lib/libz.a" \
             -o "$work/dist/icotool.wasm"
-          "$work/binaryen-${BINARYEN_VERSION}/bin/wasm-opt" -O3 --enable-simd \
-            "$work/dist/icotool.wasm" -o "$work/dist/icotool.wasm.opt" \
-            && mv "$work/dist/icotool.wasm.opt" "$work/dist/icotool.wasm"
           "$sdk/bin/llvm-strip" "$work/dist/icotool.wasm"
 
       - name: Upload module as workflow artifact
