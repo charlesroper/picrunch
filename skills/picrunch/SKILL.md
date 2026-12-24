@@ -109,7 +109,7 @@ Pick the smallest mode that fits the request:
 - `-perceptual`: measured quality floor, combines with `-max`;
 - `-lossless`: no lossy step anywhere, still allows lossless Variants, combines with `-max` but not `-perceptual`.
 - `-photographic` / `-graphic`: force PNG classification for a run (photographic PNGs additionally arise from pngquant refusal or the borderline probe); the pair cannot be combined.
-- `-gif-lossy` / `-gif-colors`: tune `gifsicle` aggressiveness for `.gif` outputs when iterating by eye (for web delivery, the animated WebP Variant from `gif2webp -mixed` is usually a much larger size lever). Non-zero values cannot be combined with `-lossless`.
+- `-gif-lossy` / `-gif-colors`: tune `gifsicle` aggressiveness for `.gif` outputs. Prefer the animated WebP Variant (`gif2webp -mixed`) for web delivery; when a smaller `.gif` itself is required, sweep into separate `-out` directories for the user to inspect by eye, pairing `-gif-colors` (`128`, then `64`) with `-gif-lossy` (`80`–`120`) — raising `-gif-lossy` alone hits diminishing returns quickly. Non-zero values cannot be combined with `-lossless`.
 
 ## Exit codes
 
