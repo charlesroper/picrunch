@@ -103,6 +103,126 @@ native-over-WASM precedence:
   update (`current` and `updated`), uninstall and native-over-WASM
   preference across all four Wave 2 tools.
 
+## Dual-arch smoke gate and Rust SIMD128 + fat LTO (as built)
+
+Ticket #40 expanded `.github/workflows/wasi.yml` so the combined
+eight-module `smoke` job runs as a two-runner matrix on `ubuntu-24.04`
+(`amd64`) and `ubuntu-24.04-arm` (`arm64`) with `fail-fast: false`,
+keeping `publish` gated on `smoke`. Every WASI build now verifies
+`wazero` execution (including SIMD128 translation) on both
+architectures across default, lossless, max, and perceptual Modes.
+
+Both Rust-based modules (`dssim.wasm` and `pngquant.wasm`) now build
+with:
+
+- `CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-C target-feature=+simd128"`
+- `CARGO_PROFILE_RELEASE_LTO=fat`
+- `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`
+
+`rustc` rejects `-C lto=fat` inside `RUSTFLAGS` when compiling `rlib`
+dependency crates, so LTO and `codegen-units=1` are set via Cargo
+profile environment variables, and `+simd128` is scoped to the
+`wasm32-wasip1` target so host build scripts are unaffected.
+`pngquant`'s `CFLAGS_wasm32_wasip1` remains unchanged
+(`-DPNG_SETJMP_NOT_SUPPORTED`).
+
+Benchmarked in `bench.yml` run `51593659829` against `v0.4.0`
+(`rounds=8`), both modules cleared the speed, size, and invariance
+gates on both architectures:
+
+- `dssim.wasm` (`+0.86%` size, `+11,924 B`): `TierADssim` improved
+  `-24.00%` (`p=0.007`) on `amd64` and `-15.22%` (`p=0.015`) on
+  `arm64`.
+- `pngquant.wasm` (`+0.20%` size, `+1,521 B`): `TierBCold-4` /
+  `TierBWarm-4` (default-Mode `flat.png`, which does not invoke
+  `dssim.wasm`) improved `-12.65%` / `-12.42%` (`p=0.000`) on `amd64`
+  and `-11.62%` / `-11.19%` (`p=0.000`) on `arm64`, with no
+  regression on `TierAPngquant`.
+
+## Disk compilation cache (as built)
+
+Ticket #41 configures `wazero.NewCompilationCacheWithDir` under
+`<os.UserCacheDir()>/picrunch/wasm-cache` (for example
+`$XDG_CACHE_HOME/picrunch/wasm-cache` on Linux) in `wasm.go`, so repeat
+CLI invocations skip recompiling unchanged `.wasm` modules.
+
+- `wazero` keys cache entries by runtime version, module content hash,
+  and architecture, so picrunch and `.wasm` upgrades never execute stale
+  code.
+- If `os.UserCacheDir()` fails or the cache directory cannot be created
+  or opened (read-only or sandboxed filesystems), the runtime falls back
+  silently to in-memory compilation without failing the run or altering
+  the Manifest.
+- No `PICRUNCH_*` environment variable, CLI flag, or `doctor` JSON field
+  is added.
+
+## C SIMD128 + LTO (`avifenc`, as built)
+
+Ticket #42 evaluated `-O3 -msimd128 -flto` (with matching `-flto`
+linker flags) across the four compute-heavy C modules (`avifenc`,
+`avifdec`, `cjpeg`, `jpegtran`) and vendored `libjpeg-turbo` in
+`bench.yml` run `51599300124` against `v0.4.0` (`rounds=8`), leaving
+native SIMD assembly off, AOM single-threaded generic, the 16 MiB
+stack on `avifenc`/`avifdec`, relaxed SIMD off, and `gifsicle` and
+`icotool` untouched. Under the strict per-module gate (`p < 0.05` and
+`>5%` speedup on at least one architecture, no regression on the
+other, `<=25%` size growth unless `>15%` faster, invariants passing):
+
+- `avifenc.wasm` with `-O3 -msimd128 -flto` sped up `-9.54%`
+  (`p=0.021`) on `amd64` and `-13.89%` (`p=0.000`) on `arm64`, but
+  grew `+43.49%` (`+1,866,171 B`), missing the size gate.
+- `avifdec.wasm` (`+15.42%` size) showed no statistically significant
+  speedup (`p=1.000` `amd64`, `p=0.065` `arm64`) and was reverted.
+- `cjpeg.wasm` (`-12.97%` size) showed `-4.50%` (`p=0.065`) on `amd64`
+  and `-3.44%` (`p=0.003`) on `arm64`, missing the `>5%` speed gate;
+  `mozjpeg` (`cjpeg.wasm` and `jpegtran.wasm`, `-14.70%` size) and
+  vendored `libjpeg-turbo` were reverted.
+
+Retesting `avifenc.wasm` alone with `-O2 -msimd128 -flto` (linking
+against baseline non-LTO `libjpeg.a`) in `bench.yml` run
+`51601623959` against `v0.4.0` (`rounds=8`) cleared every gate:
+
+- `avifenc.wasm` builds with:
+  - `CMAKE_C_FLAGS="-DPNG_SETJMP_NOT_SUPPORTED"`
+  - `CMAKE_C_FLAGS_RELEASE="-O2 -msimd128 -flto -DNDEBUG"`
+  - `CMAKE_CXX_FLAGS_RELEASE="-O2 -msimd128 -flto -DNDEBUG"`
+  - `CMAKE_EXE_LINKER_FLAGS="-Wl,-z,stack-size=16777216 -flto"`
+- `TierAAvifenc` improved `-11.43%` (`p=0.000`) on `amd64` and
+  `-12.96%` (`p=0.000`) on `arm64`, with `+11.05%` size growth
+  (`+473,950 B`, `4,290,755 B` → `4,764,705 B`) and `invariant: true`
+  on both architectures.
+
+## Binaryen `wasm-opt` evaluation (dropped, as built)
+
+Ticket #43 evaluated Binaryen `version_134.a`
+(`SHA-256 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd`)
+running `wasm-opt -O3 --enable-simd` before `llvm-strip` on all eight
+WASI modules (`wasi.yml` run `51606424006`, `bench.yml` run
+`51607190628`, `rounds=8`, `baseline_ref=v0.4.0`), compared
+incrementally against post-Round-2 (`51601623959`, `d65d330`).
+
+Zero modules cleared the strict gate (`>=5%` statistically significant
+speedup at `p < 0.05` with no cross-arch regression, or `>=15%` `.wasm`
+size reduction):
+
+- Size deltas ranged from `-11.23%` (`gifsicle.wasm`) and `-10.58%`
+  (`icotool.wasm`) to `+2.75%` (`avifenc.wasm`); `dssim.wasm` was
+  byte-identical (`0.00%`).
+- On `arm64` (direct `benchstat -alpha 0.05`, Round 2 vs Round 4),
+  `avifdec` (`+15.27%`, `p=0.010`), `pngquant` (`+11.55%`, `p=0.010`),
+  `gifsicle` (`+4.25%`, `p=0.007`), and `TierBCold-4` (`+5.01%`,
+  `p=0.000`) regressed; `avifenc`, `dssim`, `cjpeg`, and `TierCBatch-4`
+  were statistically unchanged.
+- On `amd64`, runner CPUs differed between Round 2 (`AMD EPYC 9V74`)
+  and Round 4 (`AMD EPYC 9V45`), so within-run deltas vs `v0.4.0` were
+  compared: `avifenc` was `-8.45%` (`p=0.005`) vs Round 2's `-11.43%`
+  (`p=0.000`), `cjpeg` was `-6.01%` (`p=0.050`, missing `p < 0.05`),
+  and `avifdec`, `dssim`, `pngquant`, and `gifsicle` were `~`.
+
+Binaryen was therefore dropped completely from
+`.github/workflows/wasi.yml`. See
+`docs/research/2026-12-24-bench-round4-wasm-opt.md` for full numbers.
+
 ## Uninstall contract (as built)
 
 Ticket #15 implemented decision 7 on the shared runner:
