@@ -32,6 +32,7 @@ env:
   CORPUS_SHA256: c2b01ede02a71f99b5266edbe1a537c3ab75494d6ffcb76ae6861efcbbda1baa
   BENCHSTAT_VERSION: 331cfee220ce54d788076ce2dacde2fcfb53519a
   BASELINE_WASM_FALLBACK_TAG: v0.4.0
+  DEFAULT_ROUNDS: "8"
   WASM_TOOLS: "avifdec avifenc cjpeg dssim gifsicle icotool jpegtran pngquant"
 
 jobs:
@@ -60,7 +61,7 @@ jobs:
       - name: Checkout baseline
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.baseline_ref || 'v0.4.0' }}
+          ref: ${{ inputs.baseline_ref || env.BASELINE_WASM_FALLBACK_TAG }}
           path: baseline
           persist-credentials: false
 
@@ -72,7 +73,7 @@ jobs:
 
       - name: Prepare workspace and install benchstat
         env:
-          INPUT_ROUNDS: ${{ inputs.rounds || '8' }}
+          INPUT_ROUNDS: ${{ inputs.rounds || env.DEFAULT_ROUNDS }}
           INPUT_WASI_RUN_ID: ${{ inputs.wasi_run_id }}
         run: |
           set -euo pipefail
@@ -91,19 +92,17 @@ jobs:
             "$work/corpus" \
             "$work/corpus-images" \
             "$work/results" \
-            "$work/manifests" \
-            "$work/arms/wasm-baseline/bin" \
-            "$work/arms/wasm-baseline/tools" \
-            "$work/arms/wasm-baseline/cfg" \
-            "$work/arms/wasm-baseline/cache" \
-            "$work/arms/wasm-candidate/bin" \
-            "$work/arms/wasm-candidate/tools" \
-            "$work/arms/wasm-candidate/cfg" \
-            "$work/arms/wasm-candidate/cache" \
-            "$work/arms/native/bin" \
-            "$work/arms/native/tools" \
-            "$work/arms/native/cfg" \
-            "$work/arms/native/cache"
+            "$work/manifests"
+          for arm in wasm-baseline wasm-candidate native; do
+            mkdir -p \
+              "$work/arms/${arm}/bin" \
+              "$work/arms/${arm}/tools" \
+              "$work/arms/${arm}/cfg" \
+              "$work/arms/${arm}/cache" \
+              "$work/arms/${arm}/cache-tier-a" \
+              "$work/arms/${arm}/cache-tier-b" \
+              "$work/arms/${arm}/cache-tier-c"
+          done
           GOBIN="$RUNNER_TEMP/bin" go install "golang.org/x/perf/cmd/benchstat@${BENCHSTAT_VERSION}"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           echo "WORK=$work" >> "$GITHUB_ENV"
@@ -140,7 +139,7 @@ jobs:
       - name: Stage WASM baseline and candidate arms
         env:
           GH_TOKEN: ${{ github.token }}
-          BASELINE_REF: ${{ inputs.baseline_ref || 'v0.4.0' }}
+          BASELINE_REF: ${{ inputs.baseline_ref || env.BASELINE_WASM_FALLBACK_TAG }}
           WASI_RUN_ID: ${{ inputs.wasi_run_id }}
         run: |
           set -euo pipefail
@@ -168,6 +167,13 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --dir "$WORK/wasi-artifacts"
             find "$WORK/wasi-artifacts" -type f -name '*.wasm' -exec cp {} "$WORK/arms/wasm-candidate/tools/" \;
+            cand_checksum="$(find "$WORK/wasi-artifacts" -type f -name 'wasm-checksums.txt' | head -n 1 || true)"
+            if [ -n "$cand_checksum" ]; then
+              cp "$cand_checksum" "$WORK/arms/wasm-candidate/tools/wasm-checksums.txt"
+              (cd "$WORK/arms/wasm-candidate/tools" && sha256sum -c wasm-checksums.txt)
+            else
+              echo "::warning::No wasm-checksums.txt found in WASI run $WASI_RUN_ID artifacts"
+            fi
             for tool in $WASM_TOOLS; do
               test -s "$WORK/arms/wasm-candidate/tools/${tool}.wasm"
             done
@@ -265,12 +271,19 @@ jobs:
 
       - name: Run interleaved benchmark rounds
         env:
-          ROUNDS: ${{ inputs.rounds || '8' }}
+          ROUNDS: ${{ inputs.rounds || env.DEFAULT_ROUNDS }}
           HAS_BASELINE_BENCH: ${{ steps.build.outputs.has_baseline_bench }}
         run: |
           set -euo pipefail
           results="$WORK/results"
           manifests="$WORK/manifests"
+          warnings_file="$results/warnings.txt"
+          : > "$warnings_file"
+          record_warning() {
+            local msg="$1"
+            echo "::warning::${msg}"
+            echo "- ${msg}" >> "$warnings_file"
+          }
           touch \
             "$results/tier-a-baseline.txt" "$results/tier-a-candidate.txt" "$results/tier-a-native.txt" \
             "$results/tier-b-baseline.txt" "$results/tier-b-candidate.txt" "$results/tier-b-native.txt" \
@@ -287,7 +300,11 @@ jobs:
             fi
             (
               cd "$run_dir"
-              env PICRUNCH_BENCH_BIN_DIR="$WORK/arms/${arm}/tools" \
+              env PATH="" \
+                XDG_CONFIG_HOME="$WORK/arms/${arm}/cfg" \
+                XDG_CACHE_HOME="$WORK/arms/${arm}/cache-tier-a" \
+                PICRUNCH_BENCH_BIN_DIR="$WORK/arms/${arm}/tools" \
+                PICRUNCH_BIN_DIR="$WORK/arms/${arm}/tools" \
                 "$test_bin" \
                 -test.run='^$' \
                 -test.bench='^BenchmarkTierA' \
@@ -303,7 +320,7 @@ jobs:
             local out="$2"
             env PICRUNCH_BENCH_BIN="$WORK/arms/${arm}/bin/picrunch" \
               PICRUNCH_BENCH_BIN_DIR="$WORK/arms/${arm}/tools" \
-              PICRUNCH_BENCH_CACHE_DIR="$WORK/arms/${arm}/cache" \
+              PICRUNCH_BENCH_CACHE_DIR="$WORK/arms/${arm}/cache-tier-b" \
               PICRUNCH_BENCH_SINGLE_IMAGE="$WORK/corpus-images/flat.png" \
               "$WORK/bin/bench-candidate.test" \
               -test.run='^$' \
@@ -333,7 +350,7 @@ jobs:
             tmp_out="$(mktemp)"
             if ! env PICRUNCH_BENCH_BIN="$WORK/arms/${arm}/bin/picrunch" \
               PICRUNCH_BENCH_BIN_DIR="$WORK/arms/${arm}/tools" \
-              PICRUNCH_BENCH_CACHE_DIR="$WORK/arms/${arm}/cache" \
+              PICRUNCH_BENCH_CACHE_DIR="$WORK/arms/${arm}/cache-tier-c" \
               PICRUNCH_BENCH_CORPUS="$WORK/corpus-images" \
               PICRUNCH_BENCH_OUT="$snap_out" \
               PICRUNCH_BENCH_BASELINE="$snap_base" \
@@ -350,7 +367,7 @@ jobs:
                   cat "$tmp_out"
                 } >> "$invariant_log"
               else
-                echo "::warning::Tier C failed for arm $arm in round $round"
+                record_warning "Tier C failed for arm $arm in round $round"
               fi
             fi
             cat "$tmp_out" >> "$out"
@@ -371,13 +388,13 @@ jobs:
                 suffix="candidate"
               fi
               echo "--- $arm (round $round) ---"
-              run_tier_a "$arm" "$results/tier-a-${suffix}.txt" || echo "::warning::Tier A failed for $arm in round $round"
-              run_tier_b "$arm" "$results/tier-b-${suffix}.txt" || echo "::warning::Tier B failed for $arm in round $round"
+              run_tier_a "$arm" "$results/tier-a-${suffix}.txt" || record_warning "Tier A failed for $arm in round $round"
+              run_tier_b "$arm" "$results/tier-b-${suffix}.txt" || record_warning "Tier B failed for $arm in round $round"
               run_tier_c "$arm" "$round" "$results/tier-c-${suffix}.txt"
             done
             echo "--- native (round $round) ---"
-            run_tier_a "native" "$results/tier-a-native.txt" || echo "::warning::Tier A failed for native in round $round"
-            run_tier_b "native" "$results/tier-b-native.txt" || echo "::warning::Tier B failed for native in round $round"
+            run_tier_a "native" "$results/tier-a-native.txt" || record_warning "Tier A failed for native in round $round"
+            run_tier_b "native" "$results/tier-b-native.txt" || record_warning "Tier B failed for native in round $round"
             run_tier_c "native" "$round" "$results/tier-c-native.txt"
             echo "::endgroup::"
           done
@@ -389,9 +406,9 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
           RUNNER_NAME_LABEL: ${{ matrix.runner }}
-          BASELINE_REF: ${{ inputs.baseline_ref || 'v0.4.0' }}
+          BASELINE_REF: ${{ inputs.baseline_ref || env.BASELINE_WASM_FALLBACK_TAG }}
           WASI_RUN_ID: ${{ inputs.wasi_run_id }}
-          ROUNDS: ${{ inputs.rounds || '8' }}
+          ROUNDS: ${{ inputs.rounds || env.DEFAULT_ROUNDS }}
           HAS_BASELINE_BENCH: ${{ steps.build.outputs.has_baseline_bench }}
         run: |
           set -euo pipefail
@@ -486,6 +503,14 @@ jobs:
               echo "### Native Reference Arm"
               echo ""
               cat "$results/native-notes.md"
+              echo ""
+            fi
+
+            if [ -s "$results/warnings.txt" ]; then
+              warn_count="$(wc -l < "$results/warnings.txt" | tr -d ' ')"
+              echo "### Invocation Warnings (${warn_count})"
+              echo ""
+              cat "$results/warnings.txt"
               echo ""
             fi
 
