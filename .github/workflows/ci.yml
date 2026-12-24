@@ -42,8 +42,14 @@ jobs:
           install-only: true
       - name: Validate GoReleaser configuration
         run: goreleaser check
+        env:
+          # GoReleaser forces ANSI colour when CI is set.
+          CI: ""
       - name: Build five-target snapshot archives
         run: goreleaser release --snapshot --clean
+        env:
+          # GoReleaser forces ANSI colour when CI is set.
+          CI: ""
 
   installer-windows:
     runs-on: windows-latest
