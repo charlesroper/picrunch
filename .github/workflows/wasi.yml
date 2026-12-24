@@ -262,6 +262,9 @@ jobs:
           export CXX_wasm32_wasip1="$sdk/bin/clang++"
           export AR_wasm32_wasip1="$sdk/bin/llvm-ar"
           export CFLAGS_wasm32_wasip1="-DPNG_SETJMP_NOT_SUPPORTED"
+          export CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-C target-feature=+simd128"
+          export CARGO_PROFILE_RELEASE_LTO=fat
+          export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
           cd "$pq"
           cargo fetch --locked
           # libpng-sys' prebuilt config claims setjmp + simplified-API
@@ -636,6 +639,9 @@ jobs:
           export CC_wasm32_wasip1="$sdk/bin/clang"
           export CXX_wasm32_wasip1="$sdk/bin/clang++"
           export AR_wasm32_wasip1="$sdk/bin/llvm-ar"
+          export CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-C target-feature=+simd128"
+          export CARGO_PROFILE_RELEASE_LTO=fat
+          export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
           cd "$ds"
           # Replace unconditional std::thread::scope in src/main.rs with
           # sequential decoding (wazero has no WASI threads).
@@ -1127,8 +1133,17 @@ jobs:
   # -perceptual exercises avifdec.wasm + dssim.wasm; multi.ico exercises
   # icotool.wasm BMP/DIB frame extraction; test.gif exercises gifsicle.wasm.
   smoke:
+    name: Smoke (${{ matrix.arch }})
     needs: [mozjpeg, pngquant, avifenc, dssim, gifsicle, icotool]
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1333,9 +1348,9 @@ jobs:
             notes=$(cat <<EOF
           WASI Preview 1 fallback modules, built by the WASI workflow from pinned sources.
           - MozJPEG ${MOZJPEG_VERSION} (cjpeg.wasm, jpegtran.wasm): single-threaded wasm32-wasip1, SIMD off, stripped
-          - pngquant ${PNGQUANT_VERSION} (pngquant.wasm, libimagequant ${LIBIMAGEQUANT_COMMIT}): Rust/C to wasm32-wasip1, stripped
+          - pngquant ${PNGQUANT_VERSION} (pngquant.wasm, libimagequant ${LIBIMAGEQUANT_COMMIT}): Rust/C to wasm32-wasip1 (Rust +simd128, fat LTO, 1 codegen unit), stripped
           - libavif ${LIBAVIF_VERSION} + aom ${AOM_VERSION} (avifenc.wasm encoder-only, avifdec.wasm decoder-only): single-threaded generic aom, stripped
-          - dssim ${DSSIM_VERSION} (dssim.wasm): single-threaded Rust/C to wasm32-wasip1, stripped
+          - dssim ${DSSIM_VERSION} (dssim.wasm): single-threaded Rust/C to wasm32-wasip1 (Rust +simd128, fat LTO, 1 codegen unit), stripped
           - gifsicle ${GIFSICLE_VERSION} (gifsicle.wasm): single-threaded C to wasm32-wasip1, stripped
           - icoutils ${ICOUTILS_VERSION} (icotool.wasm): setjmp-free libpng C build to wasm32-wasip1, stripped
           - wasi-sdk ${WASI_SDK_VERSION}, CMake ${CMAKE_VERSION}, Rust ${RUST_TOOLCHAIN_VERSION}

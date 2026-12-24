@@ -103,6 +103,42 @@ native-over-WASM precedence:
   update (`current` and `updated`), uninstall and native-over-WASM
   preference across all four Wave 2 tools.
 
+## Dual-arch smoke gate and Rust SIMD128 + fat LTO (as built)
+
+Ticket #40 expanded `.github/workflows/wasi.yml` so the combined
+eight-module `smoke` job runs as a two-runner matrix on `ubuntu-24.04`
+(`amd64`) and `ubuntu-24.04-arm` (`arm64`) with `fail-fast: false`,
+keeping `publish` gated on `smoke`. Every WASI build now verifies
+`wazero` execution (including SIMD128 translation) on both
+architectures across default, lossless, max, and perceptual Modes.
+
+Both Rust-based modules (`dssim.wasm` and `pngquant.wasm`) now build
+with:
+
+- `CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-C target-feature=+simd128"`
+- `CARGO_PROFILE_RELEASE_LTO=fat`
+- `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`
+
+`rustc` rejects `-C lto=fat` inside `RUSTFLAGS` when compiling `rlib`
+dependency crates, so LTO and `codegen-units=1` are set via Cargo
+profile environment variables, and `+simd128` is scoped to the
+`wasm32-wasip1` target so host build scripts are unaffected.
+`pngquant`'s `CFLAGS_wasm32_wasip1` remains unchanged
+(`-DPNG_SETJMP_NOT_SUPPORTED`).
+
+Benchmarked in `bench.yml` run `51593659829` against `v0.4.0`
+(`rounds=8`), both modules cleared the speed, size, and invariance
+gates on both architectures:
+
+- `dssim.wasm` (`+0.86%` size, `+11,924 B`): `TierADssim` improved
+  `-24.00%` (`p=0.007`) on `amd64` and `-15.22%` (`p=0.015`) on
+  `arm64`.
+- `pngquant.wasm` (`+0.20%` size, `+1,521 B`): `TierBCold-4` /
+  `TierBWarm-4` (default-Mode `flat.png`, which does not invoke
+  `dssim.wasm`) improved `-12.65%` / `-12.42%` (`p=0.000`) on `amd64`
+  and `-11.62%` / `-11.19%` (`p=0.000`) on `arm64`, with no
+  regression on `TierAPngquant`.
+
 ## Uninstall contract (as built)
 
 Ticket #15 implemented decision 7 on the shared runner:
