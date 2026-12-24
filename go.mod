@@ -1,4 +1,4 @@
-module picrunch
+module github.com/charlesroper/picrunch
 
 go 1.27
 
