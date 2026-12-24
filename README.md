@@ -11,11 +11,58 @@ An **Optimised output** replaces the same-format file only when strictly smaller
 - GIF gets a WebP Variant outside `-lossless`. SVG and ICO produce no Variants.
 - An AVIF Variant is skipped when it is not smaller than the WebP Variant from the same source.
 
-Each release binary is a single statically linked Go executable (`CGO_ENABLED=0`) with no shared-library dependencies. `wazero` (the WASI runtime) and `xz` decompression are compiled into it, but image encoding depends on external tools. Lanes call native tools from `PATH` or a tool directory, or run `<tool>.wasm` modules through `wazero`. JPEG-to-PNG decoding for perceptual scoring also has a pure-Go fallback when `vipsthumbnail` is absent. With no encoders available, runs copy sources or skip outputs with exit `0` and report absent core tools in `missing_tools`. Run `doctor` for full tool status. The repository ships five prebuilt binaries in the skill folder: `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64` and `windows/amd64`.
+Each release binary is a single statically linked Go executable (`CGO_ENABLED=0`) with no shared-library dependencies. `wazero` (the WASI runtime) and `xz` decompression are compiled into it, but image encoding depends on external tools. Lanes call native tools from `PATH` or a tool directory, or run `<tool>.wasm` modules through `wazero`. JPEG-to-PNG decoding for perceptual scoring also has a pure-Go fallback when `vipsthumbnail` is absent. With no encoders available, runs copy sources or skip outputs with exit `0` and report absent core tools in `missing_tools`. Run `doctor` for full tool status. Releases publish five prebuilt platform archives on GitHub Releases: `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64` and `windows/amd64`.
 
 Image runs print one JSON **Manifest** on stdout and diagnostics on stderr. `doctor` and `install`, `update` and `uninstall` requests print their own JSON report on stdout, except on usage errors such as bare `uninstall` or `install -h`. A main run with a usage or fatal error exits `1` before printing a Manifest.
 
-## Install the agent skill
+## Install
+
+Choose the install method that matches your environment. None of them require compiling Go from source except `go install`.
+
+### Homebrew (macOS and Linux)
+
+```sh
+brew install --cask charlesroper/tap/picrunch
+```
+
+### Scoop (Windows)
+
+```powershell
+scoop bucket add charlesroper https://github.com/charlesroper/scoop-bucket
+scoop install charlesroper/picrunch
+```
+
+### Shell installer (POSIX: Linux and macOS)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/charlesroper/picrunch/main/install.sh | sh
+```
+
+This downloads only the matching release archive into `~/.local/bin` without `sudo`, verifies its SHA-256 digest against `checksums.txt`, and prints a one-line `PATH` hint if the directory is not yet on `PATH` (it never edits shell profiles).
+
+### PowerShell installer (Windows)
+
+```powershell
+irm https://raw.githubusercontent.com/charlesroper/picrunch/main/install.ps1 | iex
+```
+
+This downloads the `windows/amd64` zip archive into `%LOCALAPPDATA%\Programs\picrunch` without administrator rights, verifies its SHA-256 digest against `checksums.txt`, and prints a `PATH` hint if needed.
+
+Both shell installers accept the same environment variables:
+
+- `PICRUNCH_VERSION`: pin a specific tag (for example `v0.4.0`); defaults to `latest`.
+- `PICRUNCH_INSTALL_DIR`: override the target directory.
+- `PICRUNCH_DOWNLOAD_BASE`: override the releases base URL (used for mirrors or offline tests).
+
+### GitHub Releases (manual)
+
+Download the matching archive and `checksums.txt` from [GitHub Releases](https://github.com/charlesroper/picrunch/releases/latest). Verify the archive digest before extracting:
+
+- Linux: `grep "<archive>$" checksums.txt | sha256sum -c -`
+- macOS: `grep "<archive>$" checksums.txt | shasum -a 256 -c -`
+- Windows PowerShell: compare `(Get-FileHash <archive> -Algorithm SHA256).Hash` (case-insensitive) against the digest for `<archive>` in `checksums.txt`.
+
+### Agent skill
 
 The `skills` CLI requires Node.js 22.20 or later. To run `picrunch`, you do not need Node.js unless `svgo` is the SVG encoder.
 
@@ -29,7 +76,7 @@ The `skills` CLI prompts for the target agents. For a non-interactive global ins
 npx skills add charlesroper/picrunch --skill picrunch -g -a opencode -y
 ```
 
-Project installs go to the agent's project skill directory; `-g` installs go to the user skill directory. The CLI prints the target path. The installed skill folder contains `SKILL.md`, the five binaries and `checksums.txt`. Downloaded encoder tools live outside the skill folder, so skill updates do not replace them. Skill installation needs no Go toolchain and compiles nothing.
+Project installs go to the agent's project skill directory; `-g` installs go to the user skill directory. The CLI prints the target path. The installed skill folder contains only `SKILL.md` (no prebuilt binaries). On first run, the skill uses `picrunch` on `PATH` if present; otherwise it asks before downloading and verifying only the single matching host archive into the per-user config directory. Downloaded encoder tools live outside the skill folder, so skill updates do not replace them. Skill installation needs no Go toolchain and compiles nothing.
 
 To test this checkout as a global OpenCode skill before publishing (replaces an existing global `picrunch` skill):
 
@@ -37,9 +84,17 @@ To test this checkout as a global OpenCode skill before publishing (replaces an 
 npx skills add ./ --skill picrunch -a opencode -g -y --copy
 ```
 
+### Build from source with `go install` (secondary)
+
+If you prefer to build from source and have a Go toolchain matching `go.mod`:
+
+```sh
+go install github.com/charlesroper/picrunch@latest
+```
+
 ## Use
 
-The skill tells an agent how to select the right binary and run it. From a terminal, use the binary for your platform from the skill folder:
+The skill tells an agent how to locate and run `picrunch`. From a terminal, run `picrunch` directly (or use the full path where you installed it):
 
 WARNING: Keep `-in-place` off unless you intend to replace originals. A smaller same-format result overwrites the source file.
 
@@ -111,21 +166,24 @@ go build -o picrunch .
 make check
 ```
 
-`make check` runs the `guards` checks, `go vet ./...` and `go test ./...`. The guards check `gofmt`, glossary terms, the Go version pin against `ci.yml` and `t.Parallel()` in black-box tests. Real-encoder tests run without `-short` and skip when their required tools are absent from `PATH`. `make check-fast` runs the guards and `go test -short ./...` and omits the real-encoder suites. `make check-release` runs the release tests behind the `release` build tag.
+`make check` runs the `guards` checks, `go vet ./...` and `go test ./...`. The guards check `gofmt`, glossary terms, the Go toolchain pin against `ci.yml` and `t.Parallel()` in black-box tests. Real-encoder tests run without `-short` and skip when their required tools are absent from `PATH`. `make check-fast` runs the guards and `go test -short ./...` and omits the real-encoder suites. `make lint-workflows` runs `actionlint` at the version pinned in `ci.yml`.
 
-To enable the repo's pre-push hook, run `git config core.hooksPath .githooks` once per clone. The hook checks release-binary staleness and runs `check-fast` unless only workflow files changed.
+To enable the repo's pre-push hook, run `git config core.hooksPath .githooks` once per clone. The hook runs `make check-fast` unless only `.github/workflows/` files changed.
 
-To cut a release, commit the source and tag it with a new `vX.Y.Z` version (for example `v0.4.0`). Then run the release script:
+To cut a release, push a `vX.Y.Z` tag (for example `v0.4.0`):
 
 ```sh
 git tag v0.4.0
-./release.sh
-git add skills/picrunch
-git commit -m "build(release): ship v0.4.0 binaries"
+git push origin v0.4.0
 ```
 
-`release.sh` requires a Go toolchain matching `go.mod` and a `vX.Y.Z` tag on `HEAD` (or passed as an argument). It refuses uncommitted changes to tracked files outside `skills/picrunch`. Untracked files and `skills/picrunch` itself are excluded. It cross-compiles all five targets with `CGO_ENABLED=0` and deterministic flags, stamps `main.version` and rewrites `skills/picrunch/checksums.txt`. CI rebuilds all five binaries and fails if the committed files differ.
+Tag pushes trigger `.github/workflows/release.yml`, which runs GoReleaser (`.goreleaser.yaml`) to build reproducible archives for all five targets (`CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `main.version=vX.Y.Z`), publish them with `checksums.txt` to the GitHub Release (`release.mode: append`, coexisting with `.github/workflows/wasi.yml`'s `wasm-checksums.txt`), and update the Homebrew cask tap and Scoop bucket. On every push and pull request, CI's `release` job validates `.goreleaser.yaml` and runs `goreleaser release --snapshot --clean`.
+
+One-time human prerequisites before the first GoReleaser tag push:
+
+- Create `charlesroper/homebrew-tap` and `charlesroper/scoop-bucket` on GitHub.
+- Generate a fine-grained personal access token with `Contents: Read and write` access to those two repositories and store it as the `TAP_GITHUB_TOKEN` GitHub Actions secret on `charlesroper/picrunch`.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+`picrunch` itself is MIT-licensed. See [LICENSE](LICENSE). It statically links no image encoder libraries. Externally downloaded `dssim` native binaries and `dssim.wasm` WASI modules are AGPLv3-licensed and are stored separately in the user's tool directory (`$PICRUNCH_BIN_DIR` or `<user-config>/picrunch/tools`), never bundled into `picrunch`.
