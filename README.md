@@ -9,10 +9,10 @@
 </p>
 
 <p align="center">
+  <a href="#quick-start">Quick start</a> &middot;
   <a href="#install">Install</a> &middot;
-  <a href="#use">Use</a> &middot;
-  <a href="#encoder-tools">Encoder tools</a> &middot;
-  <a href="#maintainer-clone-and-build">Maintainer</a> &middot;
+  <a href="#common-tasks-and-modes">Common tasks</a> &middot;
+  <a href="#encoders">Encoders</a> &middot;
   <a href="#licence">Licence</a>
 </p>
 
@@ -26,170 +26,316 @@
 
 ---
 
-picrunch is a local image optimiser for humans and coding agents. It takes PNG, JPEG, GIF, ICO and SVG inputs and produces an **Optimised output** in the same format plus **Variants** in newer formats where the format rules allow.
+Run `picrunch` on an image or folder to shrink existing images and create smaller WebP and AVIF **Variants** locally. Your originals stay untouched unless you pass `-in-place`, and `picrunch` writes a result only when it is strictly smaller than the source.
 
-An **Optimised output** replaces the same-format file only when strictly smaller than the source. When no result is smaller, separate-output mode copies the source unchanged with status `skipped` (unless that format produced no candidate, as for SVG without `svgo`), and `-in-place` leaves the source untouched. Variants are written only when strictly smaller than the source:
+## What it produces
 
-- JPEG gets WebP and AVIF Variants outside `-lossless`, or a lossless `.jxl` Variant under `-lossless`.
-- PNG gets a WebP Variant in every mode (lossless under `-lossless`). Outside `-lossless`, photographic or borderline PNG gets an AVIF candidate too.
-- GIF gets a WebP Variant outside `-lossless`. SVG and ICO produce no Variants.
-- An AVIF Variant is skipped when it is not smaller than the WebP Variant from the same source.
+| Input | Optimised output (same format) | Modern Variants (default Mode) | Lossless Mode (`-lossless`) |
+| --- | --- | --- | --- |
+| PNG | Colour-reduced and compressed `.png` (lossless only for photographic PNGs) | `.webp`, plus `.avif` for photographic PNGs | Lossless `.png` and lossless `.webp` |
+| JPEG | Smaller `.jpg` (lossless fallback if MozJPEG is not installed) | `.webp` and `.avif` | Lossless `.jpg` and lossless `.jxl` |
+| GIF | Optimised `.gif` | Animated `.webp` | Lossless `.gif` |
+| ICO | Repacked `.ico` with each embedded image optimised | None | Repacked `.ico` |
+| SVG | Optimised `.svg` (requires `svgo`) | None | Optimised `.svg` |
 
-Each release binary is a single statically linked Go executable (`CGO_ENABLED=0`) with no shared-library dependencies. `wazy` (the WASI runtime) and `xz` decompression are compiled into it, but image encoding depends on external tools. Lanes call native tools from `PATH` or a tool directory, or run `<tool>.wasm` modules through `wazy`. JPEG-to-PNG decoding for perceptual scoring also has a pure-Go fallback when `vipsthumbnail` is absent. With no encoders available, runs copy sources or skip outputs with exit `0` and report absent core tools in `missing_tools`. Run `doctor` for full tool status. Releases publish five prebuilt platform archives on GitHub Releases: `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64` and `windows/amd64`.
+An **Optimised output** keeps the original format. A **Variant** is a newer format such as WebP or AVIF. An AVIF Variant is skipped unless it beats the WebP Variant from the same source. When no smaller same-format result exists, default Mode copies the source unchanged to the output directory so the directory stays complete.
 
-Image runs print one JSON **Manifest** on stdout and diagnostics on stderr. `doctor` and `install`, `update` and `uninstall` requests print their own JSON report on stdout, except on usage errors such as bare `uninstall` or `install -h`. A main run with a usage or fatal error exits `1` before printing a Manifest.
+## Quick start
 
-## Install
+### On the command line
 
-Choose the install method that matches your environment. None of them require compiling Go from source except `go install`.
+1. Install `picrunch` on Linux or macOS:
 
-### Shell installer (POSIX: Linux and macOS)
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/charlesroper/picrunch/main/install.sh | sh
+   ```
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/charlesroper/picrunch/main/install.sh | sh
+   If you use Windows PowerShell, run this command instead:
+
+   ```powershell
+   irm https://raw.githubusercontent.com/charlesroper/picrunch/main/install.ps1 | iex
+   ```
+
+2. Download the available encoder tools without administrator rights:
+
+   ```sh
+   picrunch install
+   ```
+
+3. Optimise a directory of images:
+
+   ```sh
+   picrunch photos/
+   ```
+
+By default, `picrunch` writes results to `./optimised` and preserves subdirectories:
+
+```text
+photos/hero.jpg (412 KB)  ->  optimised/hero.jpg  (298 KB)
+                              optimised/hero.webp (184 KB)
+                              optimised/hero.avif (141 KB)
 ```
 
-This downloads only the matching release archive into `~/.local/bin` without `sudo`, verifies its SHA-256 digest against `checksums.txt`, and prints a one-line `PATH` hint if the directory is not yet on `PATH` (it never edits shell profiles).
+Each run prints a JSON **Manifest** (a summary of every input, output and byte saving) to stdout and progress notes to stderr.
 
-### PowerShell installer (Windows)
+### Use with a coding agent
 
-```powershell
-irm https://raw.githubusercontent.com/charlesroper/picrunch/main/install.ps1 | iex
-```
+The `picrunch` skill lets coding agents fetch the binary, check encoders and verify byte savings from the JSON Manifest. The `skills` CLI requires Node.js 22.20 or later; `picrunch` itself needs Node.js only when `svgo` is the SVG encoder.
 
-This downloads the `windows/amd64` zip archive into `%LOCALAPPDATA%\Programs\picrunch` without administrator rights, verifies its SHA-256 digest against `checksums.txt`, and prints a `PATH` hint if needed.
+1. Add the skill to your coding agent:
 
-Both shell installers accept the same environment variables:
+   ```sh
+   npx skills add charlesroper/picrunch
+   ```
 
-- `PICRUNCH_VERSION`: pin a specific tag (for example `v0.4.0`); defaults to `latest`.
-- `PICRUNCH_INSTALL_DIR`: override the target directory.
-- `PICRUNCH_DOWNLOAD_BASE`: override the releases base URL (used for mirrors or offline tests).
+2. Ask your agent to optimise your images (for example, `"Optimise the images in assets/ and create WebP and AVIF variants"`).
 
-### GitHub Releases (manual)
-
-Download the matching archive and `checksums.txt` from [GitHub Releases](https://github.com/charlesroper/picrunch/releases/latest). Verify the archive digest before extracting:
-
-- Linux: `grep "<archive>$" checksums.txt | sha256sum -c -`
-- macOS: `grep "<archive>$" checksums.txt | shasum -a 256 -c -`
-- Windows PowerShell: compare `(Get-FileHash <archive> -Algorithm SHA256).Hash` (case-insensitive) against the digest for `<archive>` in `checksums.txt`.
-
-### Agent skill
-
-The `skills` CLI requires Node.js 22.20 or later. To run `picrunch`, you do not need Node.js unless `svgo` is the SVG encoder.
-
-```sh
-npx skills add charlesroper/picrunch
-```
-
-The `skills` CLI prompts for the target agents. For a non-interactive global install into OpenCode:
+For a non-interactive global install into OpenCode, run:
 
 ```sh
 npx skills add charlesroper/picrunch --skill picrunch -g -a opencode -y
 ```
 
-Project installs go to the agent's project skill directory; `-g` installs go to the user skill directory. The CLI prints the target path. The installed skill folder contains `SKILL.md` and `references/` (no prebuilt binaries). On first run, the skill uses `picrunch` on `PATH` if present; otherwise it asks before downloading and verifying only the single matching host archive into the per-user config directory. Downloaded encoder tools live outside the skill folder, so skill updates do not replace them. Skill installation needs no Go toolchain and compiles nothing.
+Project installs land in the agent's project skill directory; `-g` installs land in the user skill directory. On first run, the skill uses `picrunch` on `PATH` when present. Otherwise, it asks before it downloads and verifies the release archive for your platform into your user config directory. Downloaded encoders live outside the skill folder, so skill updates keep them.
 
-To test this checkout as a global OpenCode skill before publishing (replaces an existing global `picrunch` skill):
+## Install
+
+Ready-to-run binaries (with no runtime dependencies) are published on [GitHub Releases](https://github.com/charlesroper/picrunch/releases/latest) for five platforms: `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64` and `windows/amd64`. Only the Go source build requires a Go toolchain.
+
+### Linux and macOS (shell installer)
 
 ```sh
-npx skills add ./ --skill picrunch -a opencode -g -y --copy
+curl -fsSL https://raw.githubusercontent.com/charlesroper/picrunch/main/install.sh | sh
 ```
 
-### Build from source with `go install` (secondary)
+The script downloads the archive for your platform into `~/.local/bin` without `sudo` and verifies its SHA-256 digest against `checksums.txt`. If `~/.local/bin` is not on `PATH`, the script prints a one-line hint and leaves shell profiles untouched.
 
-If you prefer to build from source and have a Go toolchain matching `go.mod`:
+### Windows (PowerShell installer)
+
+```powershell
+irm https://raw.githubusercontent.com/charlesroper/picrunch/main/install.ps1 | iex
+```
+
+The script downloads the `windows/amd64` zip archive into `%LOCALAPPDATA%\Programs\picrunch` without administrator rights and verifies its SHA-256 digest against `checksums.txt`. If the directory is not on `PATH`, the script prints a hint.
+
+<details>
+<summary>Installer environment variables</summary>
+
+Both shell installers accept the same environment variables:
+
+- `PICRUNCH_VERSION`: pin a specific tag (eg `v0.5.0`); defaults to `latest`.
+- `PICRUNCH_INSTALL_DIR`: override the target directory.
+- `PICRUNCH_DOWNLOAD_BASE`: override the releases base URL for mirrors or offline tests.
+
+</details>
+
+<details>
+<summary>Manual download from GitHub Releases</summary>
+
+1. Download the archive for your platform and `checksums.txt` from [GitHub Releases](https://github.com/charlesroper/picrunch/releases/latest).
+2. Verify the SHA-256 digest before you extract the archive:
+   - Linux: `grep "<archive>$" checksums.txt | sha256sum -c -`
+   - macOS: `grep "<archive>$" checksums.txt | shasum -a 256 -c -`
+   - Windows PowerShell: compare `(Get-FileHash <archive> -Algorithm SHA256).Hash` (case-insensitive) against the digest for `<archive>` in `checksums.txt`.
+3. Extract `picrunch` (or `picrunch.exe`) into a directory on `PATH`.
+
+</details>
+
+### Build from source with Go
+
+If you have a Go toolchain that matches `go.mod`, run:
 
 ```sh
 go install github.com/charlesroper/picrunch@latest
 ```
 
-## Use
+## Common tasks and Modes
 
-The skill tells an agent how to locate and run `picrunch`. From a terminal, run `picrunch` directly (or use the full path where you installed it):
+Pick the **Mode** that fits your goal:
 
-WARNING: Keep `-in-place` off unless you intend to replace originals. A smaller same-format result overwrites the source file.
+| Mode | Flag | Best for |
+| --- | --- | --- |
+| Fast (default) | *(none)* | Everyday runs with fast defaults |
+| Max | `-max` | Final assets where smaller files justify extra time |
+| Perceptual | `-perceptual` | Automatically finds the smallest JPEG, WebP and AVIF files that meet a chosen visual quality target |
+| Lossless | `-lossless` | Zero quality loss (no lossy compression; also creates lossless `.webp` and `.jxl`) |
 
-```sh
-<picrunch> doctor
-<picrunch> install
-<picrunch> update
-<picrunch> uninstall <tool>...
-<picrunch> -max -out ./optimised images/
-<picrunch> -perceptual -target 82 hero.jpg
-<picrunch> -lossless archive/
-<picrunch> -photographic hero.png
-<picrunch> -graphic icon.png
-<picrunch> -in-place assets/
-<picrunch> -dry-run assets/
+- Preview planned actions without file writes:
+
+  ```sh
+  picrunch -dry-run assets/
+  ```
+
+- Compress as small as possible into a custom directory:
+
+  ```sh
+  picrunch -max -out ./dist/images assets/
+  ```
+
+- Match a visual quality target for JPEG, WebP and AVIF (default `82` on SSIMULACRA2):
+
+  ```sh
+  picrunch -perceptual -target 82 hero.jpg
+  ```
+
+- Run strict lossless compression only:
+
+  ```sh
+  picrunch -lossless archive/
+  ```
+
+- Limit width to 1600 pixels and leave smaller images at their original size (requires `vipsthumbnail`):
+
+  ```sh
+  picrunch -max-width 1600 photos/
+  ```
+
+> [!WARNING]
+> Back up originals before you pass `-in-place`. A smaller same-format result overwrites the source file.
+
+- Write outputs beside source files and overwrite smaller originals:
+
+  ```sh
+  picrunch -in-place assets/
+  ```
+
+`-in-place` ignores `-out`. Run `picrunch -h` for every flag and subcommand; help prints to stderr and exits `0`.
+
+<details>
+<summary>More flags: PNG type, GIF options, visual quality targets and parallel jobs</summary>
+
+- `-photographic`: treat PNGs as photos (lossless `.png`, lossy `.webp` and `.avif`; skips `pngquant`; ignored with `-lossless`).
+- `-graphic`: treat PNGs as flat graphics such as icons or diagrams (skips photo `.webp` and `.avif` Variants; ignored with `-lossless`). Cannot combine with `-photographic`.
+- `-gif-lossy int`: set GIF lossy compression via `gifsicle --lossy` (default `30`; higher is smaller with lower quality; `0` disables it). Non-zero values cannot combine with `-lossless`.
+- `-gif-colors int`: limit GIF colour count (`0` keeps the original palette; otherwise `2` to `256`). Non-zero values cannot combine with `-lossless`.
+- `-jobs int`: set how many images process in parallel (`0` picks automatically from CPU cores).
+- Visual quality tools: `-perceptual` scores images with `ssimulacra2` (higher is better, default `82`) when installed, or `dssim` (lower is better, default `0.005`) otherwise. Under `dssim`, any `-target` of `1` or more falls back to `0.005`; pass a value below `1` for a custom limit. Runs that record a score set `metric_tool` in the Manifest.
+
+</details>
+
+## JSON Manifest and exit codes
+
+Image runs print one JSON **Manifest** to stdout and progress notes to stderr, so scripts and coding agents can check savings without reading image pixels. Subcommands (`doctor`, `install`, `update` and `uninstall`) also print JSON on stdout except on usage errors.
+
+```json
+{
+  "ok": true,
+  "mode": "fast",
+  "files": 1,
+  "bytes_in_total": 421888,
+  "bytes_out_total": 305152,
+  "items": [
+    {
+      "source": "photos/hero.jpg",
+      "bytes_in": 421888,
+      "outputs": [
+        {
+          "target": "optimised/hero.jpg",
+          "format": "jpeg",
+          "pipeline": "mozjpeg-q80+ect-3",
+          "bytes_out": 305152,
+          "saved_pct": 27.7,
+          "status": "optimised"
+        }
+      ]
+    }
+  ]
+}
 ```
 
-Run `<picrunch> -h` for the flag and subcommand reference; it writes to stderr and exits `0`. Exit codes are `0` (success), `1` (usage or fatal error) and `2` (partial failure). Exit `2` also covers requested tools that are unavailable or `system-managed`. The default output directory is `./optimised`, with input subdirectories preserved. `-in-place` ignores `-out` and writes outputs beside the sources.
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Success (if no encoders are present, sources copy or skip and `missing_tools` lists absent core tools) |
+| `1` | Usage or fatal error (exits before a Manifest prints) |
+| `2` | Partial failure (some files errored, or a requested tool is `unavailable` or `system-managed`) |
 
-Under `-perceptual`, search uses `ssimulacra2` when present and `dssim` otherwise. With `dssim`, a `-target` of `1` or more uses `0.005` instead. Set `-target` below `1` to give a DSSIM limit. Runs with a measured non-zero metric set `metric_tool` to `ssimulacra2` or `dssim`.
+For all status values and field rules, read [the Manifest reference](skills/picrunch/references/manifest.md).
 
-## Encoder tools
+## Encoders
 
-picrunch bundles no encoders. `picrunch doctor` reports each tool's `path` and `source`, plus `missing_core` and `cjpeg_suitability`. Stock libjpeg `cjpeg` rejects JPEG input in picrunch's probe, so it counts as unsuitable. When no suitable `cjpeg` or `cjpeg.wasm` is available, the JPEG lane uses the lossless `jpegtran`/`ect` race.
+The `picrunch` download is a single self-contained executable with no bundled encoders. It runs native image encoders when installed and falls back to portable WebAssembly (`.wasm`) versions from GitHub Releases, run inside its built-in `wazy` runtime.
 
-`picrunch install` downloads native prebuilts where the Catalogue lists one for your platform, without administrator rights. Where no native source exists for your platform and a WASM fallback is published, it downloads `<tool>.wasm` from picrunch's GitHub releases. It never runs a shell or package manager and never prompts for a password. Files land in `$PICRUNCH_BIN_DIR` when set, else in `<user-config>/picrunch/tools` (`local_bin` in `doctor`). Successful installs merge records into `installed.json` beside the tools. Tools with neither a native source nor a WASM fallback return `unavailable` and a `fallback` command. picrunch never runs those commands.
+Run `picrunch install` to fetch every available native binary or `.wasm` fallback for your platform without `sudo`, package managers or password prompts. Files land in `PICRUNCH_BIN_DIR` when set, else in `<user-config>/picrunch/tools` (`local_bin` in `doctor`), with records in `installed.json`.
 
-`install` and `update` fetch published WASM fallbacks from picrunch's GitHub releases where no native source applies: `cjpeg`, `jpegtran`, `gifsicle` and `icotool` on all five platforms, `pngquant` and `dssim` on `linux/arm64`, and `avifenc` and `avifdec` on `linux/arm64` and `darwin/amd64`.
+- Check which encoders are installed, where they live and whether any core tools are absent:
 
-Tool lookup checks `$PICRUNCH_BIN_DIR`, then `<user-config>/picrunch/tools`, then `bin/` beside the executable, then system `PATH`. Native binaries in these four locations beat `.wasm` modules, subject to one exception. An installed `cjpeg.wasm` replaces a stock `cjpeg` at run time. Lookup checks `<tool>.wasm` only in the three tool directories, never on `PATH`.
+  ```sh
+  picrunch doctor
+  ```
 
-`picrunch update` refreshes tools in `installed.json` (or named tools) to their latest release and skips current ones. Tools found only on `PATH` are reported `system-managed` and left untouched. A recorded `cjpeg.wasm` in the tool directory stays managed even then. `picrunch uninstall <tool>...` (or `picrunch uninstall -all`) removes only recorded files in the tool directory. It never touches `PATH` binaries. Bare `picrunch uninstall` is a usage error and exits `1`.
+- Install every available tool for your platform, or specific tools:
 
-| Tool | Linux | macOS | Windows |
-| --- | --- | --- | --- |
-| `pngquant` | `picrunch install pngquant` | `picrunch install pngquant` | `picrunch install pngquant` |
-| `oxipng` | `picrunch install oxipng` | `picrunch install oxipng` | `picrunch install oxipng` |
-| `ect` | source build\* | `picrunch install ect` | `picrunch install ect` |
-| `cwebp`, `dwebp`, `gif2webp` | `picrunch install cwebp dwebp gif2webp` | `picrunch install cwebp dwebp gif2webp` | `picrunch install cwebp dwebp gif2webp` |
-| `avifenc` | `picrunch install avifenc` | `picrunch install avifenc` | `picrunch install avifenc` |
-| `avifdec` | `picrunch install avifdec` | `picrunch install avifdec` | `picrunch install avifdec` |
-| `cjpeg` | `picrunch install cjpeg` | `picrunch install cjpeg` | `picrunch install cjpeg` |
-| `jpegtran` | `picrunch install jpegtran` | `picrunch install jpegtran` | `picrunch install jpegtran` |
-| `cjxl` | `picrunch install cjxl` | `brew install jpeg-xl` | `scoop install libjxl` (or `winget install libjxl.libjxl`) |
-| `vipsthumbnail` | `sudo apt install libvips-tools` | `brew install vips` | `picrunch install vipsthumbnail` |
-| `gifsicle` | `picrunch install gifsicle` | `picrunch install gifsicle` | `picrunch install gifsicle` |
-| `svgo` | `npm install -g svgo` | `brew install svgo` | `npm install -g svgo` |
-| `ssimulacra2` | `picrunch install ssimulacra2` | source build\* | `scoop install libjxl` (or `winget install libjxl.libjxl`) |
-| `dssim` | `picrunch install dssim` | `picrunch install dssim` | `picrunch install dssim` |
-| `icotool` | `picrunch install icotool` | `picrunch install icotool` | `picrunch install icotool` |
-| `magick` | `sudo apt install imagemagick` | `brew install imagemagick` | `scoop install imagemagick` (or `winget install ImageMagick.ImageMagick.Q16`) |
+  ```sh
+  picrunch install
+  picrunch install oxipng cwebp
+  ```
 
-\* Source-build instructions:
+- Update tools recorded in `installed.json` (leaves `PATH` binaries untouched):
 
-- `ect`: `git clone --recursive https://github.com/fhanau/Efficient-Compression-Tool.git && mkdir build && cd build && cmake ../src && make` (requires nasm).
-- `ssimulacra2` (macOS): build from source per <https://github.com/cloudinary/ssimulacra2/blob/main/README.md>.
+  ```sh
+  picrunch update
+  ```
 
-`sudo apt` cells apply to Debian/Ubuntu only; on other Linux distributions use the equivalent package command. `brew`, `npm` and `scoop` cells require those package managers. `magick` is an optional fallback when `icotool` cannot extract an ICO BMP frame. `vipsthumbnail` is optional for `-max-width` and perceptual JPEG-to-PNG decoding.
+- Remove recorded tools from the tool directory (bare `uninstall` exits `1`):
 
-## Maintainer: clone and build
+  ```sh
+  picrunch uninstall <tool>...
+  picrunch uninstall -all
+  ```
 
-The source is Go, pinned to the `toolchain` line in `go.mod`.
+### Automatic and manual installs
 
-```sh
-git clone https://github.com/charlesroper/picrunch.git
-cd picrunch
-go build -o picrunch .
-./picrunch doctor
-make check
-```
+- **Automatic (`picrunch install`):** installs 12 core tools (`pngquant`, `oxipng`, `cwebp`, `dwebp`, `gif2webp`, `avifenc`, `avifdec`, `cjpeg`, `jpegtran`, `gifsicle`, `dssim` and `icotool`). It also installs `ect` on macOS and Windows, `cjxl` and `ssimulacra2` on Linux, and `vipsthumbnail` on Windows.
+- **Manual or optional:** `svgo` (for SVG), `magick` (optional ICO fallback), and a few platform-specific packages without an automatic download. For those tools, `picrunch install` reports `unavailable` and prints the command for you to run.
 
-`make check` runs the `guards` checks, `go vet ./...` and `go test ./...`. The guards check `gofmt`, glossary terms, the Go toolchain pin against `ci.yml` and `t.Parallel()` in black-box tests. Real-encoder tests run without `-short` and skip when their required tools are absent from `PATH`. `make check-fast` runs the guards and `go test -short ./...` and omits the real-encoder suites. `make lint-workflows` runs `actionlint` at the version pinned in `ci.yml`.
+<details>
+<summary>All 18 encoder tools (roles and install commands)</summary>
 
-To enable the repo's pre-push hook, run `git config core.hooksPath .githooks` once per clone. The hook runs `make check-fast` unless only `.github/workflows/` files changed.
+| Tool | Role | Install |
+| --- | --- | --- |
+| `pngquant` | Reduces PNG colours for graphics and detects photographic PNGs | Automatic (native or WASM) |
+| `oxipng` | Lossless PNG optimiser | Automatic (native) |
+| `ect` | Extra lossless compression pass for PNG and JPEG | Automatic on macOS and Windows; source build on Linux\* |
+| `cwebp` | WebP encoder | Automatic (native) |
+| `dwebp` | Decodes WebP images for visual quality checks | Automatic (native) |
+| `gif2webp` | Animated GIF to WebP converter | Automatic (native) |
+| `avifenc` | AVIF encoder | Automatic (native or WASM) |
+| `avifdec` | Decodes AVIF images for visual quality checks | Automatic (native or WASM) |
+| `cjpeg` | MozJPEG JPEG encoder (standard libjpeg `cjpeg` cannot re-encode JPEGs) | Automatic (WASM) |
+| `jpegtran` | Lossless JPEG optimiser | Automatic (WASM) |
+| `cjxl` | Lossless JPEG XL Variant under `-lossless` | Automatic on Linux; `brew install jpeg-xl` (macOS); `scoop install libjxl` or `winget install libjxl.libjxl` (Windows) |
+| `vipsthumbnail` | Optional resizing (`-max-width`) and fast JPEG decoding | Automatic on Windows; `sudo apt install libvips-tools` (Linux); `brew install vips` (macOS) |
+| `gifsicle` | GIF optimiser | Automatic (WASM) |
+| `svgo` | SVG optimiser | `npm install -g svgo` (Linux and Windows); `brew install svgo` (macOS) |
+| `ssimulacra2` | Preferred visual quality scorer (for `-perceptual`) | Automatic on Linux; source build on macOS\*; `scoop install libjxl` or `winget install libjxl.libjxl` (Windows) |
+| `dssim` | Fallback visual quality scorer (for `-perceptual`; AGPLv3) | Automatic (native or WASM) |
+| `icotool` | Extracts BMP images embedded inside `.ico` files | Automatic (WASM) |
+| `magick` | Optional fallback when `icotool` cannot extract an ICO image | `sudo apt install imagemagick` (Linux); `brew install imagemagick` (macOS); `scoop install imagemagick` or `winget install ImageMagick.ImageMagick.Q16` (Windows) |
 
-To cut a release, push a `vX.Y.Z` tag (for example `v0.4.0`):
+\* Source builds:
 
-```sh
-git tag v0.4.0
-git push origin v0.4.0
-```
+- `ect` (Linux): `git clone --recursive https://github.com/fhanau/Efficient-Compression-Tool.git && mkdir build && cd build && cmake ../src && make` (requires `nasm`).
+- `ssimulacra2` (macOS): build from source per [cloudinary/ssimulacra2](https://github.com/cloudinary/ssimulacra2/blob/main/README.md).
 
-Tag pushes trigger `.github/workflows/release.yml`, which runs GoReleaser (`.goreleaser.yaml`) to build reproducible archives for all five targets (`CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `main.version=vX.Y.Z`) and publish them with `checksums.txt` to the GitHub Release (`release.mode: append`, coexisting with `.github/workflows/wasi.yml`'s `wasm-checksums.txt`). On every push and pull request, CI's `release` job validates `.goreleaser.yaml` and runs `goreleaser release --snapshot --clean`.
+`sudo apt` commands apply to Debian and Ubuntu; use your distribution's package manager elsewhere. `brew`, `npm` and `scoop` require those package managers. For the exact per-architecture native and WASM matrix and `doctor` fields, read [the tools reference](skills/picrunch/references/tools.md).
+
+</details>
+
+<details>
+<summary>Tool lookup order, MozJPEG check and fallback rules</summary>
+
+- **Lookup order:** `PICRUNCH_BIN_DIR`, then `<user-config>/picrunch/tools`, then `bin/` beside the `picrunch` executable, then system `PATH`.
+- **Native and WASM precedence:** Native binaries in those four locations beat `.wasm` modules, with one exception: an installed `cjpeg.wasm` beats a standard system `cjpeg`. Lookup checks `.wasm` modules only in the three tool directories, never on `PATH`.
+- **MozJPEG check:** `doctor` tests `cjpeg` with a tiny JPEG and reports `cjpeg_suitability`. Standard libjpeg `cjpeg` cannot accept JPEG input, so `picrunch` falls back to lossless `jpegtran` and `ect`.
+- **Built-in Go fallbacks:** If `vipsthumbnail` is absent, `picrunch` decodes JPEGs for quality checks in Go. PNG images inside `.ico` files also unpack and repack in Go.
+- **Updates and uninstalls:** `update` refreshes tools in `installed.json` and reports `PATH`-only tools as `system-managed` (except a recorded `cjpeg.wasm` over standard system `cjpeg`). `uninstall` removes only recorded files in the tool directory and never touches `PATH` binaries.
+
+</details>
+
+## Developing
+
+Built with Go (version pinned in `go.mod`). For build, test, pre-push hook, local skill and release instructions, read [CONTRIBUTING.md](CONTRIBUTING.md). Verified WebAssembly and native benchmark reports live in [docs/research/](docs/research/).
 
 ## Licence
 
-`picrunch` itself is MIT-licensed. See [LICENSE](LICENSE). It statically links no image encoder libraries. Externally downloaded `dssim` native binaries and `dssim.wasm` WASI modules are AGPLv3-licensed and are stored separately in the user's tool directory (`$PICRUNCH_BIN_DIR` or `<user-config>/picrunch/tools`), never bundled into `picrunch`.
+The `picrunch` project is MIT-licensed; see [LICENSE](LICENSE). The executable bundles and links no image encoder libraries. Externally downloaded `dssim` binaries and `dssim.wasm` modules are AGPLv3-licensed and live separately in your tool directory (`PICRUNCH_BIN_DIR` or `<user-config>/picrunch/tools`).

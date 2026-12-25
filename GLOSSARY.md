@@ -1,6 +1,6 @@
-# Picrunch
+# picrunch
 
-Picrunch optimises images locally and reports results as a structured manifest. This glossary fixes the domain language for its outputs.
+The `picrunch` CLI optimises images locally and reports results as a structured **Manifest**. This glossary fixes the domain language for its outputs.
 
 ## Language
 
