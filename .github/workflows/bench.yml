@@ -1,5 +1,11 @@
 name: Benchmark
 
+# Pin-only changes (same code, new upstream library pins): set
+# baseline_ref=main, baseline_wasi_run_id to a wasi.yml run built from
+# main with the old pins, and wasi_run_id to the run built with the new
+# pins. The default v0.4.0 baseline predates the wazy runtime swap, so it
+# measures the runtime and the pins together.
+
 on:
   workflow_dispatch:
     inputs:
