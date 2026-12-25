@@ -1,11 +1,11 @@
 <p align="center">
   <a href="https://raw.githubusercontent.com/charlesroper/picrunch/main/assets/picrunch-banner.avif">
-    <img src="assets/picrunch-banner.avif" alt="picrunch banner: a cartoon boy smashing a stack of images with a giant flaming mallet">
+    <img src="assets/picrunch-banner.avif" alt="picrunch">
   </a>
 </p>
 
 <p align="center">
-  A local image optimiser for humans and coding agents.
+  A smashing cross-platform image optimiser for humans and coding agents
 </p>
 
 <p align="center">
