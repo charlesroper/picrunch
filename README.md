@@ -1,6 +1,30 @@
-[![picrunch banner: a cartoon boy smashing a stack of images with a giant flaming mallet](assets/picrunch-banner.avif)](https://raw.githubusercontent.com/charlesroper/picrunch/main/assets/picrunch-banner.avif)
+<p align="center">
+  <a href="https://raw.githubusercontent.com/charlesroper/picrunch/main/assets/picrunch-banner.avif">
+    <img src="assets/picrunch-banner.avif" alt="picrunch banner: a cartoon boy smashing a stack of images with a giant flaming mallet">
+  </a>
+</p>
 
-# picrunch
+<p align="center">
+  A local image optimiser for humans and coding agents.
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> &middot;
+  <a href="#use">Use</a> &middot;
+  <a href="#encoder-tools">Encoder tools</a> &middot;
+  <a href="#maintainer-clone-and-build">Maintainer</a> &middot;
+  <a href="#licence">Licence</a>
+</p>
+
+<div align="center">
+
+[![CI status](https://img.shields.io/github/actions/workflow/status/charlesroper/picrunch/ci.yml?branch=main)](https://github.com/charlesroper/picrunch/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/charlesroper/picrunch)](https://github.com/charlesroper/picrunch/releases/latest)
+[![MIT licensed](https://img.shields.io/github/license/charlesroper/picrunch)](LICENSE)
+
+</div>
+
+---
 
 picrunch is a local image optimiser for humans and coding agents. It takes PNG, JPEG, GIF, ICO and SVG inputs and produces an **Optimised output** in the same format plus **Variants** in newer formats where the format rules allow.
 
