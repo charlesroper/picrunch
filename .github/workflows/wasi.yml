@@ -17,7 +17,10 @@ name: WASI modules
 # different build paths. For a local smoke test, download the workflow
 # artifacts (or the Release assets) instead of rebuilding the toolchain;
 # rebuild only when changing pins. On the maintainer's arm64 machine the
-# wasi-sdk/CMake downloads are cached in /tmp/opencode/wasmtest.
+# wasi-sdk/CMake downloads are cached in /tmp/opencode/wasmtest. Builds
+# run on amd64 only (ubuntu-latest with x86_64 wasi-sdk/CMake pins);
+# arm64 evidence is the smoke matrix. To prove byte-reproducibility,
+# dispatch twice at the same commit and diff the wasm-checksums artifacts.
 #
 # Setjmp note: wazy has no WebAssembly exception-handling support, so
 # the modules are built setjmp-free. libpng is configured with

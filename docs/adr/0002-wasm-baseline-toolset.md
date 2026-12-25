@@ -140,6 +140,13 @@ gates on both architectures:
   and `-11.62%` / `-11.19%` (`p=0.000`) on `arm64`, with no
   regression on `TierAPngquant`.
 
+## Reproducible rebuilds (as built)
+
+To prove byte-reproducibility, dispatch `wasi.yml` twice at the same
+commit and diff the two `wasm-checksums.txt` artifacts. Ticket #51
+verified all eight checksums matched (runs `51685592174` and
+`51686060255`).
+
 ## Disk compilation cache (as built)
 
 Ticket #41 configures `wazero.NewCompilationCacheWithDir` under
