@@ -207,7 +207,7 @@ Ticket #43 evaluated Binaryen `version_134.a`
 running `wasm-opt -O3 --enable-simd` before `llvm-strip` on all eight
 WASI modules (`wasi.yml` run `51606424006`, `bench.yml` run
 `51607190628`, `rounds=8`, `baseline_ref=v0.4.0`), compared
-incrementally against post-Round-2 (`51601623959`, `d65d330`).
+incrementally against post-Round-2 (`51601623959`, `1a0b335`).
 
 Zero modules cleared the strict gate (`>=5%` statistically significant
 speedup at `p < 0.05` with no cross-arch regression, or `>=15%` `.wasm`

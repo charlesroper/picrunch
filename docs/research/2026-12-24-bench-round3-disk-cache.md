@@ -1,6 +1,6 @@
 # Benchmark Round 3: WASM disk compilation cache (`amd64` and `arm64`)
 
-- **Run:** [`51593097075`](https://github.com/charlesroper/picrunch/actions/runs/51593097075) (`workflow_dispatch` on `ticket/41-wasm-disk-cache` at `c46dbba`)
+- **Run:** [`51593097075`](https://github.com/charlesroper/picrunch/actions/runs/51593097075) (`workflow_dispatch` on `ticket/41-wasm-disk-cache` at `11ba189`)
 - **Baseline ref:** `v0.4.0` (`baseline_ref=v0.4.0`, `rounds=8`, blank `wasi_run_id` reusing `v0.4.0` `.wasm` modules)
 - **Corpus:** [`bench-corpus-v1`](https://github.com/charlesroper/picrunch/releases/tag/bench-corpus-v1) (`bench-corpus-v1.tar.gz`, 3.00 MiB, SHA-256 `c2b01ede02a71f99b5266edbe1a537c3ab75494d6ffcb76ae6861efcbbda1baa`)
 - **Related issues:** Phase 4 (`#39`), disk compilation cache (`#41`)
@@ -13,7 +13,7 @@ We left `wasi_run_id` blank so both WASM arms executed the exact same `v0.4.0` `
 
 We compared three setups in 8 interleaved rounds:
 - **Baseline:** `picrunch` `v0.4.0` (in-memory compilation cache only) with `v0.4.0` `.wasm` tools.
-- **Candidate:** `ticket/41-wasm-disk-cache` (`c46dbba`) with the same `v0.4.0` `.wasm` tools.
+- **Candidate:** `ticket/41-wasm-disk-cache` (`11ba189`) with the same `v0.4.0` `.wasm` tools.
 - **Native:** native tools from the **Catalogue** and Ubuntu packages as a speed reference.
 
 ## How the run went

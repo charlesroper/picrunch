@@ -1,8 +1,8 @@
 # Clean A/B benchmark: `wazy v0.10.0` vs `wazero v1.10.1`
 
-- **Run:** [`51642568455`](https://github.com/charlesroper/picrunch/actions/runs/51642568455) (`workflow_dispatch` on `ticket/44-wazy-spike` at `160d824`)
-- **Baseline ref:** `main` at `047989c` (`wazero v1.10.1` with persistent disk cache)
-- **Candidate ref:** `ticket/44-wazy-spike` at `160d824` (`wazy v0.10.0` with persistent disk cache)
+- **Run:** [`51642568455`](https://github.com/charlesroper/picrunch/actions/runs/51642568455) (`workflow_dispatch` on `ticket/44-wazy-spike` at `eae3c8f`)
+- **Baseline ref:** `main` at `de9c0b5` (`wazero v1.10.1` with persistent disk cache)
+- **Candidate ref:** `ticket/44-wazy-spike` at `eae3c8f` (`wazy v0.10.0` with persistent disk cache)
 - **WASM modules (both arms):** [`51601091009`](https://github.com/charlesroper/picrunch/actions/runs/51601091009) (`baseline_wasi_run_id=51601091009`, `wasi_run_id=51601091009`)
 - **Corpus:** [`bench-corpus-v1`](https://github.com/charlesroper/picrunch/releases/tag/bench-corpus-v1) (`bench-corpus-v1.tar.gz`, SHA-256 `c2b01ede02a71f99b5266edbe1a537c3ab75494d6ffcb76ae6861efcbbda1baa`)
 - **Related issues:** `#39`, `#44` (both closed)
@@ -10,7 +10,7 @@
 ## Why we ran this test
 
 The earlier Round 5 spike (`51611164731`) compared `wazy` against `v0.4.0` because `bench.yml` lacked a `baseline_wasi_run_id` input.
-Commit `047989c` added `baseline_wasi_run_id` to `.github/workflows/bench.yml`.
+Commit `de9c0b5` added `baseline_wasi_run_id` to `.github/workflows/bench.yml`.
 This run isolates the Go WASM runtime as the only variable between baseline and candidate.
 
 ## Platform and hardware
@@ -59,7 +59,7 @@ Tier A used `-test.cpu=1` (`-jobs 1`).
 - `invariant-status.txt`: `true` on both `amd64` and `arm64`.
 - `warnings.txt`: empty (`0` invocation warnings) on both runners.
 - Workflow annotations printed `No wasm-checksums.txt found in WASI run 51601091009 artifacts` four times.
-  Run `51601091009` finished before commit `047989c` added the non-tag `wasm-checksums` upload to `.github/workflows/wasi.yml`.
+  Run `51601091009` finished before commit `de9c0b5` added the non-tag `wasm-checksums` upload to `.github/workflows/wasi.yml`.
 - Byte counts matched across all 8 rounds (`0.00%` drift): Tier B `4.413 KiB` (`4,519 B`), Tier C `2.521 MiB` (`2,643,037 B`).
 
 ## Results

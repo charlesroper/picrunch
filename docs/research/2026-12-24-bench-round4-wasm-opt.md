@@ -1,8 +1,8 @@
 # Benchmark round 4: Binaryen `wasm-opt -O3 --enable-simd` (dropped)
 
-- **Benchmark run:** [`51607190628`](https://github.com/charlesroper/picrunch/actions/runs/51607190628) (`workflow_dispatch` on `ticket/43-binaryen-wasm-opt` at `7737c44`)
+- **Benchmark run:** [`51607190628`](https://github.com/charlesroper/picrunch/actions/runs/51607190628) (`workflow_dispatch` on `ticket/43-binaryen-wasm-opt` at `bc19ca0`)
 - **WASI build run:** [`51606424006`](https://github.com/charlesroper/picrunch/actions/runs/51606424006)
-- **Compared against (Round 2):** [`51601623959`](https://github.com/charlesroper/picrunch/actions/runs/51601623959) (WASI run [`51601091009`](https://github.com/charlesroper/picrunch/actions/runs/51601091009), commit `d65d330`)
+- **Compared against (Round 2):** [`51601623959`](https://github.com/charlesroper/picrunch/actions/runs/51601623959) (WASI run [`51601091009`](https://github.com/charlesroper/picrunch/actions/runs/51601091009), commit `1a0b335`)
 - **Baseline ref:** `v0.4.0` (`baseline_ref=v0.4.0`, `rounds=8`)
 - **Binaryen pin tested:** `version_134.a` (`binaryen-version_134.a-x86_64-linux.tar.gz`, SHA-256 `1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd`)
 - **Corpus:** [`bench-corpus-v1`](https://github.com/charlesroper/picrunch/releases/tag/bench-corpus-v1) (`bench-corpus-v1.tar.gz`, 3.00 MiB, SHA-256 `c2b01ede02a71f99b5266edbe1a537c3ab75494d6ffcb76ae6861efcbbda1baa`)
@@ -19,7 +19,7 @@ We therefore ran the gated Binaryen evaluation across all eight WASI modules.
 
 ## What we tested
 
-On `ticket/43-binaryen-wasm-opt` (`7737c44`), we pinned Binaryen `version_134.a` in `.github/workflows/wasi.yml` and ran `wasm-opt -O3 --enable-simd` immediately before `llvm-strip` on all eight modules (`avifenc`, `avifdec`, `cjpeg`, `jpegtran`, `dssim`, `pngquant`, `gifsicle`, `icotool`).
+On `ticket/43-binaryen-wasm-opt` (`bc19ca0`), we pinned Binaryen `version_134.a` in `.github/workflows/wasi.yml` and ran `wasm-opt -O3 --enable-simd` immediately before `llvm-strip` on all eight modules (`avifenc`, `avifdec`, `cjpeg`, `jpegtran`, `dssim`, `pngquant`, `gifsicle`, `icotool`).
 
 All six build jobs and both `Smoke (amd64)` and `Smoke (arm64)` passed in `51606424006`. Benchmark run `51607190628` passed on both architectures with `invariant: true` and zero warnings (`amd64`: **5 min 48 s**; `arm64`: **8 min 12 s**).
 
@@ -76,4 +76,4 @@ All `out-bytes` checks matched `v0.4.0` exactly (`4.413 KiB` Tier B, `2.521 MiB`
 
 **Drop Binaryen completely.** Zero modules cleared either the `>=5%` statistically significant runtime speedup bar (`p < 0.05`, no cross-arch regression) or the `>=15%` `.wasm` size reduction bar. `avifdec`, `pngquant`, and `gifsicle` regressed significantly on `arm64`, and `avifenc` grew `+2.75%` with no incremental gain.
 
-We reverted `.github/workflows/wasi.yml` to `f69ae1d` (no Binaryen download, no `wasm-opt` pass, no WASI release-notes change).
+We reverted `.github/workflows/wasi.yml` to `d4ea323` (no Binaryen download, no `wasm-opt` pass, no WASI release-notes change).

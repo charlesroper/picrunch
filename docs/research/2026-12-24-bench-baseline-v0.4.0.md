@@ -1,6 +1,6 @@
 # Benchmark baseline: `v0.4.0` (`amd64` and `arm64`)
 
-- **Run:** [`51580495106`](https://github.com/charlesroper/picrunch/actions/runs/51580495106) (`workflow_dispatch` on `main` at `7686669`)
+- **Run:** [`51580495106`](https://github.com/charlesroper/picrunch/actions/runs/51580495106) (`workflow_dispatch` on `main` at `dc53f77`)
 - **Baseline ref:** `v0.4.0` (`baseline_ref=v0.4.0`, `rounds=8`)
 - **Corpus:** [`bench-corpus-v1`](https://github.com/charlesroper/picrunch/releases/tag/bench-corpus-v1) (`bench-corpus-v1.tar.gz`, 3.00 MiB, SHA-256 `c2b01ede02a71f99b5266edbe1a537c3ab75494d6ffcb76ae6861efcbbda1baa`)
 - **Related issues:** Phase 3 (`#35`, `#36`, `#37`, `#38`, all closed), Phase 4 (`#39`)
@@ -11,7 +11,7 @@ The GitHub Actions workflow (`.github/workflows/bench.yml`) ran on two Linux ser
 
 We compared three setups in 8 interleaved rounds:
 - **Baseline:** `picrunch` `v0.4.0` with its released `.wasm` tools.
-- **Candidate:** `main` (`7686669`) with the same `.wasm` tools (so both WASM setups should match).
+- **Candidate:** `main` (`dc53f77`) with the same `.wasm` tools (so both WASM setups should match).
 - **Native:** native tools from the **Catalogue** and Ubuntu packages, as a speed reference (`ssimulacra2` omitted for `dssim` parity; stock `cjpeg` skipped; `arm64` has no native `dssim`).
 
 ## How the run went
@@ -73,5 +73,5 @@ Cold and warm startup times are identical today because `picrunch` does not yet 
 
 ## Fixes discovered during initial live bring-up
 
-- `52f6c3f`: removed backslash inside a Python f-string in `.github/workflows/bench.yml` (`verify_wasm_arm`), caught by run `51576009506`.
-- `7686669`: switched `BenchmarkTierACjpeg` in `bench_test.go` from `photographic.png` to `photo.jpg`, because `cjpeg.wasm` disables PNG decoding (production `handleJPEG` only feeds JPEGs to `cjpeg`).
+- `eb9149f`: removed backslash inside a Python f-string in `.github/workflows/bench.yml` (`verify_wasm_arm`), caught by run `51576009506`.
+- `dc53f77`: switched `BenchmarkTierACjpeg` in `bench_test.go` from `photographic.png` to `photo.jpg`, because `cjpeg.wasm` disables PNG decoding (production `handleJPEG` only feeds JPEGs to `cjpeg`).

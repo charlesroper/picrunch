@@ -1,6 +1,6 @@
 # ADR 0004: Release distribution and packaging
 
-- Status: Accepted — 2026-12-24
+- Status: Accepted — 2026-12-24; amended 2026-12-25 to record the post-v0.5.0 history purge
 - Parent spec: #29 (`Phase 1: Release packaging, repo bloat removal, and install ergonomics`)
 - Extends: ADR 0001 (`docs/adr/0001-downloadable-tool-catalogue.md`), ADR 0002 (`docs/adr/0002-wasm-baseline-toolset.md`), ADR 0003 (`docs/adr/0003-pure-go-archive-decompression.md`)
 
@@ -14,7 +14,7 @@ Human users outside the agent-skill ecosystem also had no Homebrew or Scoop pack
 
 Stop committing prebuilt `picrunch` binaries and `skills/picrunch/checksums.txt` to git, and publish release archives automatically via GoReleaser v2 on semantic version tags.
 
-1. **Clean forward cut (no history rewrite)**: Remove the committed binaries and `skills/picrunch/checksums.txt` from `HEAD` without rewriting git history. Shallow clones and agent-skill installs drop to a few megabytes immediately while preserving existing commit hashes and tags.
+1. **History purge (2026-12-25)**: After v0.5.0, rewrite all reachable history with `git filter-repo` to remove the five old `skills/picrunch/picrunch-*` binaries and `skills/picrunch/checksums.txt`, while keeping the current `skills/picrunch/SKILL.md` and `references/`. This preserves the forward-cut layout and shrinks full clones without keeping historical binaries reachable.
 2. **GoReleaser v2 tag-push releases (`.goreleaser.yaml`, `.github/workflows/release.yml`)**: Pushing a `vX.Y.Z` tag builds five reproducible, archive-only platform targets (`CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `-s -w -X main.version=v{{ .Version }}`, `mod_timestamp: "{{ .CommitTimestamp }}"`):
    - `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64` as `.tar.gz`.
    - `windows/amd64` as `.zip`.
@@ -30,7 +30,7 @@ Stop committing prebuilt `picrunch` binaries and `skills/picrunch/checksums.txt`
 
 ## Considered Options
 
-- **Rewrite git history to purge past binaries**: Rejected — breaks existing commit hashes, tags, forks and clones for a marginal gain when shallow clones and skill installs already drop to a couple of megabytes via a forward cut.
+- **Rewrite git history to purge past binaries**: Initially rejected on 2026-12-24 to preserve hashes, then applied on 2026-12-25 while the repo had no forks and one star. It removed ~126 MiB of historical binaries, changed release tags and commit hashes, and left the Go module proxy's cached v0.5.0 archive at the old hash.
 - **Publish raw binaries alongside archives on GitHub Releases**: Rejected — archive-only assets keep release pages tidy, carry `LICENSE` and `README.md`, and match Homebrew, Scoop and installer expectations.
 - **Add `windows/arm64` in the same change**: Rejected — `windows/arm64` is absent from the frozen `Catalogue` matrix (ADR 0001); deferring it keeps platform support consistent across binaries and encoder downloads.
 - **Reuse a single `checksums.txt` for both GoReleaser and WASI modules**: Rejected — two parallel workflows uploading to the same release cannot safely share a manifest filename without clobbering or serialising publishes. Separate `checksums.txt` and `wasm-checksums.txt` files keep both workflows independent and immutable.

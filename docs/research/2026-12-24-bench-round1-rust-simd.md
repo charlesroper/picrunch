@@ -1,6 +1,6 @@
 # Benchmark round 1: Rust SIMD128 + fat LTO (`dssim`, `pngquant`)
 
-- **Benchmark run:** [`51593659829`](https://github.com/charlesroper/picrunch/actions/runs/51593659829) (`workflow_dispatch` on `ticket/40-rust-simd-dual-smoke` at `812704b`)
+- **Benchmark run:** [`51593659829`](https://github.com/charlesroper/picrunch/actions/runs/51593659829) (`workflow_dispatch` on `ticket/40-rust-simd-dual-smoke` at `c996132`)
 - **WASI build runs:** [`51593194306`](https://github.com/charlesroper/picrunch/actions/runs/51593194306) (benchmarked) and [`51595765307`](https://github.com/charlesroper/picrunch/actions/runs/51595765307) (reproducibility rebuild)
 - **Baseline ref:** `v0.4.0` (`baseline_ref=v0.4.0`, `rounds=8`)
 - **Corpus:** [`bench-corpus-v1`](https://github.com/charlesroper/picrunch/releases/tag/bench-corpus-v1) (`bench-corpus-v1.tar.gz`, 3.00 MiB, SHA-256 `c2b01ede02a71f99b5266edbe1a537c3ab75494d6ffcb76ae6861efcbbda1baa`)
@@ -73,7 +73,7 @@ On `amd64`, `dssim.wasm` is now within **4.43%** of native `dssim` (`3.096 ms` v
 | `dssim.wasm` | 1,379,579 B | 1,391,503 B | +11,924 B (**+0.86%**) | `97fe7fa121a526a8d696907f14cd1129197976cfcd4a068db882e232ef246bda` |
 | `pngquant.wasm` | 767,708 B | 769,229 B | +1,521 B (**+0.20%**) | `932c9866d8a57a2a44a6aeb72c8ab087bf0335d2c69c2961a0a76f2612b02131` |
 
-Both modules matched byte-for-byte across the two independent `wasi.yml` rebuilds of commit `812704b`.
+Both modules matched byte-for-byte across the two independent `wasi.yml` rebuilds of commit `c996132`.
 
 ## Gate decision
 
@@ -82,4 +82,4 @@ Both modules matched byte-for-byte across the two independent `wasi.yml` rebuild
 
 ## Fixes discovered during implementation
 
-- `812704b`: switched from `RUSTFLAGS="-C target-feature=+simd128 -C lto=fat -C codegen-units=1"` (failed in run [`51592781611`](https://github.com/charlesroper/picrunch/actions/runs/51592781611) because `rustc` rejects `-C lto=fat` on `rlib` dependencies) to `CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-C target-feature=+simd128"`, `CARGO_PROFILE_RELEASE_LTO=fat`, and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`.
+- `c996132`: switched from `RUSTFLAGS="-C target-feature=+simd128 -C lto=fat -C codegen-units=1"` (failed in run [`51592781611`](https://github.com/charlesroper/picrunch/actions/runs/51592781611) because `rustc` rejects `-C lto=fat` on `rlib` dependencies) to `CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-C target-feature=+simd128"`, `CARGO_PROFILE_RELEASE_LTO=fat`, and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`.

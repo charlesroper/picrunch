@@ -1,10 +1,10 @@
 # Benchmark round 2: C SIMD128 + LTO (`avifenc`, `avifdec`, `cjpeg`, `jpegtran`)
 
 - **Run A (`-O3 -msimd128 -flto`, all 4 C modules):**
-  - Benchmark run: [`51599300124`](https://github.com/charlesroper/picrunch/actions/runs/51599300124) (`workflow_dispatch` on `ticket/42-c-o3-simd-lto` at `11a1e06`)
+  - Benchmark run: [`51599300124`](https://github.com/charlesroper/picrunch/actions/runs/51599300124) (`workflow_dispatch` on `ticket/42-c-o3-simd-lto` at `4cd2173`)
   - WASI build runs: [`51598353179`](https://github.com/charlesroper/picrunch/actions/runs/51598353179) (benchmarked) and [`51600530872`](https://github.com/charlesroper/picrunch/actions/runs/51600530872) (reproducibility rebuild)
 - **Run B (`-O2 -msimd128 -flto`, `avifenc` only):**
-  - Benchmark run: [`51601623959`](https://github.com/charlesroper/picrunch/actions/runs/51601623959) (`workflow_dispatch` on `ticket/42-c-o3-simd-lto` at `d65d330`)
+  - Benchmark run: [`51601623959`](https://github.com/charlesroper/picrunch/actions/runs/51601623959) (`workflow_dispatch` on `ticket/42-c-o3-simd-lto` at `1a0b335`)
   - WASI build runs: [`51601091009`](https://github.com/charlesroper/picrunch/actions/runs/51601091009) (benchmarked) and [`51603126256`](https://github.com/charlesroper/picrunch/actions/runs/51603126256) (reproducibility rebuild)
 - **Baseline ref:** `v0.4.0` (`baseline_ref=v0.4.0`, `rounds=8`)
 - **Corpus:** [`bench-corpus-v1`](https://github.com/charlesroper/picrunch/releases/tag/bench-corpus-v1) (`bench-corpus-v1.tar.gz`, 3.00 MiB, SHA-256 `c2b01ede02a71f99b5266edbe1a537c3ab75494d6ffcb76ae6861efcbbda1baa`)
@@ -16,7 +16,7 @@ We evaluated WebAssembly SIMD128 and LTO on the four compute-heavy C WASI module
 
 Both candidate runs sit on top of Round 1 (Rust SIMD128 + fat LTO on `dssim` and `pngquant`) and Round 3 (disk compilation cache in `wasm.go`), so Tier B and Tier C reflect the combined gain over `v0.4.0`. Tier A isolates each module.
 
-### Run A: `-O3 -msimd128 -flto` on all four C modules (`11a1e06`)
+### Run A: `-O3 -msimd128 -flto` on all four C modules (`4cd2173`)
 
 All 6 build jobs and both `Smoke (amd64)` and `Smoke (arm64)` passed in `51598353179` and `51600530872`. Benchmark run `51599300124` passed on both architectures with `invariant: true` (`amd64`: **5 min 44 s**; `arm64`: **6 min 14 s**).
 
@@ -57,7 +57,7 @@ All 6 build jobs and both `Smoke (amd64)` and `Smoke (arm64)` passed in `5159835
 - **Revert `cjpeg.wasm` and `jpegtran.wasm` (`mozjpeg`):** `cjpeg.wasm` shrank by `-12.97%` and `jpegtran.wasm` shrank by `-14.70%`, and the lossless `jpegtran` smoke test passed, but `TierACjpeg` did not clear `>5%` speedup at `p < 0.05` (`~` at `p=0.065` on `amd64`, `-3.44%` at `p=0.003` on `arm64`).
 - **Retest `avifenc.wasm` with `-O2`:** `TierAAvifenc` cleared the speed gate (`-9.54%` `amd64`, `-13.89%` `arm64`), but `+43.49%` size growth exceeded the `25%` budget without clearing the `>15%` speedup exception.
 
-### Run B: `-O2 -msimd128 -flto` on `avifenc` only (`d65d330`)
+### Run B: `-O2 -msimd128 -flto` on `avifenc` only (`1a0b335`)
 
 We reverted `mozjpeg`, vendored `libjpeg-turbo`, and `avifdec` to baseline flags and changed `avifenc` from `-O3` to `-O2` with `-msimd128 -flto` (keeping `-DCMAKE_C_FLAGS="-DPNG_SETJMP_NOT_SUPPORTED"` and `-DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,stack-size=16777216 -flto"`).
 
@@ -109,7 +109,7 @@ All 6 build jobs and both `Smoke (amd64)` and `Smoke (arm64)` passed in `5160109
 | `gifsicle.wasm` | 277,618 B | 277,618 B | 0 B (`+0.00%`) | `e79812d3060e7cfa7ddef1fb470e3e73a46a4d47a7b1cfc7c03579fbe1d36d9e` |
 | `icotool.wasm` | 242,529 B | 242,529 B | 0 B (`+0.00%`) | `0bd2ac4ade52ef569583e873b3c4763f688c0c92ee8e223fd11b9b19bece3c4f` |
 
-All eight modules matched byte-for-byte across both independent `wasi.yml` rebuilds of commit `d65d330`.
+All eight modules matched byte-for-byte across both independent `wasi.yml` rebuilds of commit `1a0b335`.
 
 ## Final gate decision
 
