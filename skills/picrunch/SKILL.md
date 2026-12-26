@@ -1,6 +1,6 @@
 ---
 name: picrunch
-description: Optimise PNG, JPEG, GIF, ICO and SVG images, producing smaller same-format outputs and WebP/AVIF variants. Use when asked to compress, shrink or reduce the size of images or web assets, create modern image formats, or check, install, update and remove the image encoders picrunch needs.
+description: Optimise PNG, JPEG, GIF, ICO and SVG images, producing smaller same-format outputs and WebP/AVIF variants. Use when asked to compress, shrink or reduce the size of images or web assets, fit images within a file-size ceiling or byte budget, create modern image formats, or check, install, update and remove the image encoders picrunch needs.
 ---
 
 # picrunch
@@ -9,7 +9,7 @@ picrunch is a local image optimiser. It writes one JSON Manifest to stdout and d
 
 ## When to use
 
-Use this skill to optimise, compress or shrink PNG, JPEG, GIF, ICO or SVG files or folders; create WebP or AVIF Variants; cap width without upscaling; or check, install, update and remove picrunch's encoders.
+Use this skill to optimise, compress or shrink PNG, JPEG, GIF, ICO or SVG files or folders; fit outputs within a Byte budget (`-max-bytes`); create WebP or AVIF Variants; cap width without upscaling; or check, install, update and remove picrunch's encoders.
 
 Do not use it for image editing, lossy JPEG XL encoding, or JPEG XL input. picrunch only optimises existing images and writes an Optimised output or Variants.
 
@@ -67,7 +67,7 @@ Supported inputs: `.png`, `.jpg`/`.jpeg`, `.gif`, `.svg`, `.ico`. Directories ar
 | `-jobs int` | parallel file workers (0 = auto based on CPU cores) |
 | `-lossless` | maximum lossless compression only (no lossy quantisation or lossy web outputs) |
 | `-max` | slower, maximum compression settings (oxipng -o max -Z, ect -9, cwebp -z 9/-m 6, avifenc -s 4) |
-| `-max-bytes string` | maximum output file size per participating Lane (e.g. `150000`, `150KB`, `1MB`, `100KiB`, `1MiB`) |
+| `-max-bytes string` | maximum output file size per participating Lane (eg `150000`, `150KB`, `1MB`, `100KiB`, `1MiB`) |
 | `-max-width int` | optional maximum width in pixels via vipsthumbnail (never upscales) |
 | `-out string` | output directory (ignored when `-in-place` is set) (default "./optimised") |
 | `-perceptual` | binary-search JPEG/WebP/AVIF quality using ssimulacra2 or dssim |
@@ -103,9 +103,10 @@ Check in order (full JSON example, status definitions and field semantics: [refe
 4. Output `status` is `optimised`, `skipped`, `skipped-larger-than-webp`, `skipped-larger-than-mp4`, `dry-run`, or `error: <reason>`.
 5. `missing_tools` lists absent encoders affecting this run; other optional gaps appear only in `doctor`.
 6. `metric_tool` (when present) is `ssimulacra2` or `dssim`; omitted unless `-perceptual` recorded a non-zero metric.
-7. Confirm each written `target` exists and its byte size matches `bytes_out` (`stat -c %s`, `stat -f %z`, or PowerShell `(Get-Item <path>).Length`). Do not inspect pixels.
+7. Under `-max-bytes`, check `max_bytes` and surface any output with `budget_exceeded: true` or `target_missed: true` (soft warnings keep `ok: true` and exit `0`).
+8. Confirm each written `target` exists and its byte size matches `bytes_out` (`stat -c %s`, `stat -f %z`, or PowerShell `(Get-Item <path>).Length`). Do not inspect pixels.
 
-Summarise files processed, total bytes in/out, savings, written paths, each output's `pipeline` (and `metric_tool` when present), and any errors or missing tools. Do not paste the whole Manifest unless asked.
+Summarise files processed, total bytes in/out, savings, written paths, each output's `pipeline` (and `metric_tool` when present), any `budget_exceeded` / `target_missed` warnings, and any errors or missing tools. Do not paste the whole Manifest unless asked.
 
 ## Guardrails
 

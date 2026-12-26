@@ -291,7 +291,7 @@ Exit codes:
 	flag.BoolVar(&cfg.Max, "max", false, "slower, maximum compression settings (oxipng -o max -Z, ect -9, cwebp -z 9/-m 6, avifenc -s 4)")
 	flag.BoolVar(&cfg.Perceptual, "perceptual", false, "binary-search JPEG/WebP/AVIF quality using ssimulacra2 or dssim")
 	flag.Float64Var(&cfg.Target, "target", 82.0, "perceptual target (SSIMULACRA2 >= target, or DSSIM <= target if < 1)")
-	flag.StringVar(&maxBytesRaw, "max-bytes", "", "maximum output file size per participating Lane (e.g. 150000, 150KB, 1MB, 100KiB, 1MiB)")
+	flag.StringVar(&maxBytesRaw, "max-bytes", "", "maximum output file size per participating Lane (eg 150000, 150KB, 1MB, 100KiB, 1MiB)")
 	flag.IntVar(&cfg.MaxWidth, "max-width", 0, "optional maximum width in pixels via vipsthumbnail (never upscales)")
 	flag.IntVar(&cfg.Jobs, "jobs", 0, "parallel file workers (0 = auto based on CPU cores)")
 	flag.BoolVar(&cfg.DryRun, "dry-run", false, "report planned actions without encoding or writing files")

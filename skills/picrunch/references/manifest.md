@@ -3,7 +3,7 @@
 Read this file when:
 
 - parsing or explaining an unexpected `Manifest` output status,
-- checking `bytes_out_total`, `missing_tools` or `metric_tool` semantics, or
+- checking `bytes_out_total`, `missing_tools`, `metric_tool`, `max_bytes`, `budget_exceeded` or `target_missed` semantics, or
 - inspecting the full JSON shape of a run report.
 
 ## Example Manifest

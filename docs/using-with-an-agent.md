@@ -1,6 +1,6 @@
 # Using picrunch with a coding agent
 
-After you install the `picrunch` skill, ask your coding agent in plain English to shrink images or create modern web formats (`WebP` and `AVIF`). Your original files stay untouched unless you ask the agent to overwrite them, and the agent asks before it downloads `picrunch` or any image encoder.
+After you [install the `picrunch` skill](../README.md#use-with-a-coding-agent), ask your coding agent in plain English to shrink images or create modern web formats (`WebP` and `AVIF`). Your original files stay untouched unless you ask the agent to overwrite them, and the agent asks before it downloads `picrunch` or any image encoder.
 
 ## Example prompts
 
@@ -10,7 +10,7 @@ Copy or adapt a prompt below to match your folder and goal:
 
   > Optimise the images in `assets/` and create WebP and AVIF versions.
 
-- **Keep every image within a file-size ceiling** (useful for page-weight budgets; lowers quality automatically to fit and warns you if a file still cannot reach the ceiling):
+- **Keep every image within a file-size ceiling** (useful when a website or upload form sets a file-size ceiling; lowers quality automatically to fit and warns you if a file still cannot reach it):
 
   > Compress the hero images in `photos/` so each output fits within 150KB.
 

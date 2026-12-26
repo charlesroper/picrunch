@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="#quick-start">Quick start</a> &middot;
+  <a href="#use-with-a-coding-agent">Coding agents</a> &middot;
   <a href="#install">Install</a> &middot;
   <a href="#common-tasks-and-modes">Common tasks</a> &middot;
   <a href="#encoders">Encoders</a> &middot;
@@ -26,7 +27,7 @@
 
 ---
 
-Run `picrunch` on an image or folder to shrink existing images and create smaller WebP and AVIF **Variants** locally. Your originals stay untouched unless you pass `-in-place`, and `picrunch` writes a result only when it is strictly smaller than the source.
+Shrink PNG, JPEG, GIF, ICO and SVG images locally and create smaller modern web formats (WebP and AVIF). Use `picrunch` from the command line or add it as a skill to your coding agent. Your originals stay untouched unless you ask for in-place changes (`-in-place`), and `picrunch` writes a file only when it is strictly smaller than the source.
 
 ## What it produces
 
@@ -80,23 +81,31 @@ Each run prints a JSON **Manifest** (a summary of every input, output and byte s
 
 ### Use with a coding agent
 
-The `picrunch` skill lets coding agents fetch the binary, check encoders and verify byte savings from the JSON Manifest. The `skills` CLI requires Node.js 22.20 or later; `picrunch` itself needs Node.js only when `svgo` is the SVG encoder.
+Add the `picrunch` skill so your coding agent can shrink images, check which image encoders are installed and report file-size savings without opening your images.
 
-1. Add the skill to your coding agent:
+1. Add the skill to your coding agent (requires Node.js 22.20 or later):
 
    ```sh
    npx skills add charlesroper/picrunch
    ```
 
-2. Ask your agent to optimise your images (for example, `"Optimise the images in assets/ and create WebP and AVIF variants"`). For more prompt examples – including file-size ceilings, resizing, lossless runs and tool checks – read [Using picrunch with a coding agent](docs/using-with-an-agent.md).
+2. Ask your agent in plain English to optimise your images (for example, `"Optimise the images in assets/ and create WebP and AVIF variants"`). For more prompt examples – including file-size ceilings, resizing, lossless runs and tool checks – read [Using picrunch with a coding agent](docs/using-with-an-agent.md).
 
-For a non-interactive global install into OpenCode, run:
+On first run, the agent reuses `picrunch` if it is already installed on your computer. Otherwise, it asks your permission before downloading and verifying the official release for your system. Downloaded encoders are stored outside the skill folder, so updating the skill keeps them.
 
-```sh
-npx skills add charlesroper/picrunch --skill picrunch -g -a opencode -y
-```
+<details>
+<summary>Skill install options (OpenCode, global vs project installs and Node.js)</summary>
 
-Project installs land in the agent's project skill directory; `-g` installs land in the user skill directory. On first run, the skill uses `picrunch` on `PATH` when present. Otherwise, it asks before it downloads and verifies the release archive for your platform into your user config directory. Downloaded encoders live outside the skill folder, so skill updates keep them.
+- For a non-interactive global install into OpenCode, run:
+
+  ```sh
+  npx skills add charlesroper/picrunch --skill picrunch -g -a opencode -y
+  ```
+
+- Project installs land in the agent's project skill folder; `-g` installs land in your user skill folder.
+- `picrunch` itself does not need Node.js except when `svgo` is used to optimise SVG files.
+
+</details>
 
 ## Install
 
@@ -159,7 +168,7 @@ Pick the **Mode** that fits your goal:
 | Max | `-max` | Final assets where smaller files justify extra time |
 | Budget | `-max-bytes` | Finds the highest quality JPEG, WebP, AVIF and graphic PNG files within a chosen file-size ceiling (eg `150KB`) |
 | Perceptual | `-perceptual` | Automatically finds the smallest JPEG, WebP and AVIF files that meet a chosen visual quality target |
-| Lossless | `-lossless` | Zero quality loss (no lossy compression; also creates lossless `.webp` and `.jxl`) |
+| Lossless | `-lossless` | Zero quality loss (no lossy compression; also creates lossless `.webp` and JPEG XL `.jxl` files) |
 
 - Preview planned actions without file writes:
 
@@ -173,7 +182,7 @@ Pick the **Mode** that fits your goal:
   picrunch -max -out ./dist/images assets/
   ```
 
-- Match a visual quality target for JPEG, WebP and AVIF (default `82` on SSIMULACRA2):
+- Match a visual quality score for JPEG, WebP and AVIF (default `82` on the SSIMULACRA2 quality scale):
 
   ```sh
   picrunch -perceptual -target 82 hero.jpg
