@@ -14,7 +14,7 @@ Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`. I
 
 ### Writing policy
 
-Before editing user-facing docs (`README.md`, `CONTRIBUTING.md`, release notes or guides), read both the global writing policy (`/root/.config/agent/writing-policy.md`) and `docs/agents/writing-policy.md`. The repo file extends — never replaces — the global policy with picrunch's audience (beginners installing a skill in a coding agent) and progressive-disclosure rules.
+Before editing user-facing docs (`README.md`, `docs/using-with-an-agent.md`, `CONTRIBUTING.md`, release notes or guides), read both the global writing policy (`/root/.config/agent/writing-policy.md`) and `docs/agents/writing-policy.md`. The repo file extends — never replaces — the global policy with picrunch's surface-to-audience map (coding-agent beginners as the `README.md` readability floor), knowledge floor and progressive-disclosure rules.
 
 ### Spec
 
