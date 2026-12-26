@@ -61,5 +61,5 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Run PowerShell installer tests
-        run: go test -v -run TestPowerShellInstaller .
+      - name: Run Windows tests (including PowerShell installer)
+        run: go test -short ./...
