@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type result struct {
@@ -29,6 +30,8 @@ type result struct {
 	Metric    *float64 `json:"metric,omitempty"`
 	CopyInput bool     `json:"copy_input,omitempty"`
 	Content   *string  `json:"content,omitempty"`
+	ReadyFile string   `json:"ready_file,omitempty"`
+	WaitFile  string   `json:"wait_file,omitempty"`
 }
 
 type toolConfig struct {
@@ -55,6 +58,19 @@ func main() {
 	if out != "" {
 		if r, ok := tc.ByOutput[filepath.Base(out)]; ok {
 			res = merge(res, r)
+		}
+	}
+
+	if res.ReadyFile != "" {
+		_ = os.WriteFile(res.ReadyFile, []byte("ready"), 0o644)
+	}
+	if res.WaitFile != "" {
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(res.WaitFile); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	}
 
@@ -123,6 +139,12 @@ func merge(base, over result) result {
 	}
 	if over.Content != nil {
 		base.Content = over.Content
+	}
+	if over.ReadyFile != "" {
+		base.ReadyFile = over.ReadyFile
+	}
+	if over.WaitFile != "" {
+		base.WaitFile = over.WaitFile
 	}
 	return base
 }

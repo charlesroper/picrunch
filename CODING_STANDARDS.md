@@ -32,7 +32,7 @@ only the judgement calls a reviewer must check.
   sections included.
 - **Assert mechanisms, not assumptions.** A test about rename, commit
   or presence behaviour must reflect the actual helper semantics
-  (e.g. `atomicCommit`'s remove-and-retry fallback, `lookTool`'s
+  (e.g. `atomicCommit`'s cross-device-only fallback, `lookTool`'s
   directory skip). Read the helper before asserting its failure. When a
   benchmark or test invokes a tool directly, match the input format and
   env isolation (`PATH`, `XDG_CONFIG_HOME`) of the production caller.

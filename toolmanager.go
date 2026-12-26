@@ -838,7 +838,14 @@ func (m *toolManager) commitToolFiles(name, status string, fetched fetchedTool) 
 	}
 	sort.Strings(names)
 	for _, base := range names {
-		if err := writeFileAtomic(filepath.Join(m.dir, base), fetched.files[base], 0o755); err != nil {
+		dest := filepath.Join(m.dir, base)
+		// Clear an empty directory obstructing a managed tool path before atomic rename.
+		if info, err := os.Lstat(dest); err == nil && info.IsDir() {
+			if err := os.Remove(dest); err != nil {
+				return installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}
+			}
+		}
+		if err := writeFileAtomic(dest, fetched.files[base], 0o755); err != nil {
 			return installOutcome{Tool: name, Status: toolStatusError, Error: err.Error()}
 		}
 	}

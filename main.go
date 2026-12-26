@@ -136,6 +136,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	if !cfg.DryRun {
+		sweepDestDirs(files, baseDir, cfg, os.Stderr)
+	}
+
 	workers, encThreads := calcParallelism(len(files), runtime.NumCPU(), cfg.Jobs)
 	results := make([]FileResult, len(files))
 	collisions := collisionErrors(files, baseDir, cfg, reg)

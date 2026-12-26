@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // allToolNames derives the fake-tool set from catalogueOrder, the single
@@ -168,6 +169,8 @@ type fakeResult struct {
 	Metric    *float64 `json:"metric,omitempty"`
 	CopyInput bool     `json:"copy_input,omitempty"`
 	Content   *string  `json:"content,omitempty"`
+	ReadyFile string   `json:"ready_file,omitempty"`
+	WaitFile  string   `json:"wait_file,omitempty"`
 }
 
 type fakeCfg struct {
@@ -270,6 +273,12 @@ func (h *harness) setFake(tool string, cfg fakeCfg) {
 	if cfg.Content != nil {
 		cur.Content = cfg.Content
 	}
+	if cfg.ReadyFile != "" {
+		cur.ReadyFile = cfg.ReadyFile
+	}
+	if cfg.WaitFile != "" {
+		cur.WaitFile = cfg.WaitFile
+	}
 	if len(cfg.ByOutput) > 0 {
 		if cur.ByOutput == nil {
 			cur.ByOutput = map[string]fakeResult{}
@@ -315,7 +324,7 @@ func fixtureSize(t *testing.T, path string) int64 {
 	return st.Size()
 }
 
-func (h *harness) run(args ...string) ([]byte, string, int) {
+func (h *harness) command(args ...string) *exec.Cmd {
 	h.t.Helper()
 	cmd := exec.Command(h.picrunch, args...)
 	cmd.Dir = h.work
@@ -329,6 +338,12 @@ func (h *harness) run(args ...string) ([]byte, string, int) {
 		env = append(env, "SYSTEMROOT="+os.Getenv("SYSTEMROOT"))
 	}
 	cmd.Env = env
+	return cmd
+}
+
+func (h *harness) run(args ...string) ([]byte, string, int) {
+	h.t.Helper()
+	cmd := h.command(args...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	stdout, err := cmd.Output()
@@ -3441,4 +3456,256 @@ func TestBlackBoxOutputCollisionModes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func waitForFile(t *testing.T, path string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", path)
+}
+
+func findStagingDirs(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirs []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".picrunch-") && e.Type()&os.ModeSymlink == 0 && e.IsDir() {
+			dirs = append(dirs, filepath.Join(dir, e.Name()))
+		}
+	}
+	return dirs
+}
+
+func TestBlackBoxStagingCleanup(t *testing.T) {
+	t.Parallel()
+
+	t.Run("SIGKILL leaves staging swept on next run with no partial output", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "oxipng")
+		src := h.copyFixture("flat.png")
+		outDir := filepath.Join(h.work, "out")
+		readyFile := filepath.Join(h.root, "ready")
+		waitFile := filepath.Join(h.root, "wait")
+		defer func() { _ = os.WriteFile(waitFile, []byte("release"), 0o644) }()
+
+		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{
+			ReadyFile: readyFile,
+			WaitFile:  waitFile,
+			Exit:      intp(1),
+		}})
+
+		cmd := h.command("-out", outDir, src)
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start picrunch: %v", err)
+		}
+		waitForFile(t, readyFile, 10*time.Second)
+
+		// While running, a locked staging dir exists and no destination file is written yet.
+		staleDirs := findStagingDirs(t, outDir)
+		if len(staleDirs) != 1 {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+			t.Fatalf("expected 1 active staging dir in %s, got %v", outDir, staleDirs)
+		}
+		if _, err := os.Lstat(filepath.Join(staleDirs[0], ".lock")); err != nil {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+			t.Fatalf("expected .lock inside active staging dir: %v", err)
+		}
+
+		// Abruptly kill picrunch (SIGKILL on Unix, TerminateProcess on Windows).
+		if err := cmd.Process.Kill(); err != nil {
+			t.Fatalf("kill picrunch: %v", err)
+		}
+		_ = cmd.Wait()
+		// Release the fake child so it exits immediately without writing files.
+		_ = os.WriteFile(waitFile, []byte("release"), 0o644)
+
+		// Killed run left staging dir behind and zero partial destination files.
+		if _, err := os.Stat(staleDirs[0]); err != nil {
+			t.Fatalf("expected killed run staging dir %s to remain before sweep: %v", staleDirs[0], err)
+		}
+		assertAbsent(t, filepath.Join(outDir, "flat.png"))
+
+		// Subsequent normal run sweeps the stale staging dir and emits an unchanged Manifest.
+		h.tools = map[string]*fakeCfg{}
+		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(50)}})
+		stdout, stderr, code := h.run("-out", outDir, src)
+		if code != 0 || stderr != "" {
+			t.Fatalf("second run failed: code=%d stderr=%q stdout=%s", code, stderr, stdout)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v\nstdout=%s", err, stdout)
+		}
+		if !sum.OK || sum.Files != 1 || sum.BytesOut != 50 {
+			t.Fatalf("unexpected manifest after sweep: %+v", sum)
+		}
+		if rem := findStagingDirs(t, outDir); len(rem) != 0 {
+			t.Fatalf("stale staging dirs left after sweep: %v", rem)
+		}
+	})
+
+	t.Run("live concurrent run staging dir is untouched while stale dir is swept", func(t *testing.T) {
+		t.Parallel()
+		h1 := newHarness(t, "oxipng")
+		src1 := h1.copyFixtureTo("a.png", "flat.png")
+		src2 := h1.copyFixtureTo("b.png", "flat.png")
+		outDir := filepath.Join(h1.work, "shared-out")
+		readyFile := filepath.Join(h1.root, "ready")
+		waitFile := filepath.Join(h1.root, "wait")
+		defer func() { _ = os.WriteFile(waitFile, []byte("release"), 0o644) }()
+
+		h1.setFake("oxipng", fakeCfg{fakeResult: fakeResult{
+			ReadyFile: readyFile,
+			WaitFile:  waitFile,
+			Size:      int64p(50),
+		}})
+
+		cmd1 := h1.command("-out", outDir, src1)
+		var stdout1, stderr1 bytes.Buffer
+		cmd1.Stdout = &stdout1
+		cmd1.Stderr = &stderr1
+		if err := cmd1.Start(); err != nil {
+			t.Fatalf("start run 1: %v", err)
+		}
+		waitForFile(t, readyFile, 10*time.Second)
+
+		liveDirs := findStagingDirs(t, outDir)
+		if len(liveDirs) != 1 {
+			_ = os.WriteFile(waitFile, []byte("release"), 0o644)
+			_ = cmd1.Wait()
+			t.Fatalf("expected 1 live staging dir, got %v", liveDirs)
+		}
+		liveDir := liveDirs[0]
+
+		// Plant a stale dir (unlocked .lock), a legacy dir (no .lock), and a symlink in outDir.
+		staleDir := filepath.Join(outDir, ".picrunch-dead")
+		if err := os.MkdirAll(staleDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(staleDir, ".lock"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		legacyDir := filepath.Join(outDir, ".picrunch-legacy")
+		if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideDir := filepath.Join(h1.root, "outside-target")
+		if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(outsideDir, ".lock"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		symDir := filepath.Join(outDir, ".picrunch-symlink")
+		if err := os.Symlink(outsideDir, symDir); err != nil {
+			t.Fatal(err)
+		}
+
+		// Run a second picrunch process targeting the exact same outDir while run 1 is live.
+		h2 := newHarness(t, "oxipng")
+		h2.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(60)}})
+		stdout2, stderr2, code2 := h2.run("-out", outDir, src2)
+		if code2 != 0 || stderr2 != "" {
+			_ = os.WriteFile(waitFile, []byte("release"), 0o644)
+			_ = cmd1.Wait()
+			t.Fatalf("concurrent run 2 failed: code=%d stderr=%q stdout=%s", code2, stderr2, stdout2)
+		}
+		var sum2 Summary
+		if err := json.Unmarshal(stdout2, &sum2); err != nil {
+			t.Fatalf("parse run 2 manifest: %v", err)
+		}
+		if !sum2.OK || sum2.BytesOut != 60 {
+			t.Fatalf("unexpected run 2 manifest: %+v", sum2)
+		}
+
+		// Stale dir was swept; live dir, legacy dir, and symlink target were untouched.
+		assertAbsent(t, staleDir)
+		for _, keep := range []string{liveDir, legacyDir, symDir, outsideDir} {
+			if _, err := os.Lstat(keep); err != nil {
+				t.Fatalf("entry %s should still exist while run 1 is live: %v", keep, err)
+			}
+		}
+
+		// Unblock run 1 and verify it completes cleanly and removes its own staging dir.
+		if err := os.WriteFile(waitFile, []byte("release"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd1.Wait(); err != nil {
+			t.Fatalf("run 1 failed after concurrent run 2: %v (stderr=%q stdout=%s)", err, stderr1.String(), stdout1.String())
+		}
+		var sum1 Summary
+		if err := json.Unmarshal(stdout1.Bytes(), &sum1); err != nil {
+			t.Fatalf("parse run 1 manifest: %v", err)
+		}
+		if !sum1.OK || sum1.BytesOut != 50 {
+			t.Fatalf("unexpected run 1 manifest: %+v", sum1)
+		}
+		assertAbsent(t, liveDir)
+		if st, err := os.Stat(filepath.Join(outDir, "a.png")); err != nil || st.Size() != 50 {
+			t.Fatalf("run 1 output missing or wrong size: st=%v err=%v", st, err)
+		}
+	})
+
+	t.Run("dry-run never sweeps stale staging dirs", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "oxipng")
+		src := h.copyFixture("flat.png")
+		outDir := filepath.Join(h.work, "out")
+		staleOut := filepath.Join(outDir, ".picrunch-stale-out")
+		staleInPlace := filepath.Join(h.work, ".picrunch-stale-inplace")
+		for _, d := range []string{staleOut, staleInPlace} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(d, ".lock"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if _, stderr, code := h.run("-dry-run", "-out", outDir, src); code != 0 || stderr != "" {
+			t.Fatalf("dry-run -out failed: code=%d stderr=%q", code, stderr)
+		}
+		if _, err := os.Stat(staleOut); err != nil {
+			t.Fatalf("dry-run -out removed stale staging dir: %v", err)
+		}
+		assertAbsent(t, filepath.Join(outDir, "flat.png"))
+
+		if _, stderr, code := h.run("-dry-run", "-in-place", src); code != 0 || stderr != "" {
+			t.Fatalf("dry-run -in-place failed: code=%d stderr=%q", code, stderr)
+		}
+		if _, err := os.Stat(staleInPlace); err != nil {
+			t.Fatalf("dry-run -in-place removed stale staging dir: %v", err)
+		}
+	})
+
+	t.Run("in-place run sweeps stale staging dir in source directory", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "oxipng")
+		src := h.copyFixture("flat.png")
+		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(50)}})
+		staleInPlace := filepath.Join(h.work, ".picrunch-stale-inplace")
+		if err := os.MkdirAll(staleInPlace, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(staleInPlace, ".lock"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		stdout, stderr, code := h.run("-in-place", src)
+		if code != 0 || stderr != "" {
+			t.Fatalf("in-place run failed: code=%d stderr=%q stdout=%s", code, stderr, stdout)
+		}
+		assertAbsent(t, staleInPlace)
+	})
 }

@@ -7,6 +7,5 @@ toolchain go1.27.5
 require (
 	github.com/samyfodil/wazy v0.10.0
 	github.com/ulikunitz/xz v0.5.18
+	golang.org/x/sys v0.44.0
 )
-
-require golang.org/x/sys v0.44.0 // indirect

@@ -172,5 +172,5 @@ func handleICO(task fileTask) []OutputItem {
 	} else if convertedBMP > 0 {
 		pipe = "ico-bmp-to-png+repack"
 	}
-	return []OutputItem{commitOrKeep(task.origSrc, outPath, icoDest, "ico", pipe, task.bytesIn, 0, task.cfg.InPlace)}
+	return []OutputItem{commitOrKeep(task.origSrc, outPath, icoDest, task.tmpDir, "ico", pipe, task.bytesIn, 0, task.cfg.InPlace)}
 }

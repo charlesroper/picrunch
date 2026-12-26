@@ -204,12 +204,13 @@ func processFile(src, baseDir string, cfg Config, reg *toolRegistry, encThreads 
 	}
 
 	// Stage temp files beside destination so atomic rename stays on the same Windows drive.
-	tmpDir, err := os.MkdirTemp(destDir, ".picrunch-*")
+	staging, err := createStagingDir(destDir)
 	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
-	defer os.RemoveAll(tmpDir)
+	defer staging.Close()
+	tmpDir := staging.path
 
 	workSrc := src
 	if cfg.MaxWidth > 0 && ext != ".svg" && ext != ".gif" && ext != ".ico" && reg.Has(toolVipsthumbnail) {
@@ -371,7 +372,7 @@ func handlePNG(task fileTask) []OutputItem {
 	webpDest := filepath.Join(task.destDir, task.stem+".webp")
 
 	bestPNG, pngPipe, class := optimisePNG(task.workSrc, task.tmpDir, task.cfg, task.reg, task.threads, true)
-	outs = append(outs, commitOrKeep(task.origSrc, bestPNG, pngDest, "png", pngPipe, task.bytesIn, 0, task.cfg.InPlace))
+	outs = append(outs, commitOrKeep(task.origSrc, bestPNG, pngDest, task.tmpDir, "png", pngPipe, task.bytesIn, 0, task.cfg.InPlace))
 
 	if task.cfg.Lossless {
 		wOut := filepath.Join(task.tmpDir, "lossless.webp")
@@ -501,7 +502,7 @@ func handleJPEG(task fileTask) []OutputItem {
 
 	if task.cfg.Lossless {
 		bestPath, pipe := losslessJPEG(task.workSrc, task.tmpDir, task.reg)
-		outs = append(outs, commitOrKeep(task.origSrc, bestPath, jpgDest, "jpeg", pipe, task.bytesIn, 0, task.cfg.InPlace))
+		outs = append(outs, commitOrKeep(task.origSrc, bestPath, jpgDest, task.tmpDir, "jpeg", pipe, task.bytesIn, 0, task.cfg.InPlace))
 		// Lossless JPEG XL transcode Variant, only when strictly smaller.
 		jxlOut := filepath.Join(task.tmpDir, "lossless.jxl")
 		if runToFile(task.reg, jxlOut, toolCjxl, "--lossless_jpeg=1", task.workSrc, jxlOut) {
@@ -526,7 +527,7 @@ func handleJPEG(task fileTask) []OutputItem {
 			bestJPG, jpgPipe = p, pipe
 		}
 	}
-	outs = append(outs, commitOrKeep(task.origSrc, bestJPG, jpgDest, "jpeg", jpgPipe, task.bytesIn, jpgMetric, task.cfg.InPlace))
+	outs = append(outs, commitOrKeep(task.origSrc, bestJPG, jpgDest, task.tmpDir, "jpeg", jpgPipe, task.bytesIn, jpgMetric, task.cfg.InPlace))
 
 	// 2. Photographic WebP + AVIF.
 	outs = append(outs, encodePhotoModern(sess, task.destDir, task.stem, task.bytesIn, task.threads)...)
@@ -703,7 +704,7 @@ func handleGIF(task fileTask) []OutputItem {
 		}
 		args = append(args, "-o", out, task.workSrc)
 		if _, _, code, err := task.reg.Run(task.reg.Path(toolGifsicle), args...); err == nil && code == 0 {
-			outs = append(outs, commitOrKeep(task.origSrc, out, filepath.Join(task.destDir, task.stem+".gif"), "gif", pipe, task.bytesIn, 0, task.cfg.InPlace))
+			outs = append(outs, commitOrKeep(task.origSrc, out, filepath.Join(task.destDir, task.stem+".gif"), task.tmpDir, "gif", pipe, task.bytesIn, 0, task.cfg.InPlace))
 		}
 	}
 	if !task.cfg.Lossless {
@@ -834,7 +835,7 @@ func handleSVG(task fileTask) []OutputItem {
 		if err := validateSVG(out); err != nil {
 			return []OutputItem{outputError(dest, "svg", "svgo", err)}
 		}
-		return []OutputItem{commitOrKeep(task.origSrc, out, dest, "svg", "svgo", task.bytesIn, 0, task.cfg.InPlace)}
+		return []OutputItem{commitOrKeep(task.origSrc, out, dest, task.tmpDir, "svg", "svgo", task.bytesIn, 0, task.cfg.InPlace)}
 	}
 	return nil
 }
@@ -866,14 +867,20 @@ func commitSmaller(candPath, destPath, format, pipe string, bytesIn, candSize in
 	}
 }
 
-func commitOrKeep(origSrc, candPath, destPath, format, pipe string, bytesIn int64, metric float64, inPlace bool) OutputItem {
+func commitOrKeep(origSrc, candPath, destPath, tmpDir, format, pipe string, bytesIn int64, metric float64, inPlace bool) OutputItem {
 	candSize, ok := nonEmptySize(candPath)
 	if !ok || candSize >= bytesIn {
 		// Bytes actually written: the source-size copy in separate-output
 		// mode, nothing in place (original left untouched).
 		written := int64(0)
 		if !inPlace && origSrc != destPath {
-			if err := copyFile(origSrc, destPath); err != nil {
+			staged := filepath.Join(tmpDir, "keep"+filepath.Ext(destPath))
+			if err := copyFile(origSrc, staged); err != nil {
+				_ = os.Remove(staged)
+				return outputError(destPath, format, pipe, err)
+			}
+			if err := atomicCommit(staged, destPath); err != nil {
+				_ = os.Remove(staged)
 				return outputError(destPath, format, pipe, err)
 			}
 			written = bytesIn
@@ -963,25 +970,6 @@ func savedPct(in, out int64) float64 {
 		return 0
 	}
 	return math.Round((float64(in-out)/float64(in))*1000) / 10
-}
-
-func atomicCommit(tmpFile, destFile string) error {
-	if err := os.MkdirAll(filepath.Dir(destFile), 0o755); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpFile, destFile); err == nil {
-		return nil
-	}
-	// Fallback if destination exists and OS rejects overwrite rename.
-	_ = os.Remove(destFile)
-	if err := os.Rename(tmpFile, destFile); err == nil {
-		return nil
-	}
-	if err := copyFile(tmpFile, destFile); err != nil {
-		return err
-	}
-	_ = os.Remove(tmpFile)
-	return nil
 }
 
 func copyFile(src, dst string) error {

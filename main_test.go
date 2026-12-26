@@ -254,12 +254,12 @@ func TestCommitRulesAndSummarizeRun(t *testing.T) {
 	_ = os.WriteFile(larger, bytes.Repeat([]byte("y"), 120), 0o644)
 	sepDest := filepath.Join(tmpDir, "out", "orig.png")
 	_ = os.MkdirAll(filepath.Dir(sepDest), 0o755)
-	sk := commitOrKeep(orig, larger, sepDest, "png", "oxipng", 100, 0, false)
+	sk := commitOrKeep(orig, larger, sepDest, tmpDir, "png", "oxipng", 100, 0, false)
 	if sk.Status != statusSkipped || sk.BytesOut != 100 {
 		t.Fatalf("separate skip got %+v, want skipped with BytesOut=100", sk)
 	}
 
-	inPlaceSk := commitOrKeep(orig, larger, orig, "png", "oxipng", 100, 0, true)
+	inPlaceSk := commitOrKeep(orig, larger, orig, tmpDir, "png", "oxipng", 100, 0, true)
 	if inPlaceSk.Status != statusSkipped || inPlaceSk.BytesOut != 0 {
 		t.Fatalf("in-place skip got %+v, want skipped with BytesOut=0", inPlaceSk)
 	}
