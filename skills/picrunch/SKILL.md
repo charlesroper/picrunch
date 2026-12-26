@@ -1,6 +1,6 @@
 ---
 name: picrunch
-description: Optimise PNG, JPEG, GIF, ICO and SVG images, producing smaller same-format outputs and WebP/AVIF variants. Use when asked to compress, shrink or reduce the size of images or web assets, fit images within a file-size ceiling or byte budget, create modern image formats, or check, install, update and remove the image encoders picrunch needs.
+description: Optimise PNG, JPEG, GIF, ICO and SVG images, producing smaller same-format outputs and WebP/AVIF variants. Use when asked to compress, shrink or reduce the size of images or web assets, fit images within a byte budget, create modern image formats, or check, install, update and remove the image encoders picrunch needs.
 ---
 
 # picrunch
