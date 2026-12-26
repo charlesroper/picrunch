@@ -12,6 +12,10 @@ Default canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `read
 
 Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`. Installer/update/uninstall/WASM tickets: read `docs/adr/0001-downloadable-tool-catalogue.md` (catalogue & as-built contracts), `docs/adr/0002-wasm-baseline-toolset.md` (WASM baseline & `uninstall`), `docs/adr/0003-pure-go-archive-decompression.md` (pure-Go archive decompression) and `docs/adr/0005-wazy-wasm-runtime.md` (WASM runtime) before designing. Release/packaging/installer-script tickets: read `docs/adr/0004-release-distribution-and-packaging.md`.
 
+### Writing policy
+
+Before editing user-facing docs (`README.md`, `CONTRIBUTING.md`, release notes or guides), read `docs/agents/writing-policy.md`. It layers picrunch's audience (beginners installing a skill in a coding agent), progressive-disclosure rules and Guardian house style above the global writing policy.
+
 ### Spec
 
 Parent spec snapshot (#1): `docs/picrunch-spec-issue.md`. If the snapshot and GitHub issue #1 disagree, #1 wins.

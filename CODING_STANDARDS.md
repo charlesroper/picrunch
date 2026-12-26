@@ -23,7 +23,13 @@ only the judgement calls a reviewer must check.
   `doctor`/`install`/`update`/`uninstall` details and Manifest semantics)
   and the conventions doc together; update
   `README.md` when its examples or narrative mention the changed
-  behaviour. The help-sync test covers flags, subcommands, exit codes,
+  behaviour. User-facing doc edits (`README.md`, `CONTRIBUTING.md`,
+  guides) must also follow `docs/agents/writing-policy.md`: plain
+  language for beginners installing a coding-agent skill, progressive
+  disclosure (tuck unit syntax, flag combinations and Manifest field
+  details into `<details>` or references rather than top-level task
+  bullets), and Guardian house style (`eg`, no Oxford comma in simple
+  lists). The help-sync test covers flags, subcommands, exit codes,
   `references/*.md` links and tool names across `SKILL.md` +
   `references/*.md` — not example output or wording.
   When a subcommand's behaviour changes, grep the verb (`install`,
