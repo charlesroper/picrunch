@@ -38,8 +38,16 @@ type laneEncodeResult struct {
 	targetMissed   bool
 }
 
+type budgetSearchResult struct {
+	path     string
+	param    int
+	size     int64
+	exceeded bool
+}
+
 // perceptualSession owns reference-PNG decoding, metric tool selection,
-// four-step quality binary search, and preset fallback for one source file.
+// perceptual and byte-budget quality binary search, and preset fallback for one
+// source file.
 type perceptualSession struct {
 	cfg     Config
 	reg     *toolRegistry
@@ -98,7 +106,7 @@ func (s *perceptualSession) hasMetricTool() bool {
 
 func (s *perceptualSession) encode(spec qualityLaneSpec) laneEncodeResult {
 	if s.cfg.MaxBytes > 0 {
-		p, q, _, exceeded, ok := binarySearchBudget(spec.budgetLo, spec.budgetHi, s.cfg.MaxBytes, func(q int) (string, int64, bool) {
+		found, ok := binarySearchBudget(spec.budgetLo, spec.budgetHi, s.cfg.MaxBytes, func(q int) (string, int64, bool) {
 			out := filepath.Join(s.tmpDir, spec.candName(q))
 			if !spec.encode(q, out) {
 				return "", 0, false
@@ -108,14 +116,14 @@ func (s *perceptualSession) encode(spec qualityLaneSpec) laneEncodeResult {
 		})
 		if ok {
 			res := laneEncodeResult{
-				path:           p,
-				pipe:           spec.pipeline(q),
-				budgetExceeded: exceeded,
+				path:           found.path,
+				pipe:           spec.pipeline(found.param),
+				budgetExceeded: found.exceeded,
 			}
 			if s.cfg.Perceptual && s.hasMetricTool() && spec.canDecode(s.reg) {
 				if ref := s.ref(); ref != "" {
-					dec := filepath.Join(s.tmpDir, spec.decName(q))
-					if spec.decode(p, dec) {
+					dec := filepath.Join(s.tmpDir, spec.decName(found.param))
+					if spec.decode(found.path, dec) {
 						if score, meets, ok := scoreCandidate(s.cfg, s.reg, ref, dec); ok {
 							res.metric = score
 							res.targetMissed = !meets
@@ -401,18 +409,14 @@ func binarySearchQuality(lo, hi, steps int, target float64, lowerScoreIsBetter b
 	return "", 0, 0, false
 }
 
-// binarySearchBudget finds the highest quality q in [lo, hi] whose output fits
+// binarySearchBudget finds the highest parameter in [lo, hi] whose output fits
 // within maxBytes. When no candidate fits, it returns the smallest evaluated
 // candidate with exceeded=true.
-func binarySearchBudget(lo, hi int, maxBytes int64, eval func(q int) (string, int64, bool)) (string, int, int64, bool, bool) {
-	var bestPath string
-	var bestQ int
-	var bestSize int64
+func binarySearchBudget(lo, hi int, maxBytes int64, eval func(param int) (string, int64, bool)) (budgetSearchResult, bool) {
+	var best budgetSearchResult
 	found := false
 
-	var fallbackPath string
-	var fallbackQ int
-	var fallbackSize int64
+	var fallback budgetSearchResult
 
 	for lo <= hi {
 		mid := (lo + hi) / 2
@@ -420,12 +424,13 @@ func binarySearchBudget(lo, hi int, maxBytes int64, eval func(q int) (string, in
 		if !ok {
 			break
 		}
-		if fallbackPath == "" || sz < fallbackSize || (sz == fallbackSize && mid > fallbackQ) {
-			fallbackPath, fallbackQ, fallbackSize = path, mid, sz
+		if fallback.path == "" || sz < fallback.size || (sz == fallback.size && mid > fallback.param) {
+			fallback = budgetSearchResult{path: path, param: mid, size: sz, exceeded: true}
 		}
 		if sz <= maxBytes {
-			if !found || mid > bestQ {
-				bestPath, bestQ, bestSize, found = path, mid, sz, true
+			if !found || mid > best.param {
+				best = budgetSearchResult{path: path, param: mid, size: sz}
+				found = true
 			}
 			lo = mid + 1
 		} else {
@@ -433,12 +438,12 @@ func binarySearchBudget(lo, hi int, maxBytes int64, eval func(q int) (string, in
 		}
 	}
 	if found {
-		return bestPath, bestQ, bestSize, false, true
+		return best, true
 	}
-	if fallbackPath != "" {
-		return fallbackPath, fallbackQ, fallbackSize, true, true
+	if fallback.path != "" {
+		return fallback, true
 	}
-	return "", 0, 0, false, false
+	return budgetSearchResult{}, false
 }
 
 func parseMetric(out string) (float64, bool) {

@@ -179,7 +179,7 @@ Pick the **Mode** that fits your goal:
   picrunch -perceptual -target 82 hero.jpg
   ```
 
-- Fit outputs under a Byte budget (supports raw bytes, `B`, decimal `K`/`KB`/`M`/`MB`, and binary `KiB`/`MiB`; combines with `-max`, `-max-width` and `-perceptual`, not `-lossless`):
+- Fit outputs under a Byte budget (supports raw bytes, `B`, decimal `K`/`KB`/`M`/`MB`, and binary `KiB`/`MiB`; combines with `-max`, `-max-width` and `-perceptual`, not `-lossless`). Runs record `max_bytes` in the Manifest and emit soft warnings (`budget_exceeded` / `target_missed`, exit `0`) if a ceiling or `-perceptual` target cannot be met:
 
   ```sh
   picrunch -max-bytes 150KB photos/

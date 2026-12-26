@@ -3865,17 +3865,16 @@ func TestBlackBoxMaxBytesFlagValidationAndModes(t *testing.T) {
 	})
 }
 
+func fakeSizeCurve(pattern string, lo, hi int, sizeFn func(int) int64) map[string]fakeResult {
+	m := make(map[string]fakeResult, hi-lo+1)
+	for v := lo; v <= hi; v++ {
+		m[fmt.Sprintf(pattern, v)] = fakeResult{Size: int64p(sizeFn(v))}
+	}
+	return m
+}
+
 func TestBlackBoxMaxBytesPhotographic(t *testing.T) {
 	t.Parallel()
-
-	// Helper to configure monotonic size curves across widened budget bounds.
-	makeQMap := func(pattern string, lo, hi int, sizeFn func(q int) int64) map[string]fakeResult {
-		m := make(map[string]fakeResult, hi-lo+1)
-		for q := lo; q <= hi; q++ {
-			m[fmt.Sprintf(pattern, q)] = fakeResult{Size: int64p(sizeFn(q))}
-		}
-		return m
-	}
 
 	t.Run("independent binary search across widened JPEG WebP AVIF bounds", func(t *testing.T) {
 		t.Parallel()
@@ -3887,15 +3886,15 @@ func TestBlackBoxMaxBytesPhotographic(t *testing.T) {
 		// AVIF: size(cq) = 495 - (cq-55)*10 -> lowest cq <= 500 is cq=55 (495 bytes, above old ceiling 42; < WebP 500).
 		h.setFake("cjpeg", fakeCfg{
 			fakeResult: fakeResult{Size: int64p(64)}, // cjpeg probe
-			ByOutput:   makeQMap("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*10) }),
+			ByOutput:   fakeSizeCurve("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*10) }),
 		})
 		// ect post-pass shaves 10 bytes off the winning JPEG candidate.
 		h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(490)}})
 		h.setFake("cwebp", fakeCfg{
-			ByOutput: makeQMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(406 + q) }),
+			ByOutput: fakeSizeCurve("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(406 + q) }),
 		})
 		h.setFake("avifenc", fakeCfg{
-			ByOutput: makeQMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(495 + (55-cq)*10) }),
+			ByOutput: fakeSizeCurve("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(495 + (55-cq)*10) }),
 		})
 
 		stdout, stderr, code := h.run("-max-bytes", "500", src)
@@ -3930,14 +3929,14 @@ func TestBlackBoxMaxBytesPhotographic(t *testing.T) {
 		src := h.copyFixture("photo.jpg")
 		h.setFake("cjpeg", fakeCfg{
 			fakeResult: fakeResult{Size: int64p(64)},
-			ByOutput:   makeQMap("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(300 + q) }),
+			ByOutput:   fakeSizeCurve("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(300 + q) }),
 		})
 		h.setFake("cwebp", fakeCfg{
-			ByOutput: makeQMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(300 + q) }),
+			ByOutput: fakeSizeCurve("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(300 + q) }),
 		})
 		// AVIF at highest quality cq=12 is 450B (<= 500), WebP at q=95 is 395B -> AVIF >= WebP -> skipped.
 		h.setFake("avifenc", fakeCfg{
-			ByOutput: makeQMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(450) }),
+			ByOutput: fakeSizeCurve("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(450) }),
 		})
 		sum := h.runOK("-max-bytes", "500", src)
 		avif := findOutput(t, sum, "avif")
@@ -3953,13 +3952,13 @@ func TestBlackBoxMaxBytesPhotographic(t *testing.T) {
 		// Budget = 250B, but min quality produces: JPEG q=15 -> 400B, WebP q=15 -> 350B, AVIF cq=60 -> 300B.
 		h.setFake("cjpeg", fakeCfg{
 			fakeResult: fakeResult{Size: int64p(64)},
-			ByOutput:   makeQMap("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(385 + q) }),
+			ByOutput:   fakeSizeCurve("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(385 + q) }),
 		})
 		h.setFake("cwebp", fakeCfg{
-			ByOutput: makeQMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(335 + q) }),
+			ByOutput: fakeSizeCurve("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(335 + q) }),
 		})
 		h.setFake("avifenc", fakeCfg{
-			ByOutput: makeQMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(300 + (60-cq)*5) }),
+			ByOutput: fakeSizeCurve("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(300 + (60-cq)*5) }),
 		})
 
 		stdout, stderr, code := h.run("-max-bytes", "250", src)
@@ -3998,14 +3997,14 @@ func TestBlackBoxMaxBytesPhotographic(t *testing.T) {
 		h.setFake("vipsthumbnail", fakeCfg{fakeResult: fakeResult{CopyInput: true}})
 		h.setFake("cjpeg", fakeCfg{
 			fakeResult: fakeResult{Size: int64p(64)},
-			ByOutput:   makeQMap("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*2) }),
+			ByOutput:   fakeSizeCurve("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*2) }),
 		})
 		h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(350)}})
 		h.setFake("cwebp", fakeCfg{
-			ByOutput: makeQMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(200 + q*2) }),
+			ByOutput: fakeSizeCurve("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(200 + q*2) }),
 		})
 		h.setFake("avifenc", fakeCfg{
-			ByOutput: makeQMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(200 + (60-cq)*2) }),
+			ByOutput: fakeSizeCurve("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(200 + (60-cq)*2) }),
 		})
 
 		sum := h.runOK("-max-bytes", "500", "-max", "-max-width", "800", src)
@@ -4034,14 +4033,6 @@ func TestBlackBoxMaxBytesPhotographic(t *testing.T) {
 func TestBlackBoxMaxBytesWithPerceptual(t *testing.T) {
 	t.Parallel()
 
-	makeQMap := func(pattern string, lo, hi int, sizeFn func(q int) int64) map[string]fakeResult {
-		m := make(map[string]fakeResult, hi-lo+1)
-		for q := lo; q <= hi; q++ {
-			m[fmt.Sprintf(pattern, q)] = fakeResult{Size: int64p(sizeFn(q))}
-		}
-		return m
-	}
-
 	countToolCalls := func(logStr, tool string) int {
 		n := 0
 		for _, line := range strings.Split(logStr, "\n") {
@@ -4059,13 +4050,13 @@ func TestBlackBoxMaxBytesWithPerceptual(t *testing.T) {
 		// Budget = 500: JPEG wins q=30 (500B), WebP wins q=85 (500B), AVIF wins cq=40 (490B).
 		h.setFake("cjpeg", fakeCfg{
 			fakeResult: fakeResult{Size: int64p(64)},
-			ByOutput:   makeQMap("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*10) }),
+			ByOutput:   fakeSizeCurve("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*10) }),
 		})
 		h.setFake("cwebp", fakeCfg{
-			ByOutput: makeQMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(415 + q) }),
+			ByOutput: fakeSizeCurve("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(415 + q) }),
 		})
 		h.setFake("avifenc", fakeCfg{
-			ByOutput: makeQMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(490 + (40-cq)*20) }),
+			ByOutput: fakeSizeCurve("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(490 + (40-cq)*20) }),
 		})
 		h.setFake("ssimulacra2", fakeCfg{
 			ByOutput: map[string]fakeResult{
@@ -4120,10 +4111,10 @@ func TestBlackBoxMaxBytesWithPerceptual(t *testing.T) {
 		src := h.copyFixture("photo.jpg")
 		h.setFake("cjpeg", fakeCfg{
 			fakeResult: fakeResult{Size: int64p(64)},
-			ByOutput:   makeQMap("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*10) }),
+			ByOutput:   fakeSizeCurve("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*10) }),
 		})
 		h.setFake("cwebp", fakeCfg{
-			ByOutput: makeQMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(415 + q) }),
+			ByOutput: fakeSizeCurve("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(415 + q) }),
 		})
 		h.setFake("dssim", fakeCfg{
 			ByOutput: map[string]fakeResult{
@@ -4159,13 +4150,13 @@ func TestBlackBoxMaxBytesWithPerceptual(t *testing.T) {
 		src := h.copyFixture("photo.jpg")
 		h.setFake("cjpeg", fakeCfg{
 			fakeResult: fakeResult{Size: int64p(64)},
-			ByOutput:   makeQMap("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*10) }),
+			ByOutput:   fakeSizeCurve("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*10) }),
 		})
 		h.setFake("cwebp", fakeCfg{
-			ByOutput: makeQMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(415 + q) }),
+			ByOutput: fakeSizeCurve("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(415 + q) }),
 		})
 		h.setFake("avifenc", fakeCfg{
-			ByOutput: makeQMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(490 + (40-cq)*20) }),
+			ByOutput: fakeSizeCurve("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(490 + (40-cq)*20) }),
 		})
 
 		stdout, stderr, code := h.run("-max-bytes", "500", "-perceptual", src)
@@ -4187,18 +4178,44 @@ func TestBlackBoxMaxBytesWithPerceptual(t *testing.T) {
 			t.Fatalf("jpeg = %+v, want q30 metric=0 target_missed=false", jpg)
 		}
 	})
+
+	t.Run("skipped kept source within budget and skipped variants do not emit false warnings", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "cjpeg", "cwebp", "dwebp", "vipsthumbnail", "ssimulacra2")
+		src := h.copyFixture("photo.jpg")
+		srcSz := fixtureSize(t, src)
+		budget := srcSz + 100 // source itself fits within budget
+		// Every candidate exceeds both source and budget, and scores below -target.
+		h.setFake("cjpeg", fakeCfg{
+			fakeResult: fakeResult{Size: int64p(64)},
+			ByOutput:   fakeSizeCurve("jpg-q%d.jpg", 15, 95, func(q int) int64 { return budget + 500 + int64(q) }),
+		})
+		h.setFake("cwebp", fakeCfg{
+			ByOutput: fakeSizeCurve("photo-q%d.webp", 15, 95, func(q int) int64 { return budget + 500 + int64(q) }),
+		})
+		h.setFake("ssimulacra2", fakeCfg{fakeResult: fakeResult{Metric: floatp(60.0)}})
+
+		stdout, stderr, code := h.run("-max-bytes", fmt.Sprintf("%d", budget), "-perceptual", src)
+		if code != 0 || stderr != "" {
+			t.Fatalf("expected exit 0 and no warnings, got code=%d stderr=%q stdout=%s", code, stderr, stdout)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v", err)
+		}
+		jpg := findOutput(t, sum, "jpeg")
+		if jpg.Status != statusSkipped || jpg.BudgetExceeded || jpg.TargetMissed {
+			t.Fatalf("jpeg = %+v, want skipped without budget_exceeded or target_missed", jpg)
+		}
+		webp := findOutput(t, sum, "webp")
+		if webp.Status != statusSkipped || webp.BudgetExceeded || webp.TargetMissed {
+			t.Fatalf("webp = %+v, want skipped without budget_exceeded or target_missed", webp)
+		}
+	})
 }
 
 func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 	t.Parallel()
-
-	makeNMap := func(pattern string, lo, hi int, sizeFn func(n int) int64) map[string]fakeResult {
-		m := make(map[string]fakeResult, hi-lo+1)
-		for n := lo; n <= hi; n++ {
-			m[fmt.Sprintf(pattern, n)] = fakeResult{Size: int64p(sizeFn(n))}
-		}
-		return m
-	}
 
 	t.Run("escalates lossless effort before reducing palette", func(t *testing.T) {
 		t.Parallel()
@@ -4266,8 +4283,8 @@ func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, "pngquant", "oxipng", "ect", "cwebp")
 		src := h.copyFixture("flat.png")
-		pqMap := makeNMap("pq-c%d.png", 16, 256, func(n int) int64 { return int64(150 + n) })
-		for k, v := range makeNMap("pq-nofs-c%d.png", 16, 256, func(n int) int64 { return int64(250 + n) }) {
+		pqMap := fakeSizeCurve("pq-c%d.png", 16, 256, func(n int) int64 { return int64(150 + n) })
+		for k, v := range fakeSizeCurve("pq-nofs-c%d.png", 16, 256, func(n int) int64 { return int64(250 + n) }) {
 			pqMap[k] = v
 		}
 		pqMap["pq.png"] = fakeResult{Size: int64p(500)}
@@ -4276,20 +4293,20 @@ func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 		pqMap["pq-nofs-esc.png"] = fakeResult{Size: int64p(460)}
 		h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}, ByOutput: pqMap})
 
-		oxiMap := makeNMap("oxi-c%d.png", 16, 256, func(n int) int64 { return int64(140 + n) })
+		oxiMap := fakeSizeCurve("oxi-c%d.png", 16, 256, func(n int) int64 { return int64(140 + n) })
 		oxiMap["oxi.png"] = fakeResult{Size: int64p(450)}
 		oxiMap["oxi-esc.png"] = fakeResult{Size: int64p(420)}
 		oxiMap["oxi-win.png"] = fakeResult{Size: int64p(295)}
 		h.setFake("oxipng", fakeCfg{ByOutput: oxiMap})
 
-		ectMap := makeNMap("ect-c%d.png", 16, 256, func(n int) int64 { return int64(140 + n) })
+		ectMap := fakeSizeCurve("ect-c%d.png", 16, 256, func(n int) int64 { return int64(140 + n) })
 		ectMap["ect.png"] = fakeResult{Size: int64p(445)}
 		ectMap["ect-esc.png"] = fakeResult{Size: int64p(410)}
 		ectMap["ect-win.png"] = fakeResult{Size: int64p(290)}
 		h.setFake("ect", fakeCfg{ByOutput: ectMap})
 
 		// Indexed WebP: size(n) = 220 + n -> highest n <= 300 is n=80 (300B); thorough winner = 285B.
-		webpMap := makeNMap("pq-lossless-c%d.webp", 16, 256, func(n int) int64 { return int64(220 + n) })
+		webpMap := fakeSizeCurve("pq-lossless-c%d.webp", 16, 256, func(n int) int64 { return int64(220 + n) })
 		webpMap["pq-lossless.webp"] = fakeResult{Size: int64p(450)}
 		webpMap["near.webp"] = fakeResult{Size: int64p(460)}
 		webpMap["pure.webp"] = fakeResult{Size: int64p(470)}
@@ -4330,8 +4347,8 @@ func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, "pngquant", "oxipng", "cwebp")
 		src := h.copyFixture("flat.png")
-		pqMap := makeNMap("pq-c%d.png", 16, 256, func(n int) int64 { return int64(200 + n) })
-		for k, v := range makeNMap("pq-nofs-c%d.png", 16, 256, func(n int) int64 { return int64(200 + n) }) {
+		pqMap := fakeSizeCurve("pq-c%d.png", 16, 256, func(n int) int64 { return int64(200 + n) })
+		for k, v := range fakeSizeCurve("pq-nofs-c%d.png", 16, 256, func(n int) int64 { return int64(200 + n) }) {
 			pqMap[k] = v
 		}
 		pqMap["pq.png"] = fakeResult{Size: int64p(450)}
@@ -4340,13 +4357,13 @@ func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 		pqMap["pq-nofs-esc.png"] = fakeResult{Size: int64p(420)}
 		h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Size: int64p(450)}, ByOutput: pqMap})
 
-		oxiMap := makeNMap("oxi-c%d.png", 16, 256, func(n int) int64 { return int64(180 + n) })
+		oxiMap := fakeSizeCurve("oxi-c%d.png", 16, 256, func(n int) int64 { return int64(180 + n) })
 		oxiMap["oxi.png"] = fakeResult{Size: int64p(430)}
 		oxiMap["oxi-esc.png"] = fakeResult{Size: int64p(400)}
 		oxiMap["oxi-win.png"] = fakeResult{Size: int64p(196)}
 		h.setFake("oxipng", fakeCfg{ByOutput: oxiMap})
 
-		webpMap := makeNMap("pq-lossless-c%d.webp", 16, 256, func(n int) int64 { return int64(180 + n) })
+		webpMap := fakeSizeCurve("pq-lossless-c%d.webp", 16, 256, func(n int) int64 { return int64(180 + n) })
 		webpMap["pq-lossless.webp"] = fakeResult{Size: int64p(430)}
 		webpMap["near.webp"] = fakeResult{Size: int64p(440)}
 		webpMap["pure.webp"] = fakeResult{Size: int64p(450)}
@@ -4388,10 +4405,10 @@ func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 		h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Exit: intp(99)}})
 		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(900)}})
 		h.setFake("cwebp", fakeCfg{
-			ByOutput: makeNMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(200 + q*5) }),
+			ByOutput: fakeSizeCurve("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(200 + q*5) }),
 		})
 		h.setFake("avifenc", fakeCfg{
-			ByOutput: makeNMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(380 + (50-cq)*25) }),
+			ByOutput: fakeSizeCurve("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(380 + (50-cq)*25) }),
 		})
 
 		stdout, stderr, code := h.run("-max-bytes", "400", src)
@@ -4429,14 +4446,14 @@ func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 		})
 		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(280)}})
 		// Graphic WebP fits <= 400 (390B), while photo WebP even at q=15 is 450B (> 400).
-		webpMap := makeNMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(435 + q) })
+		webpMap := fakeSizeCurve("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(435 + q) })
 		webpMap["pq-lossless.webp"] = fakeResult{Size: int64p(390)}
 		webpMap["near.webp"] = fakeResult{Size: int64p(420)}
 		webpMap["pure.webp"] = fakeResult{Size: int64p(430)}
 		h.setFake("cwebp", fakeCfg{ByOutput: webpMap})
 		// AVIF at cq=60 is 395B (>= winning graphic WebP 390B -> skipped-larger-than-webp).
 		h.setFake("avifenc", fakeCfg{
-			ByOutput: makeNMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(395 + (60-cq)*5) }),
+			ByOutput: fakeSizeCurve("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(395 + (60-cq)*5) }),
 		})
 
 		stdout, stderr, code := h.run("-max-bytes", "400", src)
@@ -4461,13 +4478,13 @@ func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, "pngquant", "oxipng", "cwebp", "avifenc")
 		src := h.copyFixture("flat.png")
-		pqMap := makeNMap("pq-nofs-c%d.png", 16, 256, func(n int) int64 { return int64(420 + n) })
+		pqMap := fakeSizeCurve("pq-nofs-c%d.png", 16, 256, func(n int) int64 { return int64(420 + n) })
 		pqMap["pq-probe.png"] = fakeResult{Exit: intp(99)}
 		h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}, ByOutput: pqMap})
 		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(280)}})
 		// Graphic WebP even at min ncolors is 416B (> 400); photo WebP fits at 395B (<= 400).
-		webpMap := makeNMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(395 + (q-60)*20) })
-		for k, v := range makeNMap("pq-lossless-c%d.webp", 16, 256, func(n int) int64 { return int64(400 + n) }) {
+		webpMap := fakeSizeCurve("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(395 + (q-60)*20) })
+		for k, v := range fakeSizeCurve("pq-lossless-c%d.webp", 16, 256, func(n int) int64 { return int64(400 + n) }) {
 			webpMap[k] = v
 		}
 		webpMap["pq-lossless.webp"] = fakeResult{Size: int64p(450)}
@@ -4479,7 +4496,7 @@ func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 		webpMap["pq-lossless-win.webp"] = fakeResult{Size: int64p(416)}
 		h.setFake("cwebp", fakeCfg{ByOutput: webpMap})
 		h.setFake("avifenc", fakeCfg{
-			ByOutput: makeNMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(350 + (40-cq)*60) }),
+			ByOutput: fakeSizeCurve("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(350 + (40-cq)*60) }),
 		})
 
 		stdout, stderr, code := h.run("-max-bytes", "400", src)

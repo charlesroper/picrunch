@@ -306,6 +306,40 @@ const (
 	pngPhotographic
 )
 
+// quantiseGraphicPNGWithEffort runs pngquant (--quality=65-85) plus --nofs and
+// a lossless pass, using suffix on staging filenames so normal and escalated
+// passes do not clobber each other. Returns refused=true when pngquant exits 99.
+func quantiseGraphicPNGWithEffort(workSrc, tmpDir, suffix, pqSpeed string, reg *toolRegistry, threads int, thorough bool) (r laneRace, refused bool) {
+	if !reg.Has(toolPngquant) {
+		return r, false
+	}
+	pqOut := filepath.Join(tmpDir, "pq"+suffix+".png")
+	_, _, code, err := reg.Run(reg.Path(toolPngquant), "--quality=65-85", "--speed", pqSpeed, "--force", "--output", pqOut, "--", workSrc)
+	if code == 99 {
+		return r, true
+	}
+	if err != nil || code != 0 {
+		return r, false
+	}
+	r.consider(pqOut, "pngquant")
+	if r.path == "" {
+		return r, false
+	}
+	// Also test --nofs for flat graphics and keep whichever is smaller.
+	pqNoFS := filepath.Join(tmpDir, "pq-nofs"+suffix+".png")
+	if runToFile(reg, pqNoFS, toolPngquant, "--nofs", "--quality=65-85", "--speed", pqSpeed, "--force", "--output", pqNoFS, "--", workSrc) {
+		r.consider(pqNoFS, "pngquant-nofs")
+	}
+	if optPNG, optPipe := losslessPNGNamed(r.path, tmpDir, suffix, reg, threads, thorough); optPNG != "" {
+		if optSz, ok := nonEmptySize(optPNG); ok && optSz <= r.size {
+			r.path = optPNG
+			r.pipe = r.pipe + "+" + optPipe
+			r.size = optSz
+		}
+	}
+	return r, false
+}
+
 func optimisePNG(workSrc, tmpDir string, cfg Config, reg *toolRegistry, threads int, probe bool) (bestPath, pipe string, class pngClass) {
 	if cfg.Lossless {
 		best, p := losslessPNG(workSrc, tmpDir, reg, threads, true)
@@ -324,39 +358,18 @@ func optimisePNG(workSrc, tmpDir string, cfg Config, reg *toolRegistry, threads 
 	}
 
 	class = pngGraphic
-	var r laneRace
-	if reg.Has(toolPngquant) {
-		pqOut := filepath.Join(tmpDir, "pq.png")
-		_, _, code, err := reg.Run(reg.Path(toolPngquant), "--quality=65-85", "--speed", pqSpeed, "--force", "--output", pqOut, "--", workSrc)
-		if code == 99 {
-			if !cfg.Graphic {
-				class = pngPhotographic
-			}
-		} else if err == nil && code == 0 {
-			r.consider(pqOut, "pngquant")
-			if r.path != "" {
-				// Also test --nofs for flat graphics and keep whichever is smaller.
-				pqNoFS := filepath.Join(tmpDir, "pq-nofs.png")
-				if runToFile(reg, pqNoFS, toolPngquant, "--nofs", "--quality=65-85", "--speed", pqSpeed, "--force", "--output", pqNoFS, "--", workSrc) {
-					r.consider(pqNoFS, "pngquant-nofs")
-				}
-				if optPNG, optPipe := losslessPNG(r.path, tmpDir, reg, threads, cfg.Max); optPNG != "" {
-					if optSz, ok := nonEmptySize(optPNG); ok && optSz <= r.size {
-						r.path = optPNG
-						r.pipe = r.pipe + "+" + optPipe
-					}
-				}
-				// Borderline probe: refusal at a stricter quality floor
-				// while accepted at 65-85 races both branch families
-				// (see handleBorderlinePNG). Probe output is discarded.
-				// Skipped when probe is false (ICO frames discard class).
-				if probe && !cfg.Graphic {
-					probeOut := filepath.Join(tmpDir, "pq-probe.png")
-					if _, _, code, _ := reg.Run(reg.Path(toolPngquant), "--quality=85-100", "--speed", pqSpeed, "--force", "--output", probeOut, "--", workSrc); code == 99 {
-						class = pngBorderline
-					}
-				}
-			}
+	r, refused := quantiseGraphicPNGWithEffort(workSrc, tmpDir, "", pqSpeed, reg, threads, cfg.Max)
+	if refused {
+		if !cfg.Graphic {
+			class = pngPhotographic
+		}
+	} else if r.path != "" && probe && !cfg.Graphic {
+		// Borderline probe: refusal at a stricter quality floor while accepted
+		// at 65-85 races both branch families (see handleBorderlinePNG). Probe
+		// output is discarded; skipped when probe is false (ICO frames).
+		probeOut := filepath.Join(tmpDir, "pq-probe.png")
+		if _, _, code, _ := reg.Run(reg.Path(toolPngquant), "--quality=85-100", "--speed", pqSpeed, "--force", "--output", probeOut, "--", workSrc); code == 99 {
+			class = pngBorderline
 		}
 	}
 
@@ -373,11 +386,15 @@ func handlePNG(task fileTask) []OutputItem {
 
 	bestPNG, pngPipe, class := optimisePNG(task.workSrc, task.tmpDir, task.cfg, task.reg, task.threads, true)
 	pngRes := laneEncodeResult{path: bestPNG, pipe: pngPipe}
-	if task.cfg.MaxBytes > 0 && !task.cfg.Lossless && class != pngPhotographic {
-		pngRes = optimisePNGBudget(task.workSrc, task.tmpDir, bestPNG, pngPipe, task.cfg, task.reg, task.threads)
+	budgetActive := task.cfg.MaxBytes > 0 && !task.cfg.Lossless && class != pngPhotographic
+	if budgetActive {
+		pngRes = optimisePNGBudget(task, bestPNG, pngPipe)
 	}
 	pngItem := commitOrKeep(task.origSrc, pngRes.path, pngDest, task.tmpDir, "png", pngRes.pipe, task.bytesIn, 0, task.cfg.InPlace)
-	outs = append(outs, applyLaneFlags(pngItem, pngRes))
+	if budgetActive {
+		pngItem = applySameFormatLaneFlags(pngItem, pngRes, task.bytesIn, task.cfg.MaxBytes)
+	}
+	outs = append(outs, pngItem)
 
 	if task.cfg.Lossless {
 		wOut := filepath.Join(task.tmpDir, "lossless.webp")
@@ -400,7 +417,7 @@ func handlePNG(task fileTask) []OutputItem {
 
 	if webpRes := graphicWebpBudget(task); webpRes.path != "" {
 		item := commitNew(webpRes.path, webpDest, "webp", webpRes.pipe, task.bytesIn, 0)
-		outs = append(outs, applyLaneFlags(item, webpRes))
+		outs = append(outs, applyVariantLaneFlags(item, webpRes))
 	}
 	return outs
 }
@@ -409,53 +426,46 @@ func handlePNG(task fileTask) []OutputItem {
 // output: first escalating lossless effort (when not already in -max), then
 // binary-searching pngquant palette size ncolors in [16, 256] without the
 // --quality=65-85 floor if still over budget.
-func optimisePNGBudget(workSrc, tmpDir, bestPath, bestPipe string, cfg Config, reg *toolRegistry, threads int) laneEncodeResult {
+func optimisePNGBudget(task fileTask, bestPath, bestPipe string) laneEncodeResult {
 	var r laneRace
 	r.consider(bestPath, bestPipe)
-	if r.path != "" && r.size <= cfg.MaxBytes {
+	if r.path != "" && r.size <= task.cfg.MaxBytes {
 		return laneEncodeResult{path: r.path, pipe: r.pipe}
 	}
 
 	// Step 1: escalate lossless effort (when not already run at -max).
-	if !cfg.Max {
-		var esc laneRace
-		if reg.Has(toolPngquant) {
-			pqOut := filepath.Join(tmpDir, "pq-esc.png")
-			if runToFile(reg, pqOut, toolPngquant, "--quality=65-85", "--speed", "1", "--force", "--output", pqOut, "--", workSrc) {
-				esc.consider(pqOut, "pngquant")
-				pqNoFS := filepath.Join(tmpDir, "pq-nofs-esc.png")
-				if runToFile(reg, pqNoFS, toolPngquant, "--nofs", "--quality=65-85", "--speed", "1", "--force", "--output", pqNoFS, "--", workSrc) {
-					esc.consider(pqNoFS, "pngquant-nofs")
-				}
-				if optPNG, optPipe := losslessPNGNamed(esc.path, tmpDir, "-esc", reg, threads, true); optPNG != "" {
-					if optSz, ok := nonEmptySize(optPNG); ok && optSz <= esc.size {
-						esc.path = optPNG
-						esc.pipe = esc.pipe + "+" + optPipe
-						esc.size = optSz
-					}
-				}
+	if !task.cfg.Max {
+		esc, _ := quantiseGraphicPNGWithEffort(task.workSrc, task.tmpDir, "-esc", "1", task.reg, task.threads, true)
+		if esc.path == "" {
+			// If pngquant --speed 1 refused after --speed 3 succeeded, escalate
+			// thorough lossless on the already-quantised bestPath rather than
+			// falling back to unquantised workSrc.
+			src := task.workSrc
+			if bestPath != "" {
+				src = bestPath
+			}
+			esc.path, esc.pipe = losslessPNGNamed(src, task.tmpDir, "-esc", task.reg, task.threads, true)
+			if esc.path != "" && bestPath != "" && bestPipe != "" {
+				esc.pipe = bestPipe + "+" + esc.pipe
 			}
 		}
-		if esc.path == "" {
-			esc.path, esc.pipe = losslessPNGNamed(workSrc, tmpDir, "-esc", reg, threads, true)
-		}
 		r.consider(esc.path, esc.pipe)
-		if r.path != "" && r.size <= cfg.MaxBytes {
+		if r.path != "" && r.size <= task.cfg.MaxBytes {
 			return laneEncodeResult{path: r.path, pipe: r.pipe}
 		}
 	}
 
 	// Step 2: binary-search pngquant palette size ncolors in [16, 256].
-	if reg.Has(toolPngquant) {
+	if task.reg.Has(toolPngquant) {
 		pqSpeed := "3"
-		if cfg.Max {
+		if task.cfg.Max {
 			pqSpeed = "1"
 		}
 		pqPaths := map[int]string{}
 		stepPipes := map[int]string{}
-		winPath, winN, winSz, _, ok := binarySearchBudget(16, 256, cfg.MaxBytes, func(n int) (string, int64, bool) {
-			pqOut := filepath.Join(tmpDir, fmt.Sprintf("pq-c%d.png", n))
-			if !runToFile(reg, pqOut, toolPngquant, strconv.Itoa(n), "--speed", pqSpeed, "--force", "--output", pqOut, "--", workSrc) {
+		found, ok := binarySearchBudget(16, 256, task.cfg.MaxBytes, func(n int) (string, int64, bool) {
+			pqOut := filepath.Join(task.tmpDir, fmt.Sprintf("pq-c%d.png", n))
+			if !runToFile(task.reg, pqOut, toolPngquant, strconv.Itoa(n), "--speed", pqSpeed, "--force", "--output", pqOut, "--", task.workSrc) {
 				return "", 0, false
 			}
 			pqPaths[n] = pqOut
@@ -465,7 +475,7 @@ func optimisePNGBudget(workSrc, tmpDir, bestPath, bestPipe string, cfg Config, r
 			if !ok {
 				return "", 0, false
 			}
-			if optPNG, optPipe := losslessPNGNamed(pqOut, tmpDir, fmt.Sprintf("-c%d", n), reg, threads, false); optPNG != "" {
+			if optPNG, optPipe := losslessPNGNamed(pqOut, task.tmpDir, fmt.Sprintf("-c%d", n), task.reg, task.threads, false); optPNG != "" {
 				if optSz, ok := nonEmptySize(optPNG); ok && optSz <= candSz {
 					candPath, candPipe, candSz = optPNG, candPipe+"+"+optPipe, optSz
 				}
@@ -474,15 +484,15 @@ func optimisePNGBudget(workSrc, tmpDir, bestPath, bestPipe string, cfg Config, r
 			return candPath, candSz, true
 		})
 		if ok {
-			finalPath, finalPipe, finalSz := winPath, stepPipes[winN], winSz
-			if pqSrc := pqPaths[winN]; pqSrc != "" {
-				if optPNG, optPipe := losslessPNGNamed(pqSrc, tmpDir, "-win", reg, threads, true); optPNG != "" {
+			finalPath, finalPipe, finalSz := found.path, stepPipes[found.param], found.size
+			if pqSrc := pqPaths[found.param]; pqSrc != "" {
+				if optPNG, optPipe := losslessPNGNamed(pqSrc, task.tmpDir, "-win", task.reg, task.threads, true); optPNG != "" {
 					if optSz, ok := nonEmptySize(optPNG); ok && optSz <= finalSz {
-						finalPath, finalPipe, finalSz = optPNG, fmt.Sprintf("pngquant-c%d+%s", winN, optPipe), optSz
+						finalPath, finalPipe, finalSz = optPNG, fmt.Sprintf("pngquant-c%d+%s", found.param, optPipe), optSz
 					}
 				}
 			}
-			if finalSz <= cfg.MaxBytes {
+			if finalSz <= task.cfg.MaxBytes {
 				return laneEncodeResult{path: finalPath, pipe: finalPipe}
 			}
 			r.consider(finalPath, finalPipe)
@@ -492,7 +502,7 @@ func optimisePNGBudget(workSrc, tmpDir, bestPath, bestPipe string, cfg Config, r
 	return laneEncodeResult{
 		path:           r.path,
 		pipe:           r.pipe,
-		budgetExceeded: r.path != "" && r.size > cfg.MaxBytes,
+		budgetExceeded: r.path != "" && r.size > task.cfg.MaxBytes,
 	}
 }
 
@@ -578,7 +588,7 @@ func graphicWebpBudget(task fileTask) laneEncodeResult {
 			searchZ = 9
 		}
 		pqPaths := map[int]string{}
-		winPath, winN, winSz, _, ok := binarySearchBudget(16, 256, task.cfg.MaxBytes, func(n int) (string, int64, bool) {
+		found, ok := binarySearchBudget(16, 256, task.cfg.MaxBytes, func(n int) (string, int64, bool) {
 			qSrc := filepath.Join(task.tmpDir, fmt.Sprintf("pq-nofs-c%d.png", n))
 			if !runToFile(task.reg, qSrc, toolPngquant, strconv.Itoa(n), "--nofs", "--speed", pqSpeed, "--force", "--output", qSrc, "--", task.workSrc) {
 				return "", 0, false
@@ -592,15 +602,15 @@ func graphicWebpBudget(task fileTask) laneEncodeResult {
 			return wOut, sz, ok
 		})
 		if ok {
-			finalPath := winPath
-			finalPipe := fmt.Sprintf("pngquant-nofs-c%d+cwebp-lossless-z%d", winN, searchZ)
-			finalSz := winSz
+			finalPath := found.path
+			finalPipe := fmt.Sprintf("pngquant-nofs-c%d+cwebp-lossless-z%d", found.param, searchZ)
+			finalSz := found.size
 			if !task.cfg.Max {
-				if qSrc := pqPaths[winN]; qSrc != "" {
+				if qSrc := pqPaths[found.param]; qSrc != "" {
 					wWin := filepath.Join(task.tmpDir, "pq-lossless-win.webp")
 					if runToFile(task.reg, wWin, toolCwebp, cwebpLosslessArgs(qSrc, wWin, 9, task.threads)...) {
 						if sz, ok := nonEmptySize(wWin); ok && sz <= finalSz {
-							finalPath, finalPipe, finalSz = wWin, fmt.Sprintf("pngquant-nofs-c%d+cwebp-lossless-z9", winN), sz
+							finalPath, finalPipe, finalSz = wWin, fmt.Sprintf("pngquant-nofs-c%d+cwebp-lossless-z9", found.param), sz
 						}
 					}
 				}
@@ -736,7 +746,7 @@ func handleJPEG(task fileTask) []OutputItem {
 		}
 	}
 	jpgItem := commitOrKeep(task.origSrc, jpgRes.path, jpgDest, task.tmpDir, "jpeg", jpgRes.pipe, task.bytesIn, jpgRes.metric, task.cfg.InPlace)
-	jpgItem = applyLaneFlags(jpgItem, jpgRes)
+	jpgItem = applySameFormatLaneFlags(jpgItem, jpgRes, task.bytesIn, task.cfg.MaxBytes)
 	outs = append(outs, jpgItem)
 
 	// 2. Photographic WebP + AVIF.
@@ -757,9 +767,8 @@ func losslessJPEG(inFile, tmpDir string, reg *toolRegistry) (string, string) {
 }
 
 type photoCandidates struct {
-	webp     laneEncodeResult
-	webpSize int64
-	avif     laneEncodeResult
+	webp laneEncodeResult
+	avif laneEncodeResult
 }
 
 // collectPhotoCandidates encodes the photographic WebP and AVIF
@@ -769,8 +778,8 @@ func collectPhotoCandidates(sess *perceptualSession, threads int) photoCandidate
 	var c photoCandidates
 	if sess.hasTool(toolCwebp) {
 		if res := sess.encode(sess.photoWebpSpec(threads)); res.path != "" {
-			if sz, ok := nonEmptySize(res.path); ok {
-				c.webp, c.webpSize = res, sz
+			if _, ok := nonEmptySize(res.path); ok {
+				c.webp = res
 			}
 		}
 	}
@@ -800,21 +809,40 @@ func commitPhotoOutputs(c photoCandidates, webpRes laneEncodeResult, destDir, st
 		if sz, ok := nonEmptySize(webpRes.path); ok {
 			webpSize, hasWebP = sz, true
 			item := commitNew(webpRes.path, filepath.Join(destDir, stem+".webp"), "webp", webpRes.pipe, bytesIn, webpRes.metric)
-			outs = append(outs, applyLaneFlags(item, webpRes))
+			outs = append(outs, applyVariantLaneFlags(item, webpRes))
 		}
 	}
 	if item, ok := commitAVIF(c.avif.path, filepath.Join(destDir, stem+".avif"), c.avif.pipe, bytesIn, webpSize, hasWebP, c.avif.metric); ok {
-		outs = append(outs, applyLaneFlags(item, c.avif))
+		outs = append(outs, applyVariantLaneFlags(item, c.avif))
 	}
 	return outs
 }
 
-func applyLaneFlags(item OutputItem, res laneEncodeResult) OutputItem {
-	if strings.HasPrefix(item.Status, statusErrorPrefix) || item.Status == statusSkippedLargerWebP {
+// applyVariantLaneFlags attaches budget/perceptual warning flags only when the
+// Variant was actually committed (unwritten skipped Variants emit no warnings).
+func applyVariantLaneFlags(item OutputItem, res laneEncodeResult) OutputItem {
+	if item.Status != statusOptimised {
 		return item
 	}
 	item.BudgetExceeded = res.budgetExceeded
 	item.TargetMissed = res.targetMissed
+	return item
+}
+
+// applySameFormatLaneFlags attaches budget/perceptual warning flags for a
+// same-format Optimised output. When the candidate was rejected and the
+// untouched source was kept (statusSkipped), BudgetExceeded reflects the kept
+// source rather than the discarded candidate, and TargetMissed is not set.
+func applySameFormatLaneFlags(item OutputItem, res laneEncodeResult, bytesIn, maxBytes int64) OutputItem {
+	switch item.Status {
+	case statusOptimised:
+		item.BudgetExceeded = res.budgetExceeded
+		item.TargetMissed = res.targetMissed
+	case statusSkipped:
+		if maxBytes > 0 && bytesIn > maxBytes {
+			item.BudgetExceeded = true
+		}
+	}
 	return item
 }
 

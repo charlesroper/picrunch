@@ -883,50 +883,50 @@ func TestBinarySearchBudget(t *testing.T) {
 	t.Parallel()
 
 	t.Run("exact hit picks highest quality fitting budget", func(t *testing.T) {
-		path, q, sz, exceeded, ok := binarySearchBudget(15, 95, 6000, func(q int) (string, int64, bool) {
+		got, ok := binarySearchBudget(15, 95, 6000, func(q int) (string, int64, bool) {
 			return "cand", int64(q) * 100, true
 		})
-		if !ok || exceeded || path != "cand" || q != 60 || sz != 6000 {
-			t.Fatalf("got (%q, q=%d, sz=%d, exceeded=%v, ok=%v), want q=60 sz=6000 exceeded=false", path, q, sz, exceeded, ok)
+		if !ok || got.exceeded || got.path != "cand" || got.param != 60 || got.size != 6000 {
+			t.Fatalf("got (%+v, ok=%v), want param=60 size=6000 exceeded=false", got, ok)
 		}
 	})
 
 	t.Run("all fit picks hi", func(t *testing.T) {
-		_, q, sz, exceeded, ok := binarySearchBudget(15, 95, 20000, func(q int) (string, int64, bool) {
+		got, ok := binarySearchBudget(15, 95, 20000, func(q int) (string, int64, bool) {
 			return "cand", int64(q) * 100, true
 		})
-		if !ok || exceeded || q != 95 || sz != 9500 {
-			t.Fatalf("got (q=%d, sz=%d, exceeded=%v, ok=%v), want q=95 sz=9500 exceeded=false", q, sz, exceeded, ok)
+		if !ok || got.exceeded || got.param != 95 || got.size != 9500 {
+			t.Fatalf("got (%+v, ok=%v), want param=95 size=9500 exceeded=false", got, ok)
 		}
 	})
 
 	t.Run("only lo fits picks lo", func(t *testing.T) {
-		_, q, sz, exceeded, ok := binarySearchBudget(15, 95, 1550, func(q int) (string, int64, bool) {
+		got, ok := binarySearchBudget(15, 95, 1550, func(q int) (string, int64, bool) {
 			return "cand", int64(q) * 100, true
 		})
-		if !ok || exceeded || q != 15 || sz != 1500 {
-			t.Fatalf("got (q=%d, sz=%d, exceeded=%v, ok=%v), want q=15 sz=1500 exceeded=false", q, sz, exceeded, ok)
+		if !ok || got.exceeded || got.param != 15 || got.size != 1500 {
+			t.Fatalf("got (%+v, ok=%v), want param=15 size=1500 exceeded=false", got, ok)
 		}
 	})
 
 	t.Run("none fit picks smallest candidate with exceeded=true", func(t *testing.T) {
-		_, q, sz, exceeded, ok := binarySearchBudget(15, 95, 1000, func(q int) (string, int64, bool) {
+		got, ok := binarySearchBudget(15, 95, 1000, func(q int) (string, int64, bool) {
 			return "cand", int64(q) * 100, true
 		})
-		if !ok || !exceeded || q != 15 || sz != 1500 {
-			t.Fatalf("got (q=%d, sz=%d, exceeded=%v, ok=%v), want q=15 sz=1500 exceeded=true", q, sz, exceeded, ok)
+		if !ok || !got.exceeded || got.param != 15 || got.size != 1500 {
+			t.Fatalf("got (%+v, ok=%v), want param=15 size=1500 exceeded=true", got, ok)
 		}
 	})
 
 	t.Run("all over budget prefers smallest size even if not at lo", func(t *testing.T) {
-		_, q, sz, exceeded, ok := binarySearchBudget(15, 95, 1000, func(q int) (string, int64, bool) {
+		got, ok := binarySearchBudget(15, 95, 1000, func(q int) (string, int64, bool) {
 			if q == 55 {
 				return "cand-55", 1200, true
 			}
 			return "cand", 2000 + int64(q), true
 		})
-		if !ok || !exceeded || q != 55 || sz != 1200 {
-			t.Fatalf("got (q=%d, sz=%d, exceeded=%v, ok=%v), want q=55 sz=1200 exceeded=true", q, sz, exceeded, ok)
+		if !ok || !got.exceeded || got.param != 55 || got.size != 1200 {
+			t.Fatalf("got (%+v, ok=%v), want param=55 size=1200 exceeded=true", got, ok)
 		}
 	})
 }

@@ -587,37 +587,89 @@ func TestRealEncodersMaxBytes(t *testing.T) {
 	requireFullSuite(t)
 	requireRealTool(t, "cwebp")
 
-	work := filepath.Join(t.TempDir(), "work")
-	if err := os.MkdirAll(work, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"photo.jpg", "flat.png"} {
-		b, err := os.ReadFile(fixturePath(t, name))
+	t.Run("photographic search fits photo.jpg and flags over-budget photographic.png WebP", func(t *testing.T) {
+		work := filepath.Join(t.TempDir(), "work")
+		if err := os.MkdirAll(work, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"photographic.png", "photo.jpg"} {
+			b, err := os.ReadFile(fixturePath(t, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(work, name), b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// 1KB fits photo.jpg (WebP/JPEG) and photographic.png AVIF within budget
+		// while forcing photographic.png WebP (min ~1.5KB) to commit best-effort.
+		sum, code, stderr := runReal(t, work, "-max-bytes", "1KB", work)
+		if code != 0 || !sum.OK || sum.Mode != "budget" || sum.MaxBytes != 1000 {
+			t.Fatalf("exit=%d ok=%v mode=%q max_bytes=%d stderr=%q manifest=%+v", code, sum.OK, sum.Mode, sum.MaxBytes, stderr, sum)
+		}
+		assertNoStagingDirs(t, work)
+		assertTotalIsSum(t, sum)
+
+		fitCount := 0
+		for _, item := range sum.Items {
+			base := filepath.Base(item.Source)
+			for _, out := range item.Outputs {
+				if out.Status != statusOptimised {
+					continue
+				}
+				assertFileSize(t, out.Target, out.BytesOut)
+				if base == "photographic.png" && out.Format == "png" {
+					if out.BudgetExceeded {
+						t.Fatalf("photographic.png .png output should stay lossless without budget_exceeded: %+v", out)
+					}
+					continue
+				}
+				if !out.BudgetExceeded {
+					if out.BytesOut > sum.MaxBytes {
+						t.Fatalf("output %s reported within budget but bytes_out=%d > max_bytes=%d", out.Target, out.BytesOut, sum.MaxBytes)
+					}
+					fitCount++
+				}
+			}
+		}
+		if fitCount == 0 {
+			t.Fatalf("expected at least one photographic output fitting <= 1KB; manifest=%+v", sum)
+		}
+	})
+
+	t.Run("graphic PNG exercises escalation and real pngquant palette search", func(t *testing.T) {
+		requireRealTool(t, "pngquant")
+		work := filepath.Join(t.TempDir(), "work")
+		if err := os.MkdirAll(work, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(fixturePath(t, "flat.png"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(work, name), b, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(work, "flat.png"), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
-	}
 
-	// Pick a tight budget that exercises photographic binary search on photo.jpg
-	// and effort escalation / palette search on flat.png with real encoders.
-	sum, code, stderr := runReal(t, work, "-max-bytes", "3KB", work)
-	if code != 0 || !sum.OK || sum.Mode != "budget" || sum.MaxBytes != 3000 {
-		t.Fatalf("exit=%d ok=%v mode=%q max_bytes=%d stderr=%q manifest=%+v", code, sum.OK, sum.Mode, sum.MaxBytes, stderr, sum)
-	}
-	assertNoStagingDirs(t, work)
-	assertTotalIsSum(t, sum)
-	for _, item := range sum.Items {
-		for _, out := range item.Outputs {
-			if out.Status != statusOptimised {
-				continue
-			}
-			assertFileSize(t, out.Target, out.BytesOut)
-			if !out.BudgetExceeded && out.BytesOut > sum.MaxBytes {
-				t.Fatalf("output %s reported within budget but bytes_out=%d > max_bytes=%d", out.Target, out.BytesOut, sum.MaxBytes)
-			}
+		// 50 bytes is below flat.png's normal quantised .png (~83B), forcing
+		// lossless escalation and pngquant ncolors search on the real binary.
+		sum, code, stderr := runReal(t, work, "-max-bytes", "50", work)
+		if code != 0 || !sum.OK || sum.Mode != "budget" || sum.MaxBytes != 50 {
+			t.Fatalf("exit=%d ok=%v mode=%q max_bytes=%d stderr=%q manifest=%+v", code, sum.OK, sum.Mode, sum.MaxBytes, stderr, sum)
 		}
-	}
+		assertNoStagingDirs(t, work)
+		assertTotalIsSum(t, sum)
+		pngOut := findOutput(t, sum, "png")
+		if pngOut.Status != statusOptimised {
+			t.Fatalf("flat.png output = %+v, want optimised", pngOut)
+		}
+		assertFileSize(t, pngOut.Target, pngOut.BytesOut)
+		if !pngOut.BudgetExceeded && pngOut.BytesOut > 50 {
+			t.Fatalf("flat.png reported within budget but bytes_out=%d > 50", pngOut.BytesOut)
+		}
+		if !strings.Contains(pngOut.Pipeline, "pngquant-c") && !pngOut.BudgetExceeded {
+			t.Fatalf("expected flat.png to run pngquant palette search or exceed budget; got %+v", pngOut)
+		}
+	})
 }

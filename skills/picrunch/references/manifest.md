@@ -57,4 +57,4 @@ Read this file when:
 - **`missing_tools`**: lists absent encoders that affected this run — core tools, plus `cjxl` under `-lossless`, perceptual metric tools under `-perceptual` when absent, and `ffmpeg` under `-gif-video`. Other optional gaps appear only in `doctor`; mention them, but they do not fail the run.
 - **`metric_tool`**: `ssimulacra2` or `dssim`, naming the perceptual metric tool that scored the run. Omitted unless `-perceptual` recorded a non-zero metric.
 - **`budget_exceeded`**: `true` on an output when a participating Lane could not fit within `max_bytes` even at its minimum quality or colour count (best-effort smallest valid output committed, with a stderr warning). Omitted when within budget.
-- **`target_missed`**: `true` on an output when `-max-bytes` and `-perceptual` were combined and the budget-winning candidate scored below `-target` (with a stderr warning). Omitted otherwise.
+- **`target_missed`**: `true` on an output when `-max-bytes` and `-perceptual` were combined and the budget-winning candidate did not meet `-target` (with a stderr warning). Omitted otherwise.

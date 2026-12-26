@@ -79,7 +79,7 @@ Pick the smallest Mode that fits:
 - default: fast presets, separate output directory;
 - `-max`: slower and smaller, for final assets;
 - `-max-bytes`: Byte budget ceiling per participating Lane (photographic JPEG/WebP/AVIF quality search; graphic PNG and Indexed WebP lossless escalation then palette search; soft warning with `budget_exceeded` if unreachable; combines with `-max`, `-max-width`, and `-perceptual`, not `-lossless`);
-- `-perceptual`: measured quality floor (combines with `-max` and `-max-bytes`, not `-lossless`; with `-max-bytes`, budget wins and the winning candidate is scored once, flagging `target_missed` if below `-target`);
+- `-perceptual`: measured quality floor (combines with `-max` and `-max-bytes`, not `-lossless`; with `-max-bytes`, budget wins and the winning candidate is scored once, flagging `target_missed` if it does not meet `-target`);
 - `-lossless`: no lossy step (allows lossless Variants; combines with `-max`, not `-perceptual`, `-max-bytes`, non-zero GIF flags or `-gif-video`);
 - `-photographic` / `-graphic`: force PNG classification (cannot be combined);
 - `-gif-lossy` / `-gif-colors`: prefer the animated WebP Variant for web delivery; for smaller `.gif` sweeps, see [references/tools.md](references/tools.md);
