@@ -88,7 +88,7 @@ The `picrunch` skill lets coding agents fetch the binary, check encoders and ver
    npx skills add charlesroper/picrunch
    ```
 
-2. Ask your agent to optimise your images (for example, `"Optimise the images in assets/ and create WebP and AVIF variants"`).
+2. Ask your agent to optimise your images (for example, `"Optimise the images in assets/ and create WebP and AVIF variants"`). For more prompt examples – including file-size ceilings, resizing, lossless runs and tool checks – read [Using picrunch with a coding agent](docs/using-with-an-agent.md).
 
 For a non-interactive global install into OpenCode, run:
 
