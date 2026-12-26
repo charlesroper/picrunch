@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120" viewBox="0 0 160 120">
+  <style>
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.4; }
+    }
+    .dot { animation: pulse 2s ease-in-out infinite; }
+  </style>
+  <circle class="dot" cx="40" cy="60" r="20" fill="#ef4444">
+    <animate attributeName="r" values="18;24;18" dur="2s" repeatCount="indefinite"/>
+  </circle>
+  <rect x="90" y="40" width="40" height="40" fill="#3b82f6">
+    <animateTransform attributeName="transform" type="rotate" from="0 110 60" to="360 110 60" dur="3s" repeatCount="indefinite"/>
+    <set attributeName="fill" to="#f59e0b" begin="1s"/>
+  </rect>
+</svg>

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+  <style>
+    .bg { fill: #f0f4f8; }
+    .card { fill: #2563eb; rx: 12px; width: 120px; height: 80px; }
+    .card:hover { fill: #1d4ed8; }
+    .accent { fill: #ef4444 !important; }
+    .label { font-family: "Helvetica Neue", Arial, sans-serif; font-size: 14px; fill: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0f172a; }
+      .card { fill: #38bdf8; }
+    }
+  </style>
+  <rect class="bg" x="0" y="0" width="200" height="200"/>
+  <rect class="card" x="40" y="60" width="60" height="40"/>
+  <rect class="accent" x="40" y="150" width="120" height="16" fill="#000000"/>
+  <text class="label" x="100" y="105" text-anchor="middle">Style Test</text>
+</svg>

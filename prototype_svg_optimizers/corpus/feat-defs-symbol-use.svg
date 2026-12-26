@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80" viewBox="0 0 160 80">
+  <defs>
+    <linearGradient id="grad-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <symbol id="icon-star" viewBox="0 0 24 24">
+      <polygon points="12,2 15,9 22,9 16.5,14 18.5,21 12,17 5.5,21 7.5,14 2,9 9,9" fill="#facc15"/>
+    </symbol>
+  </defs>
+  <rect width="160" height="80" rx="8" fill="url(#grad-bg)"/>
+  <use href="#icon-star" x="16" y="16" width="48" height="48"/>
+  <use href="#icon-star" x="96" y="16" width="48" height="48"/>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120" role="img" aria-labelledby="t1 d1">
+  <title id="t1">Accessible Status Icon</title>
+  <desc id="d1">A green circle with a white checkmark indicating success.</desc>
+  <circle cx="60" cy="60" r="50" fill="#16a34a"/>
+  <path d="M35 62 L52 79 L85 43" fill="none" stroke="#ffffff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

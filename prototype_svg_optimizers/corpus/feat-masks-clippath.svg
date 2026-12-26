@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+  <defs>
+    <linearGradient id="mask-grad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#333333"/>
+    </linearGradient>
+    <mask id="fade-mask">
+      <rect x="0" y="0" width="200" height="200" fill="url(#mask-grad)"/>
+      <circle cx="100" cy="100" r="35" fill="#000000"/>
+    </mask>
+    <clipPath id="round-clip">
+      <circle cx="100" cy="100" r="85"/>
+    </clipPath>
+  </defs>
+  <rect width="200" height="200" fill="#e2e8f0"/>
+  <g clip-path="url(#round-clip)">
+    <g mask="url(#fade-mask)" opacity="0.9">
+      <rect x="10" y="10" width="180" height="180" fill="#0284c7"/>
+      <path d="M10 100 L190 100" stroke="#f97316" stroke-width="24"/>
+    </g>
+  </g>
+</svg>

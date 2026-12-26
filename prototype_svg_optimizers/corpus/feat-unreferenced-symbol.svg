@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+  <defs>
+    <symbol id="keep-me" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="10" fill="#8b5cf6"/>
+    </symbol>
+  </defs>
+  <rect x="10" y="10" width="80" height="80" rx="10" fill="#0ea5e9"/>
+</svg>

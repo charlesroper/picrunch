@@ -1,0 +1,15 @@
+[package]
+name = "svgm-wasi"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+svgm-core = { git = "https://github.com/madebyfrmwrk/svgm.git", rev = "534f08ebe64dca919bf3e2ddc5d7b30259e5bd41" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
