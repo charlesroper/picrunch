@@ -11,6 +11,10 @@ while read -r local_ref local_oid remote_ref remote_oid; do
 		workflow_only=0
 		break
 	fi
+	if ! git cat-file -e "${remote_oid}^{commit}" 2>/dev/null; then
+		workflow_only=0
+		break
+	fi
 	changed=$(git diff --name-only "$remote_oid..$local_oid")
 	if [ -z "$changed" ] || printf '%s\n' "$changed" | grep -qv '^\.github/workflows/'; then
 		workflow_only=0
