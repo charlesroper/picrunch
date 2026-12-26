@@ -157,7 +157,7 @@ Pick the **Mode** that fits your goal:
 | --- | --- | --- |
 | Fast (default) | *(none)* | Everyday runs with fast defaults |
 | Max | `-max` | Final assets where smaller files justify extra time |
-| Budget | `-max-bytes` | Fits each photographic output, graphic PNG and Indexed WebP within a file-size ceiling (e.g. `150KB`, `1MiB`) |
+| Budget | `-max-bytes` | Finds the highest quality JPEG, WebP, AVIF and graphic PNG files within a chosen file-size ceiling (eg `150KB`) |
 | Perceptual | `-perceptual` | Automatically finds the smallest JPEG, WebP and AVIF files that meet a chosen visual quality target |
 | Lossless | `-lossless` | Zero quality loss (no lossy compression; also creates lossless `.webp` and `.jxl`) |
 
@@ -179,7 +179,7 @@ Pick the **Mode** that fits your goal:
   picrunch -perceptual -target 82 hero.jpg
   ```
 
-- Fit outputs under a Byte budget (supports raw bytes, `B`, decimal `K`/`KB`/`M`/`MB`, and binary `KiB`/`MiB`; combines with `-max`, `-max-width` and `-perceptual`, not `-lossless`). Runs record `max_bytes` in the Manifest and emit soft warnings (`budget_exceeded` / `target_missed`, exit `0`) if a ceiling or `-perceptual` target cannot be met:
+- Fit each image within a file-size ceiling (eg `150KB` for a hero image):
 
   ```sh
   picrunch -max-bytes 150KB photos/
@@ -209,8 +209,9 @@ Pick the **Mode** that fits your goal:
 `-in-place` ignores `-out`. Run `picrunch -h` for every flag and subcommand; help prints to stderr and exits `0`.
 
 <details>
-<summary>More flags: PNG type, GIF options, visual quality targets and parallel jobs</summary>
+<summary>More flags: file-size budgets, PNG type, GIF options, visual quality targets and parallel jobs</summary>
 
+- `-max-bytes string`: set a **Byte budget** (maximum file-size ceiling) for each JPEG, WebP, AVIF and graphic PNG output. Accepts whole numbers with optional units: raw bytes (`150000`, `150000B`), decimal (`K`/`KB`, `M`/`MB`) or binary (`KiB`, `MiB`). Photographic PNGs keep a lossless `.png` while their WebP and AVIF Variants fit the budget; GIF, SVG and ICO stay unchanged. Cannot combine with `-lossless`, but combines with `-max`, `-max-width` and `-perceptual`. `-max-bytes` never resizes dimensions; pass `-max-width` to resize first. With `-perceptual`, the budget wins and the chosen output is scored once against `-target`. Runs record `max_bytes` in the Manifest. If a ceiling or `-target` cannot be met, `picrunch` writes the smallest valid output, prints a stderr warning, sets `budget_exceeded` or `target_missed` and exits `0`.
 - `-photographic`: treat PNGs as photos (lossless `.png`, lossy `.webp` and `.avif`; skips `pngquant`; ignored with `-lossless`).
 - `-graphic`: treat PNGs as flat graphics such as icons or diagrams (skips photo `.webp` and `.avif` Variants; ignored with `-lossless`). Cannot combine with `-photographic`.
 - `-gif-lossy int`: set GIF lossy compression via `gifsicle --lossy` (default `30`; higher is smaller with lower quality; `0` disables it). Non-zero values cannot combine with `-lossless`.
