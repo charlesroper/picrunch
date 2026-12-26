@@ -1951,6 +1951,17 @@ func TestBlackBoxHelpMatchesSkillDefinition(t *testing.T) {
 		}
 	}
 
+	readmeLinkRE := regexp.MustCompile(`\]\(([^)#\s]+\.md)(?:#[^)\s]*)?\)`)
+	for _, m := range readmeLinkRE.FindAllStringSubmatch(readme, -1) {
+		target := m[1]
+		if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
+			continue
+		}
+		if _, err := os.Stat(filepath.FromSlash(target)); err != nil {
+			t.Errorf("README.md references missing file %s: %v", target, err)
+		}
+	}
+
 	// Exact token boundaries: -max must not be satisfied by -max-width.
 	mentions := func(text, token string) bool {
 		re := regexp.MustCompile(`(^|[^a-z0-9_-])` + regexp.QuoteMeta(token) + `($|[^a-z0-9_-])`)

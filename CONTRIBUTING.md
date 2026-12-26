@@ -49,7 +49,7 @@ Run this command once per clone to enable the repository pre-push hook:
 git config core.hooksPath .githooks
 ```
 
-The hook runs `make check-fast` unless only `.github/workflows/` files changed.
+The hook runs `make check-fast`, except it skips on `.github/workflows/`-only pushes and runs `make guards` plus `TestBlackBoxHelpMatchesSkillDefinition` on Markdown-only pushes.
 
 ## Test the local skill checkout
 

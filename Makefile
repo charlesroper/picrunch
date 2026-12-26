@@ -6,6 +6,9 @@
 guards:
 	@test -z "$$(gofmt -l .)"
 	@! grep -rniwE 'routes?|tracks?|photo[-_]?like' --include='*.go' .
+	@! grep -rniE 'target size|size cap|file-size limit|quantised webp|paletted webp' --include='*.go' .
+	@! grep -rniE 'target size|size cap|file-size limit|quantised webp|paletted webp' README.md CONTRIBUTING.md docs/using-with-an-agent.md skills/picrunch
+	@! grep -rnE '(^|[^[:alnum:]_])(e\.g\.|i\.e\.)' README.md CONTRIBUTING.md docs/using-with-an-agent.md skills/picrunch main.go
 	@! grep -rnE '^[[:space:]]*go-version:' .github/workflows/*.yml
 	@test -z "$$(awk 'FNR==1{p=0} /^permissions:/{p=1; next} /^[^[:space:]#]/{p=0} p && /contents:[[:space:]]*write/{print FILENAME":"FNR": "$$0}' .github/workflows/*.yml)"
 	@for f in .github/workflows/*.yml; do grep -q '^  NO_COLOR: "1"' "$$f" || { echo "$$f: missing workflow-level NO_COLOR"; exit 1; }; done

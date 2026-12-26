@@ -26,7 +26,10 @@ only the judgement calls a reviewer must check.
   behaviour, and `docs/using-with-an-agent.md` when a major user-facing
   Mode or capability lands. Every doc edit across these surfaces (plus
   CLI `-h`) must follow `docs/agents/writing-policy.md` (extending
-  `/root/.config/agent/writing-policy.md`). The help-sync test covers flags, subcommands, exit codes,
+  `/root/.config/agent/writing-policy.md`). When a new Mode or Manifest
+  field lands, verify `skills/picrunch/SKILL.md`'s frontmatter triggers
+  and step 4 Manifest verification checklist are updated alongside the
+  flag table. The help-sync test covers flags, subcommands, exit codes,
   `references/*.md` links and tool names across `SKILL.md` +
   `references/*.md` — not example output or wording.
   When a subcommand's behaviour changes, grep the verb (`install`,
