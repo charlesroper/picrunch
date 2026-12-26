@@ -857,6 +857,45 @@ func TestBlackBoxSVG(t *testing.T) {
 	}
 }
 
+func TestBlackBoxSVGDefaultConfig(t *testing.T) {
+	t.Parallel()
+
+	t.Run("passes default config when no user config exists", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		src := h.copyFixture("image.svg")
+		h.setFake("svgo", fakeCfg{fakeResult: fakeResult{Size: int64p(fixtureSize(t, src) / 2)}})
+
+		h.runOK(src)
+		raw, err := os.ReadFile(h.logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), "\t--config\t") || !strings.Contains(string(raw), "svgo.config.cjs") {
+			t.Fatalf("svgo log = %q, want --config .../svgo.config.cjs", raw)
+		}
+	})
+
+	t.Run("defers to user svgo.config in working tree", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		src := h.copyFixture("image.svg")
+		if err := os.WriteFile(filepath.Join(h.work, "svgo.config.mjs"), []byte("export default {};\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h.setFake("svgo", fakeCfg{fakeResult: fakeResult{Size: int64p(fixtureSize(t, src) / 2)}})
+
+		h.runOK(src)
+		raw, err := os.ReadFile(h.logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "--config") {
+			t.Fatalf("svgo log = %q, want no --config when user svgo.config.mjs exists", raw)
+		}
+	})
+}
+
 func TestBlackBoxSVGRejectsInvalidOutput(t *testing.T) {
 	t.Parallel()
 

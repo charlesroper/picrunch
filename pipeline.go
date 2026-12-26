@@ -825,13 +825,51 @@ func validateSVG(path string) error {
 	return nil
 }
 
+// defaultSVGOConfig keeps ARIA role attributes (SVGO strips role="img" by
+// default) when the user has not provided their own svgo.config.* file.
+const defaultSVGOConfig = `module.exports = {
+  plugins: [
+    {
+      name: 'preset-default',
+      params: {
+        overrides: {
+          removeUnknownsAndDefaults: { keepRoleAttr: true },
+        },
+      },
+    },
+  ],
+};
+`
+
+func hasUserSVGOConfig(dir string) bool {
+	for {
+		for _, name := range []string{"svgo.config.mjs", "svgo.config.cjs", "svgo.config.js"} {
+			if st, err := os.Stat(filepath.Join(dir, name)); err == nil && !st.IsDir() {
+				return true
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
 func handleSVG(task fileTask) []OutputItem {
 	if !task.reg.Has(toolSvgo) {
 		return nil
 	}
 	out := filepath.Join(task.tmpDir, "opt.svg")
 	dest := filepath.Join(task.destDir, task.stem+".svg")
-	if _, _, code, err := task.reg.Run(task.reg.Path(toolSvgo), "-q", "--input", task.origSrc, "--output", out); err == nil && code == 0 {
+	args := []string{"-q", "--input", task.origSrc, "--output", out}
+	if wd, err := os.Getwd(); err != nil || !hasUserSVGOConfig(wd) {
+		cfgPath := filepath.Join(task.tmpDir, "svgo.config.cjs")
+		if err := os.WriteFile(cfgPath, []byte(defaultSVGOConfig), 0o600); err == nil {
+			args = append(args, "--config", cfgPath)
+		}
+	}
+	if _, _, code, err := task.reg.Run(task.reg.Path(toolSvgo), args...); err == nil && code == 0 {
 		if err := validateSVG(out); err != nil {
 			return []OutputItem{outputError(dest, "svg", "svgo", err)}
 		}

@@ -446,6 +446,36 @@ func TestRealEncodersAllFixturesAllModes(t *testing.T) {
 	}
 }
 
+// TestRealSVGPreservesRoleAttr verifies that picrunch's default SVGO config
+// keeps role="img" while still shrinking an unoptimised SVG.
+func TestRealSVGPreservesRoleAttr(t *testing.T) {
+	requireFullSuite(t)
+	if _, err := exec.LookPath("svgo"); err != nil {
+		t.Skip("real svgo not on PATH")
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "icon.svg")
+	in := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="icon"><!-- strip me --><title>Icon</title><rect x="0" y="0" width="100" height="100" fill="#ff0000"/></svg>`
+	if err := os.WriteFile(src, []byte(in), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum, code, stderr := runReal(t, dir, "-out", filepath.Join(dir, "out"), src)
+	if code != 0 {
+		t.Fatalf("picrunch exit=%d stderr=%q", code, stderr)
+	}
+	svgOut := findOutput(t, sum, "svg")
+	if svgOut.Status != "optimised" {
+		t.Fatalf("status=%q, want optimised", svgOut.Status)
+	}
+	got, err := os.ReadFile(svgOut.Target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), `role="img"`) {
+		t.Fatalf("output SVG stripped role=\"img\": %s", got)
+	}
+}
+
 // TestRealPhotographicPNGQuantiserExit99: with real pngquant at the
 // lane's own arguments, the Photographic PNG fixture is refused with
 // exit 99 (the photographic pipeline), while the flat PNG quantises.
