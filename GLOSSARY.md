@@ -9,7 +9,7 @@ A same-format replacement for a source image, committed only when strictly small
 _Avoid_: optimised file, compressed copy
 
 **Variant**:
-A new-format output derived from a source image, committed only when strictly smaller than the source. An AVIF **Variant** is skipped when it is not smaller than the WebP **Variant** from the same source.
+A new-format output derived from a source image, committed only when strictly smaller than the source. An AVIF **Variant** is skipped when it is not smaller than the WebP **Variant** from the same source, and a WebM **Variant** is skipped when it is not smaller than the MP4 **Variant** from the same source.
 _Avoid_: fan-out output, derivative, converted copy
 
 **Lane**:
