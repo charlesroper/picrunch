@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"image"
+	"image/color"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
@@ -472,5 +473,82 @@ func TestRealPhotographicPNGQuantiserExit99(t *testing.T) {
 		if code != tc.want {
 			t.Fatalf("pngquant on %s exit=%d, want %d", tc.fixture, code, tc.want)
 		}
+	}
+}
+
+// TestRealEncodersGIFVideo: with real ffmpeg on PATH, an odd-dimension opaque
+// animated GIF encodes cleanly under -gif-video=both in default and -max modes,
+// producing valid MP4/WebM container headers and leaving no staging dirs.
+func TestRealEncodersGIFVideo(t *testing.T) {
+	requireFullSuite(t)
+	requireRealTool(t, "ffmpeg")
+
+	const w, h, frames = 65, 49, 4
+	pal := color.Palette{
+		color.RGBA{R: 220, G: 40, B: 40, A: 255},
+		color.RGBA{R: 40, G: 120, B: 220, A: 255},
+		color.RGBA{R: 40, G: 200, B: 90, A: 255},
+		color.RGBA{R: 240, G: 220, B: 60, A: 255},
+	}
+	g := &gif.GIF{Config: image.Config{Width: w, Height: h}}
+	for f := 0; f < frames; f++ {
+		img := image.NewPaletted(image.Rect(0, 0, w, h), pal)
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				img.SetColorIndex(x, y, uint8(((x/4)+(y/4)+f)%len(pal)))
+			}
+		}
+		g.Image = append(g.Image, img)
+		g.Delay = append(g.Delay, 12)
+		g.Disposal = append(g.Disposal, gif.DisposalNone)
+	}
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, g); err != nil {
+		t.Fatalf("encode gif: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		mode string
+	}{
+		{"default", []string{"-gif-video=both", "anim.gif"}, "fast"},
+		{"max", []string{"-max", "-gif-video=both", "anim.gif"}, "max"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := filepath.Join(t.TempDir(), "work")
+			if err := os.MkdirAll(work, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(work, "anim.gif"), buf.Bytes(), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sum, code, stderr := runReal(t, work, tc.args...)
+			if code != 0 || !sum.OK || sum.Mode != tc.mode {
+				t.Fatalf("exit=%d ok=%v mode=%q stderr=%q manifest=%+v", code, sum.OK, sum.Mode, stderr, sum)
+			}
+			assertNoStagingDirs(t, work)
+			assertTotalIsSum(t, sum)
+			for _, out := range sum.Items[0].Outputs {
+				if out.Status != "optimised" {
+					continue
+				}
+				assertFileSize(t, out.Target, out.BytesOut)
+				data, err := os.ReadFile(out.Target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch out.Format {
+				case "mp4":
+					if len(data) < 8 || string(data[4:8]) != "ftyp" {
+						t.Fatalf("mp4 %s missing ftyp box", out.Target)
+					}
+				case "webm":
+					if len(data) < 4 || !bytes.Equal(data[:4], []byte{0x1a, 0x45, 0xdf, 0xa3}) {
+						t.Fatalf("webm %s missing EBML header", out.Target)
+					}
+				}
+			}
+		})
 	}
 }

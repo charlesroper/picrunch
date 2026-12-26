@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"math"
@@ -132,6 +133,21 @@ func TestToolRegistryMissingAndLazyCjpegProbe(t *testing.T) {
 	}
 	if got := reg.MissingFor(Config{Perceptual: true}); !slices.Contains(got, toolSsimulacra2) || !slices.Contains(got, toolDssim) {
 		t.Fatalf("MissingFor(perceptual)=%v", got)
+	}
+	if got := reg.MissingFor(Config{}); slices.Contains(got, toolFfmpeg) {
+		t.Fatalf("MissingFor(default) unexpectedly included ffmpeg: %v", got)
+	}
+	if got := reg.MissingFor(Config{GifVideo: "mp4"}); !slices.Contains(got, toolFfmpeg) {
+		t.Fatalf("MissingFor(gif-video=mp4)=%v, want ffmpeg", got)
+	}
+	regWithFfmpeg := newToolRegistry("/fake/bin", func(name string) (string, string) {
+		if name == toolFfmpeg {
+			return "/usr/bin/ffmpeg", "system-path"
+		}
+		return "", "missing"
+	}, nil)
+	if got := regWithFfmpeg.MissingFor(Config{GifVideo: "mp4"}); slices.Contains(got, toolFfmpeg) {
+		t.Fatalf("MissingFor(gif-video=mp4) with ffmpeg present=%v", got)
 	}
 	if !reg.CjpegSuitable() || !reg.CjpegSuitable() || probes != 1 {
 		t.Fatalf("expected 1 memoized cjpeg probe returning suitable, got probes=%d suit=%s", probes, reg.CjpegSuitability())
@@ -645,4 +661,160 @@ func TestValidateSVG(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInspectGIF(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	red := color.RGBA{R: 255, A: 255}
+	blue := color.RGBA{B: 255, A: 255}
+	trans := color.RGBA{}
+
+	fill := func(r image.Rectangle, pal color.Palette, idx uint8) *image.Paletted {
+		img := image.NewPaletted(r, pal)
+		for i := range img.Pix {
+			img.Pix[i] = idx
+		}
+		return img
+	}
+	save := func(name string, g *gif.GIF) string {
+		p := filepath.Join(dir, name)
+		var buf bytes.Buffer
+		if err := gif.EncodeAll(&buf, g); err != nil {
+			t.Fatalf("encode %s: %v", name, err)
+		}
+		if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	deltaFrame := fill(image.Rect(0, 0, 8, 6), color.Palette{trans, blue}, 0)
+	deltaFrame.SetColorIndex(0, 0, 1)
+
+	stickerFrame := fill(image.Rect(0, 0, 8, 6), color.Palette{trans, red}, 1)
+	stickerFrame.SetColorIndex(2, 2, 0)
+
+	cases := []struct {
+		name string
+		gif  *gif.GIF
+		want gifInfo
+	}{
+		{
+			name: "opaque even animated",
+			gif: &gif.GIF{
+				Config: image.Config{Width: 8, Height: 6},
+				Image:  []*image.Paletted{fill(image.Rect(0, 0, 8, 6), color.Palette{red, blue}, 0), fill(image.Rect(0, 0, 8, 6), color.Palette{red, blue}, 1)},
+				Delay:  []int{10, 10},
+			},
+			want: gifInfo{width: 8, height: 6, animated: true, transparent: false},
+		},
+		{
+			name: "opaque odd animated",
+			gif: &gif.GIF{
+				Config: image.Config{Width: 7, Height: 5},
+				Image:  []*image.Paletted{fill(image.Rect(0, 0, 7, 5), color.Palette{red}, 0), fill(image.Rect(0, 0, 7, 5), color.Palette{blue}, 0)},
+				Delay:  []int{10, 10},
+			},
+			want: gifInfo{width: 7, height: 5, animated: true, transparent: false},
+		},
+		{
+			name: "delta-compressed opaque animated",
+			gif: &gif.GIF{
+				Config:   image.Config{Width: 8, Height: 6},
+				Image:    []*image.Paletted{fill(image.Rect(0, 0, 8, 6), color.Palette{red}, 0), deltaFrame},
+				Delay:    []int{10, 10},
+				Disposal: []byte{gif.DisposalNone, gif.DisposalNone},
+			},
+			want: gifInfo{width: 8, height: 6, animated: true, transparent: false},
+		},
+		{
+			name: "unused transparent palette entry",
+			gif: &gif.GIF{
+				Config: image.Config{Width: 8, Height: 6},
+				Image:  []*image.Paletted{fill(image.Rect(0, 0, 8, 6), color.Palette{trans, red}, 1), fill(image.Rect(0, 0, 8, 6), color.Palette{trans, blue}, 1)},
+				Delay:  []int{10, 10},
+			},
+			want: gifInfo{width: 8, height: 6, animated: true, transparent: false},
+		},
+		{
+			name: "transparent sticker",
+			gif: &gif.GIF{
+				Config: image.Config{Width: 8, Height: 6},
+				Image:  []*image.Paletted{stickerFrame, fill(image.Rect(0, 0, 8, 6), color.Palette{red}, 0)},
+				Delay:  []int{10, 10},
+			},
+			want: gifInfo{width: 8, height: 6, animated: true, transparent: true},
+		},
+		{
+			name: "sub-rectangle frame 0 leaves uncovered canvas",
+			gif: &gif.GIF{
+				Config: image.Config{Width: 8, Height: 6},
+				Image:  []*image.Paletted{fill(image.Rect(0, 0, 4, 6), color.Palette{red}, 0), fill(image.Rect(0, 0, 8, 6), color.Palette{blue}, 0)},
+				Delay:  []int{10, 10},
+			},
+			want: gifInfo{width: 8, height: 6, animated: true, transparent: true},
+		},
+		{
+			name: "disposal background exposes canvas on frame 1",
+			gif: &gif.GIF{
+				Config:   image.Config{Width: 8, Height: 6},
+				Image:    []*image.Paletted{fill(image.Rect(0, 0, 8, 6), color.Palette{red}, 0), fill(image.Rect(0, 0, 4, 6), color.Palette{blue}, 0)},
+				Delay:    []int{10, 10},
+				Disposal: []byte{gif.DisposalBackground, gif.DisposalNone},
+			},
+			want: gifInfo{width: 8, height: 6, animated: true, transparent: true},
+		},
+		{
+			name: "disposal previous restores opaque canvas",
+			gif: &gif.GIF{
+				Config:   image.Config{Width: 8, Height: 6},
+				Image:    []*image.Paletted{fill(image.Rect(0, 0, 8, 6), color.Palette{red}, 0), fill(image.Rect(0, 0, 8, 6), color.Palette{blue}, 0), deltaFrame},
+				Delay:    []int{10, 10, 10},
+				Disposal: []byte{gif.DisposalNone, gif.DisposalPrevious, gif.DisposalNone},
+			},
+			want: gifInfo{width: 8, height: 6, animated: true, transparent: false},
+		},
+		{
+			name: "single-frame static",
+			gif: &gif.GIF{
+				Config: image.Config{Width: 8, Height: 6},
+				Image:  []*image.Paletted{fill(image.Rect(0, 0, 8, 6), color.Palette{red}, 0)},
+				Delay:  []int{0},
+			},
+			want: gifInfo{width: 8, height: 6, animated: false, transparent: false},
+		},
+		{
+			name: "1x1 animated",
+			gif: &gif.GIF{
+				Config: image.Config{Width: 1, Height: 1},
+				Image:  []*image.Paletted{fill(image.Rect(0, 0, 1, 1), color.Palette{red}, 0), fill(image.Rect(0, 0, 1, 1), color.Palette{blue}, 0)},
+				Delay:  []int{10, 10},
+			},
+			want: gifInfo{width: 1, height: 1, animated: true, transparent: false},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := save(strings.ReplaceAll(tc.name, " ", "_")+".gif", tc.gif)
+			got, ok := inspectGIF(p)
+			if !ok {
+				t.Fatalf("inspectGIF returned ok=false")
+			}
+			if got != tc.want {
+				t.Fatalf("inspectGIF() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("corrupt bytes", func(t *testing.T) {
+		p := filepath.Join(dir, "corrupt.gif")
+		if err := os.WriteFile(p, []byte("not a gif"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := inspectGIF(p); ok {
+			t.Fatalf("inspectGIF(corrupt) returned ok=true, want false")
+		}
+	})
 }

@@ -5,6 +5,8 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"image"
+	"image/gif"
 	"io"
 	"math"
 	"os"
@@ -17,6 +19,7 @@ const (
 	statusOptimised         = "optimised"
 	statusSkipped           = "skipped"
 	statusSkippedLargerWebP = "skipped-larger-than-webp"
+	statusSkippedLargerMP4  = "skipped-larger-than-mp4"
 	statusDryRun            = "dry-run"
 	statusErrorPrefix       = "error: "
 )
@@ -89,6 +92,14 @@ var formatSpecs = map[string]formatSpec{
 			}
 			if !cfg.Lossless && reg.Has(toolGif2webp) {
 				targets = append(targets, filepath.Join(destDir, stem+".webp"))
+			}
+			if !cfg.Lossless && reg.Has(toolFfmpeg) {
+				if cfg.wantsGifMP4() {
+					targets = append(targets, filepath.Join(destDir, stem+".mp4"))
+				}
+				if cfg.wantsGifWebM() {
+					targets = append(targets, filepath.Join(destDir, stem+".webm"))
+				}
 			}
 			return targets
 		},
@@ -588,6 +599,94 @@ func commitPhotoOutputs(c photoCandidates, webpPath, webpPipe string, webpMetric
 	return outs
 }
 
+type gifInfo struct {
+	width       int
+	height      int
+	animated    bool
+	transparent bool
+}
+
+// inspectGIF decodes metadata and simulates 1-bit frame opacity across GIF
+// disposals so delta-compressed opaque animations and unused transparent
+// palette entries are not misclassified as transparent.
+func inspectGIF(path string) (gifInfo, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return gifInfo{}, false
+	}
+	defer f.Close()
+	cfg, err := gif.DecodeConfig(f)
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 64<<20 {
+		return gifInfo{}, false
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return gifInfo{}, false
+	}
+	g, err := gif.DecodeAll(f)
+	if err != nil {
+		return gifInfo{}, false
+	}
+	width, height := g.Config.Width, g.Config.Height
+	if (width <= 0 || height <= 0) && len(g.Image) > 0 {
+		b := g.Image[0].Bounds()
+		width, height = b.Max.X, b.Max.Y
+	}
+	animated := len(g.Image) > 1
+	if !animated || width < 2 || height < 2 {
+		return gifInfo{width: width, height: height, animated: animated}, true
+	}
+
+	canvas := image.Rect(0, 0, width, height)
+	opaque := make([]bool, width*height)
+	var saved []bool
+	for k, img := range g.Image {
+		if k > 0 && k-1 < len(g.Disposal) {
+			switch g.Disposal[k-1] {
+			case gif.DisposalBackground:
+				rect := g.Image[k-1].Bounds().Intersect(canvas)
+				for y := rect.Min.Y; y < rect.Max.Y; y++ {
+					row := opaque[y*width:]
+					for x := rect.Min.X; x < rect.Max.X; x++ {
+						row[x] = false
+					}
+				}
+			case gif.DisposalPrevious:
+				if saved != nil {
+					copy(opaque, saved)
+				} else {
+					clear(opaque)
+				}
+			}
+		}
+		if k < len(g.Disposal) && g.Disposal[k] == gif.DisposalPrevious {
+			if saved == nil {
+				saved = make([]bool, len(opaque))
+			}
+			copy(saved, opaque)
+		}
+		b := img.Bounds()
+		rect := b.Intersect(canvas)
+		for y := rect.Min.Y; y < rect.Max.Y; y++ {
+			row := opaque[y*width:]
+			pixRow := img.Pix[(y-b.Min.Y)*img.Stride:]
+			for x := rect.Min.X; x < rect.Max.X; x++ {
+				idx := int(pixRow[x-b.Min.X])
+				if idx < len(img.Palette) {
+					if _, _, _, a := img.Palette[idx].RGBA(); a == 0xffff {
+						row[x] = true
+					}
+				}
+			}
+		}
+		for _, op := range opaque {
+			if !op {
+				return gifInfo{width: width, height: height, animated: true, transparent: true}, true
+			}
+		}
+	}
+	return gifInfo{width: width, height: height, animated: true, transparent: false}, true
+}
+
 func handleGIF(task fileTask) []OutputItem {
 	var outs []OutputItem
 	if task.reg.Has(toolGifsicle) {
@@ -611,6 +710,69 @@ func handleGIF(task fileTask) []OutputItem {
 		out := filepath.Join(task.tmpDir, "anim.webp")
 		if runToFile(task.reg, out, toolGif2webp, "-mixed", "-quiet", task.workSrc, "-o", out) {
 			outs = append(outs, commitNew(out, filepath.Join(task.destDir, task.stem+".webp"), "webp", "gif2webp-mixed", task.bytesIn, 0))
+		}
+		if (task.cfg.wantsGifMP4() || task.cfg.wantsGifWebM()) && task.reg.Has(toolFfmpeg) {
+			outs = append(outs, encodeGIFVideo(task)...)
+		}
+	}
+	return outs
+}
+
+func encodeGIFVideo(task fileTask) []OutputItem {
+	info, ok := inspectGIF(task.workSrc)
+	if !ok || !info.animated || info.transparent || info.width < 2 || info.height < 2 {
+		return nil
+	}
+	baseArgs := []string{"-v", "error", "-y", "-i", task.workSrc, "-an", "-sn", "-dn"}
+	if info.width%2 != 0 || info.height%2 != 0 {
+		// Literal \, escapes the comma inside FFmpeg's filtergraph parser.
+		baseArgs = append(baseArgs, "-vf", `crop=iw-mod(iw\,2):ih-mod(ih\,2):0:0`)
+	}
+	threads := strconv.Itoa(task.threads)
+	var outs []OutputItem
+	var mp4Size int64
+	var hasMP4 bool
+
+	if task.cfg.wantsGifMP4() {
+		preset, pipe := "medium", "ffmpeg-h264-crf24"
+		if task.cfg.Max {
+			preset, pipe = "slow", "ffmpeg-h264-crf24-slow"
+		}
+		mp4Out := filepath.Join(task.tmpDir, "video.mp4")
+		args := append([]string(nil), baseArgs...)
+		args = append(args, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "24", "-preset", preset, "-fps_mode", "passthrough", "-movflags", "+faststart", "-threads", threads, mp4Out)
+		if runToFile(task.reg, mp4Out, toolFfmpeg, args...) {
+			if sz, ok := nonEmptySize(mp4Out); ok {
+				mp4Size, hasMP4 = sz, true
+				outs = append(outs, commitNew(mp4Out, filepath.Join(task.destDir, task.stem+".mp4"), "mp4", pipe, task.bytesIn, 0))
+			}
+		}
+	}
+
+	if task.cfg.wantsGifWebM() {
+		webmOut := filepath.Join(task.tmpDir, "video.webm")
+		vp9Base := append([]string(nil), baseArgs...)
+		cpuUsed, pipe := "2", "ffmpeg-vp9-crf32"
+		if task.cfg.Max {
+			cpuUsed, pipe = "1", "ffmpeg-vp9-crf32-2pass"
+		}
+		vp9Base = append(vp9Base, "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "32", "-pix_fmt", "yuv420p", "-row-mt", "1", "-cpu-used", cpuUsed, "-fps_mode", "passthrough", "-threads", threads)
+		var encoded bool
+		if task.cfg.Max {
+			passLog := filepath.Join(task.tmpDir, "vp9-2pass")
+			pass1 := append(append([]string(nil), vp9Base...), "-pass", "1", "-passlogfile", passLog, "-f", "null", os.DevNull)
+			if _, _, code, err := task.reg.Run(task.reg.Path(toolFfmpeg), pass1...); err == nil && code == 0 {
+				pass2 := append(append([]string(nil), vp9Base...), "-pass", "2", "-passlogfile", passLog, webmOut)
+				encoded = runToFile(task.reg, webmOut, toolFfmpeg, pass2...)
+			}
+		} else {
+			args := append(vp9Base, webmOut)
+			encoded = runToFile(task.reg, webmOut, toolFfmpeg, args...)
+		}
+		if encoded {
+			if item, ok := commitSecondaryVariant(webmOut, filepath.Join(task.destDir, task.stem+".webm"), "webm", pipe, task.bytesIn, mp4Size, hasMP4, statusSkippedLargerMP4, 0); ok {
+				outs = append(outs, item)
+			}
 		}
 	}
 	return outs
@@ -745,21 +907,25 @@ func commitNew(candPath, destPath, format, pipe string, bytesIn int64, metric fl
 	return commitSmaller(candPath, destPath, format, pipe, bytesIn, candSize, metric)
 }
 
-func commitAVIF(candPath, destPath, pipe string, bytesIn, webpSize int64, hasWebP bool, metric float64) (OutputItem, bool) {
-	aSize, ok := nonEmptySize(candPath)
+func commitSecondaryVariant(candPath, destPath, format, pipe string, bytesIn, baselineSize int64, hasBaseline bool, largerStatus string, metric float64) (OutputItem, bool) {
+	candSize, ok := nonEmptySize(candPath)
 	if !ok {
 		return OutputItem{}, false
 	}
-	if hasWebP && aSize >= webpSize {
+	if hasBaseline && candSize >= baselineSize {
 		return OutputItem{
 			Target:   destPath,
-			Format:   "avif",
+			Format:   format,
 			Pipeline: pipe,
 			BytesOut: 0,
-			Status:   statusSkippedLargerWebP,
+			Status:   largerStatus,
 		}, true
 	}
-	return commitNew(candPath, destPath, "avif", pipe, bytesIn, metric), true
+	return commitNew(candPath, destPath, format, pipe, bytesIn, metric), true
+}
+
+func commitAVIF(candPath, destPath, pipe string, bytesIn, webpSize int64, hasWebP bool, metric float64) (OutputItem, bool) {
+	return commitSecondaryVariant(candPath, destPath, "avif", pipe, bytesIn, webpSize, hasWebP, statusSkippedLargerWebP, metric)
 }
 
 func summarizeRun(mode string, workers, encThreads int, results []FileResult, missing []string, errOut io.Writer) Summary {

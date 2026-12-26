@@ -46,7 +46,7 @@ If `missing_core` is non-empty, or the task needs a missing optional tool, tell 
 - If a tool returns `"status": "unavailable"` with a `fallback` command, give that command to the user to run themselves.
 - Re-run `doctor` after installing, updating, uninstalling or updating this skill.
 
-For the 18-tool Catalogue, per-platform native/WASM/fallback matrix, `doctor` field enums (`source`, `cjpeg_suitability`) and `install`/`update`/`uninstall` edge cases, read [references/tools.md](references/tools.md).
+For the 19-tool Catalogue, per-platform native/WASM/fallback matrix, `doctor` field enums (`source`, `cjpeg_suitability`) and `install`/`update`/`uninstall` edge cases, read [references/tools.md](references/tools.md).
 
 ## 3. Run
 
@@ -61,6 +61,7 @@ Supported inputs: `.png`, `.jpg`/`.jpeg`, `.gif`, `.svg`, `.ico`. Directories ar
 | `-dry-run` | report planned actions without encoding or writing files |
 | `-gif-colors int` | gifsicle --colors palette cap for GIFs (0 keeps source palette, else 2..256) |
 | `-gif-lossy int` | gifsicle --lossy level for GIFs (0 disables lossy; higher is smaller and lower quality) (default 30) |
+| `-gif-video string` | convert opaque animated GIFs to video Variants via ffmpeg: mp4, webm, or both |
 | `-graphic` | treat PNGs as graphic (never photographic: no photo WebP or AVIF Variant; ignored with `-lossless`) |
 | `-in-place` | write outputs alongside source files and overwrite originals when smaller |
 | `-jobs int` | parallel file workers (0 = auto based on CPU cores) |
@@ -77,9 +78,10 @@ Pick the smallest Mode that fits:
 - default: fast presets, separate output directory;
 - `-max`: slower and smaller, for final assets;
 - `-perceptual`: measured quality floor (combines with `-max`, not `-lossless`);
-- `-lossless`: no lossy step (allows lossless Variants; combines with `-max`, not `-perceptual` or non-zero GIF flags);
+- `-lossless`: no lossy step (allows lossless Variants; combines with `-max`, not `-perceptual`, non-zero GIF flags or `-gif-video`);
 - `-photographic` / `-graphic`: force PNG classification (cannot be combined);
-- `-gif-lossy` / `-gif-colors`: prefer the animated WebP Variant for web delivery; for smaller `.gif` sweeps, see [references/tools.md](references/tools.md).
+- `-gif-lossy` / `-gif-colors`: prefer the animated WebP Variant for web delivery; for smaller `.gif` sweeps, see [references/tools.md](references/tools.md);
+- `-gif-video`: opt-in `.mp4` (H.264) and/or `.webm` (VP9) Variants for opaque animated GIFs via system `ffmpeg` (cannot combine with `-lossless`).
 
 ## Exit codes
 
@@ -96,7 +98,7 @@ Check in order (full JSON example, status definitions and field semantics: [refe
 1. On exit `1` or `2`, show stderr, every `items[].error`, and every output whose `status` starts with `error:`.
 2. `ok` is `true` only when no item or output errored.
 3. `bytes_out_total` equals the sum of `bytes_out` over outputs with status `optimised` or `skipped`.
-4. Output `status` is `optimised`, `skipped`, `skipped-larger-than-webp`, `dry-run`, or `error: <reason>`.
+4. Output `status` is `optimised`, `skipped`, `skipped-larger-than-webp`, `skipped-larger-than-mp4`, `dry-run`, or `error: <reason>`.
 5. `missing_tools` lists absent encoders affecting this run; other optional gaps appear only in `doctor`.
 6. `metric_tool` (when present) is `ssimulacra2` or `dssim`; omitted unless `-perceptual` recorded a non-zero metric.
 7. Confirm each written `target` exists and its byte size matches `bytes_out` (`stat -c %s`, `stat -f %z`, or PowerShell `(Get-Item <path>).Length`). Do not inspect pixels.

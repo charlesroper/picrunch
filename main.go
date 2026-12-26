@@ -31,7 +31,11 @@ type Config struct {
 	Graphic      bool
 	GifLossy     int
 	GifColors    int
+	GifVideo     string
 }
+
+func (c Config) wantsGifMP4() bool  { return c.GifVideo == "mp4" || c.GifVideo == "both" }
+func (c Config) wantsGifWebM() bool { return c.GifVideo == "webm" || c.GifVideo == "both" }
 
 type OutputItem struct {
 	Target   string  `json:"target"`
@@ -105,6 +109,14 @@ func main() {
 	})
 	if cfg.Lossless && ((gifLossySet && cfg.GifLossy > 0) || (gifColorsSet && cfg.GifColors > 0)) {
 		fmt.Fprintln(os.Stderr, "picrunch: -lossless cannot be combined with -gif-lossy or -gif-colors: -lossless guarantees no lossy encoding step runs")
+		os.Exit(1)
+	}
+	if cfg.GifVideo != "" && cfg.GifVideo != "mp4" && cfg.GifVideo != "webm" && cfg.GifVideo != "both" {
+		fmt.Fprintln(os.Stderr, "picrunch: -gif-video must be mp4, webm, or both")
+		os.Exit(1)
+	}
+	if cfg.Lossless && cfg.GifVideo != "" {
+		fmt.Fprintln(os.Stderr, "picrunch: -lossless cannot be combined with -gif-video: -lossless guarantees no lossy encoding step runs")
 		os.Exit(1)
 	}
 	if cfg.InPath == "" {
@@ -193,7 +205,7 @@ Outputs by input type (default fast mode):
                 (photographic PNGs where pngquant exits 99 take the photographic pipeline: lossless .png + photo .webp + .avif; -photographic forces it, -graphic forbids it)
   .jpg/.jpeg -> optimised .jpg (cjpeg -> ect -3) + photo .webp + photo .avif (dropped if > webp)
   .ico       -> pure-Go frame unpack/repack (optimises PNG frames; races BMP frames if icotool/magick present)
-  .gif/.svg  -> gifsicle (+ gif2webp) / svgo
+  .gif/.svg  -> gifsicle (+ gif2webp; optional -gif-video MP4/WebM via ffmpeg) / svgo
 
 Modes:
   default     fast perceptual presets, safe output to -out ./optimised
@@ -255,6 +267,7 @@ Exit codes:
 	flag.BoolVar(&cfg.Graphic, "graphic", false, "treat PNGs as graphic (never photographic: no photo WebP or AVIF Variant; ignored with -lossless)")
 	flag.IntVar(&cfg.GifLossy, "gif-lossy", 30, "gifsicle --lossy level for GIFs (0 disables lossy; higher is smaller and lower quality)")
 	flag.IntVar(&cfg.GifColors, "gif-colors", 0, "gifsicle --colors palette cap for GIFs (0 keeps source palette, else 2..256)")
+	flag.StringVar(&cfg.GifVideo, "gif-video", "", "convert opaque animated GIFs to video Variants via ffmpeg: mp4, webm, or both")
 	flag.Parse()
 	if flag.NArg() > 0 {
 		cfg.InPath = flag.Arg(0)

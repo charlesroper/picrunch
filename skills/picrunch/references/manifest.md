@@ -41,9 +41,10 @@ Read this file when:
 
 | Status | Meaning |
 | --- | --- |
-| `optimised` | Written to `target`; strictly smaller than the source (and for an AVIF Variant, smaller than the WebP Variant from the same source). |
+| `optimised` | Written to `target`; strictly smaller than the source (and for an AVIF Variant, smaller than the WebP Variant from the same source; for a WebM Variant, smaller than the MP4 Variant from the same source). |
 | `skipped` | Not improved. A skipped Variant has `bytes_out` `0` and no file is written. A skipped same-format Optimised output is copied unchanged in separate-output mode and left untouched with `-in-place`. |
 | `skipped-larger-than-webp` | AVIF Variant was not smaller than the WebP Variant from the same source; not written, `bytes_out` `0`. |
+| `skipped-larger-than-mp4` | WebM Variant was not smaller than the MP4 Variant from the same source; not written, `bytes_out` `0`. |
 | `dry-run` | Reported under `-dry-run` with no encoding or file writes. |
 | `error: <reason>` | Per-output failure. Sets `ok` to `false` and run exit code to `2`. |
 
@@ -51,5 +52,5 @@ Read this file when:
 
 - **`ok`**: `true` only when no `items[].error` and no output with status `error: <reason>` occurred.
 - **`bytes_out_total`**: sum of `bytes_out` over every output whose status is `optimised` or `skipped`.
-- **`missing_tools`**: lists absent encoders that affected this run — core tools, plus `cjxl` under `-lossless` and perceptual metric tools under `-perceptual` when absent. Other optional gaps appear only in `doctor`; mention them, but they do not fail the run.
+- **`missing_tools`**: lists absent encoders that affected this run — core tools, plus `cjxl` under `-lossless`, perceptual metric tools under `-perceptual` when absent, and `ffmpeg` under `-gif-video`. Other optional gaps appear only in `doctor`; mention them, but they do not fail the run.
 - **`metric_tool`**: `ssimulacra2` or `dssim`, naming the perceptual metric tool that scored the run. Omitted unless `-perceptual` recorded a non-zero metric.

@@ -33,14 +33,15 @@ const (
 	toolDssim         = "dssim"
 	toolIcotool       = "icotool"
 	toolMagick        = "magick"
+	toolFfmpeg        = "ffmpeg"
 )
 
-// catalogueOrder is the single 18-tool inventory order shared by tool
+// catalogueOrder is the single 19-tool inventory order shared by tool
 // discovery, doctor, install, update, and test fakes.
 var catalogueOrder = []string{
 	toolPngquant, toolOxipng, toolEct, toolCwebp, toolDwebp, toolAvifenc, toolAvifdec,
 	toolCjpeg, toolJpegtran, toolCjxl, toolVipsthumbnail, toolGifsicle, toolGif2webp,
-	toolSvgo, toolSsimulacra2, toolDssim, toolIcotool, toolMagick,
+	toolSvgo, toolSsimulacra2, toolDssim, toolIcotool, toolMagick, toolFfmpeg,
 }
 
 var coreTools = []string{
@@ -272,7 +273,8 @@ func (r *toolRegistry) LocalBin() string {
 }
 
 // MissingFor reports missing core tools plus Mode-specific optional tools
-// (cjxl under -lossless; ssimulacra2/dssim when both are absent under -perceptual).
+// (cjxl under -lossless; ssimulacra2/dssim when both are absent under -perceptual;
+// ffmpeg under -gif-video).
 func (r *toolRegistry) MissingFor(cfg Config) []string {
 	missing := append([]string(nil), r.missingCore...)
 	if cfg.Lossless && !r.Has(toolCjxl) {
@@ -280,6 +282,9 @@ func (r *toolRegistry) MissingFor(cfg Config) []string {
 	}
 	if cfg.Perceptual && !r.Has(toolSsimulacra2) && !r.Has(toolDssim) {
 		missing = append(missing, toolSsimulacra2, toolDssim)
+	}
+	if cfg.GifVideo != "" && !r.Has(toolFfmpeg) {
+		missing = append(missing, toolFfmpeg)
 	}
 	return missing
 }

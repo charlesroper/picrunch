@@ -867,7 +867,7 @@ func TestInstallNoArgumentsWholeCatalogue(t *testing.T) {
 	want := []string{
 		"pngquant", "oxipng", "ect", "cwebp", "dwebp", "avifenc", "avifdec",
 		"cjpeg", "jpegtran", "cjxl", "vipsthumbnail", "gifsicle", "gif2webp",
-		"svgo", "ssimulacra2", "dssim", "icotool", "magick",
+		"svgo", "ssimulacra2", "dssim", "icotool", "magick", "ffmpeg",
 	}
 	if len(rep.Tools) != len(want) {
 		t.Fatalf("got %d outcomes, want %d (%+v)", len(rep.Tools), len(want), rep.Tools)
@@ -885,6 +885,9 @@ func TestInstallNoArgumentsWholeCatalogue(t *testing.T) {
 		if o := findOutcome(t, rep, name); o.Status != "installed" {
 			t.Fatalf("%s outcome=%+v, want installed", name, o)
 		}
+	}
+	if o := findOutcome(t, rep, "ffmpeg"); o.Status != "unavailable" || !strings.Contains(o.Fallback, "ffmpeg") {
+		t.Fatalf("ffmpeg outcome=%+v, want unavailable with ffmpeg fallback", o)
 	}
 	if runtime.GOOS == "linux" {
 		if o := findOutcome(t, rep, "ect"); o.Status != "unavailable" || !strings.Contains(o.Fallback, "cmake") {

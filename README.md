@@ -34,7 +34,7 @@ Run `picrunch` on an image or folder to shrink existing images and create smalle
 | --- | --- | --- | --- |
 | PNG | Colour-reduced and compressed `.png` (lossless only for photographic PNGs) | `.webp`, plus `.avif` for photographic PNGs | Lossless `.png` and lossless `.webp` |
 | JPEG | Smaller `.jpg` (lossless fallback if MozJPEG is not installed) | `.webp` and `.avif` | Lossless `.jpg` and lossless `.jxl` |
-| GIF | Optimised `.gif` | Animated `.webp` | Lossless `.gif` |
+| GIF | Optimised `.gif` | Animated `.webp` (optional `.mp4` / `.webm` via `-gif-video`) | Lossless `.gif` |
 | ICO | Repacked `.ico` with each embedded image optimised | None | Repacked `.ico` |
 | SVG | Optimised `.svg` (requires `svgo`) | None | Optimised `.svg` |
 
@@ -208,6 +208,7 @@ Pick the **Mode** that fits your goal:
 - `-graphic`: treat PNGs as flat graphics such as icons or diagrams (skips photo `.webp` and `.avif` Variants; ignored with `-lossless`). Cannot combine with `-photographic`.
 - `-gif-lossy int`: set GIF lossy compression via `gifsicle --lossy` (default `30`; higher is smaller with lower quality; `0` disables it). Non-zero values cannot combine with `-lossless`.
 - `-gif-colors int`: limit GIF colour count (`0` keeps the original palette; otherwise `2` to `256`). Non-zero values cannot combine with `-lossless`.
+- `-gif-video string`: opt-in `.mp4` (H.264) and/or `.webm` (VP9) Variants for opaque animated GIFs via system `ffmpeg` (`mp4`, `webm` or `both`). Cannot combine with `-lossless`. Video files require `<video autoplay loop muted playsinline>` instead of `<img>` in Chrome and Firefox; single-frame and transparent GIFs are skipped, and odd dimensions are cropped by 1px. Under `both`, WebM is skipped when not smaller than MP4.
 - `-jobs int`: set how many images process in parallel (`0` picks automatically from CPU cores).
 - Visual quality tools: `-perceptual` scores images with `ssimulacra2` (higher is better, default `82`) when installed, or `dssim` (lower is better, default `0.005`) otherwise. Under `dssim`, any `-target` of `1` or more falls back to `0.005`; pass a value below `1` for a custom limit. Runs that record a score set `metric_tool` in the Manifest.
 
@@ -286,10 +287,10 @@ Run `picrunch install` to fetch every available native binary or `.wasm` fallbac
 ### Automatic and manual installs
 
 - **Automatic (`picrunch install`):** installs 12 core tools (`pngquant`, `oxipng`, `cwebp`, `dwebp`, `gif2webp`, `avifenc`, `avifdec`, `cjpeg`, `jpegtran`, `gifsicle`, `dssim` and `icotool`). It also installs `ect` on macOS and Windows, `cjxl` and `ssimulacra2` on Linux, and `vipsthumbnail` on Windows.
-- **Manual or optional:** `svgo` (for SVG), `magick` (optional ICO fallback), and a few platform-specific packages without an automatic download. For those tools, `picrunch install` reports `unavailable` and prints the command for you to run.
+- **Manual or optional:** `svgo` (for SVG), `magick` (optional ICO fallback), `ffmpeg` (optional GIF-to-video under `-gif-video`), and a few platform-specific packages without an automatic download. For those tools, `picrunch install` reports `unavailable` and prints the command for you to run.
 
 <details>
-<summary>All 18 encoder tools (roles and install commands)</summary>
+<summary>All 19 encoder tools (roles and install commands)</summary>
 
 | Tool | Role | Install |
 | --- | --- | --- |
@@ -311,6 +312,7 @@ Run `picrunch install` to fetch every available native binary or `.wasm` fallbac
 | `dssim` | Fallback visual quality scorer (for `-perceptual`; AGPLv3) | Automatic (native or WASM) |
 | `icotool` | Extracts BMP images embedded inside `.ico` files | Automatic (WASM) |
 | `magick` | Optional fallback when `icotool` cannot extract an ICO image | `sudo apt install imagemagick` (Linux); `brew install imagemagick` (macOS); `scoop install imagemagick` or `winget install ImageMagick.ImageMagick.Q16` (Windows) |
+| `ffmpeg` | Optional animated GIF to MP4 / WebM converter under `-gif-video` | `sudo apt install ffmpeg` (Linux); `brew install ffmpeg` (macOS); `scoop install ffmpeg` or `winget install Gyan.FFmpeg` (Windows) |
 
 \* Source builds:
 

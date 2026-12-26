@@ -81,6 +81,15 @@ func main() {
 			name := strings.TrimSuffix(filepath.Base(in), filepath.Ext(in)) + ".png"
 			writeSized(filepath.Join(dir, name), in, sizeFor(res, in, ".png"))
 		}
+	case "ffmpeg":
+		// 2-pass VP9 pass 1 writes to -f null <devnull>; skip file output.
+		if flagValue(args, "-f") == "null" {
+			return
+		}
+		if out != "" {
+			in := inputPath(args)
+			writeSized(out, in, sizeFor(res, in, extOf(out)))
+		}
 	default:
 		if out != "" {
 			in := inputPath(args)
@@ -196,6 +205,13 @@ func header(ext string, size int64) []byte {
 		return []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`)
 	case ".gif":
 		return []byte("GIF89a")
+	case ".mp4":
+		b := make([]byte, 12)
+		binary.BigEndian.PutUint32(b, 12)
+		copy(b[4:], "ftypisom")
+		return b
+	case ".webm":
+		return []byte{0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0}
 	default:
 		return []byte("fake")
 	}
@@ -238,7 +254,7 @@ func outputPath(tool string, args []string) string {
 		return flagValue(args, "-o")
 	case "cjpeg", "jpegtran":
 		return flagValue(args, "-outfile")
-	case "avifenc", "avifdec", "magick", "ect", "cjxl", "ssimulacra2", "dssim":
+	case "avifenc", "avifdec", "magick", "ect", "cjxl", "ssimulacra2", "dssim", "ffmpeg":
 		// Encoders: last argument is the output. Metric tools write
 		// nothing; by_output keys on the decoded candidate (also last).
 		return lastArg(args)

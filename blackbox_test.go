@@ -12,6 +12,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"math"
@@ -2331,6 +2334,554 @@ func TestBlackBoxGifFlags(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBlackBoxGifVideoFlagValidation(t *testing.T) {
+	t.Parallel()
+	writeGIF := func(h *harness) string {
+		src := filepath.Join(h.work, "anim.gif")
+		data := make([]byte, 1000)
+		copy(data, "GIF89a")
+		if err := os.WriteFile(src, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h.setFake("gifsicle", fakeCfg{fakeResult: fakeResult{Size: int64p(400)}})
+		h.setFake("gif2webp", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}})
+		return src
+	}
+
+	errCases := []struct {
+		name  string
+		flags []string
+		want  string
+	}{
+		{"invalid value", []string{"-gif-video=avi"}, "-gif-video"},
+		{"lossless with mp4", []string{"-lossless", "-gif-video=mp4"}, "cannot be combined"},
+		{"lossless with webm", []string{"-lossless", "-gif-video=webm"}, "cannot be combined"},
+		{"lossless with both", []string{"-lossless", "-gif-video=both"}, "cannot be combined"},
+	}
+	for _, tc := range errCases {
+		t.Run("error/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			src := writeGIF(h)
+			_, stderr, code := h.run(append(tc.flags, src)...)
+			if code != 1 {
+				t.Fatalf("exit=%d, want 1; stderr=%q", code, stderr)
+			}
+			if !strings.Contains(stderr, tc.want) {
+				t.Fatalf("stderr=%q, want substring %q", stderr, tc.want)
+			}
+		})
+	}
+
+	t.Run("missing ffmpeg continues and reports missing_tools", func(t *testing.T) {
+		t.Parallel()
+		var tools []string
+		for _, name := range allToolNames() {
+			if name != "ffmpeg" {
+				tools = append(tools, name)
+			}
+		}
+		h := newHarness(t, tools...)
+		src := writeGIF(h)
+		sum := h.runOK("-gif-video=both", src)
+		foundMissing := false
+		for _, m := range sum.MissingNote {
+			if m == "ffmpeg" {
+				foundMissing = true
+				break
+			}
+		}
+		if !foundMissing {
+			t.Fatalf("missing_tools=%v, want ffmpeg", sum.MissingNote)
+		}
+		if gifOut := findOutput(t, sum, "gif"); gifOut.Status != "optimised" {
+			t.Fatalf("gif output=%+v, want optimised", gifOut)
+		}
+		if webpOut := findOutput(t, sum, "webp"); webpOut.Status != "optimised" {
+			t.Fatalf("webp output=%+v, want optimised", webpOut)
+		}
+	})
+}
+
+func writeTestGIF(t *testing.T, path string, width, height, frames int, transparent, unusedAlpha, deltaOpaque bool, padTo int) int64 {
+	t.Helper()
+	red := color.RGBA{R: 255, A: 255}
+	blue := color.RGBA{B: 255, A: 255}
+	trans := color.RGBA{}
+	fill := func(pal color.Palette, idx uint8) *image.Paletted {
+		img := image.NewPaletted(image.Rect(0, 0, width, height), pal)
+		for i := range img.Pix {
+			img.Pix[i] = idx
+		}
+		return img
+	}
+	g := &gif.GIF{Config: image.Config{Width: width, Height: height}}
+	for i := 0; i < frames; i++ {
+		var img *image.Paletted
+		switch {
+		case transparent && i == 0:
+			img = fill(color.Palette{trans, red}, 1)
+			img.SetColorIndex(0, 0, 0)
+		case deltaOpaque && i > 0:
+			img = fill(color.Palette{trans, blue}, 0)
+			img.SetColorIndex(0, 0, 1)
+		case unusedAlpha:
+			img = fill(color.Palette{trans, red, blue}, uint8(1+(i%2)))
+		default:
+			img = fill(color.Palette{red, blue}, uint8(i%2))
+		}
+		g.Image = append(g.Image, img)
+		g.Delay = append(g.Delay, 10)
+		g.Disposal = append(g.Disposal, gif.DisposalNone)
+	}
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, g); err != nil {
+		t.Fatalf("encode gif %s: %v", path, err)
+	}
+	if buf.Len() < padTo {
+		// Pad inside a GIF comment extension before the 0x3b trailer so the file remains valid.
+		raw := buf.Bytes()
+		if len(raw) > 0 && raw[len(raw)-1] == 0x3b {
+			rem := padTo - len(raw)
+			padded := append([]byte(nil), raw[:len(raw)-1]...)
+			if rem >= 3 {
+				padded = append(padded, 0x21, 0xfe)
+				rem -= 2
+				for rem > 1 {
+					chunk := min(rem-1, 255)
+					padded = append(padded, byte(chunk))
+					padded = append(padded, make([]byte, chunk)...)
+					rem -= chunk + 1
+				}
+				padded = append(padded, 0x00)
+			}
+			padded = append(padded, 0x3b)
+			raw = padded
+		}
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return int64(len(raw))
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return int64(buf.Len())
+}
+
+func TestBlackBoxGifVideo(t *testing.T) {
+	t.Parallel()
+
+	ffmpegLines := func(t *testing.T, h *harness) []string {
+		t.Helper()
+		var out []string
+		for _, line := range strings.Split(fakeLog(t, h), "\n") {
+			if strings.HasPrefix(line, "ffmpeg\t") {
+				out = append(out, line)
+			}
+		}
+		return out
+	}
+
+	assertHasOutput := func(t *testing.T, sum Summary, format string) OutputItem {
+		t.Helper()
+		return findOutput(t, sum, format)
+	}
+	assertNoOutput := func(t *testing.T, sum Summary, format string) {
+		t.Helper()
+		for _, item := range sum.Items {
+			for _, o := range item.Outputs {
+				if o.Format == format {
+					t.Fatalf("unexpected %s output: %+v", format, o)
+				}
+			}
+		}
+	}
+
+	t.Run("default modes and flags", func(t *testing.T) {
+		t.Parallel()
+		for _, mode := range []string{"mp4", "webm", "both"} {
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				h := newHarness(t)
+				src := filepath.Join(h.work, "anim.gif")
+				srcSize := writeTestGIF(t, src, 12, 8, 2, false, false, false, 1000)
+				h.setFake("gifsicle", fakeCfg{fakeResult: fakeResult{Size: int64p(800)}})
+				h.setFake("gif2webp", fakeCfg{fakeResult: fakeResult{Size: int64p(700)}})
+				h.setFake("ffmpeg", fakeCfg{
+					ByOutput: map[string]fakeResult{
+						"video.mp4":  {Size: int64p(400)},
+						"video.webm": {Size: int64p(300)},
+					},
+				})
+				sum := h.runOK("-gif-video="+mode, src)
+				lines := ffmpegLines(t, h)
+				if mode == "mp4" || mode == "both" {
+					mp4 := assertHasOutput(t, sum, "mp4")
+					if mp4.Status != "optimised" || mp4.Pipeline != "ffmpeg-h264-crf24" || mp4.BytesOut != 400 {
+						t.Fatalf("mp4=%+v", mp4)
+					}
+					if mp4.SavedPct != savedPct(srcSize, 400) {
+						t.Fatalf("mp4 saved_pct=%v, want %v", mp4.SavedPct, savedPct(srcSize, 400))
+					}
+					assertFileSize(t, mp4.Target, 400)
+				} else {
+					assertNoOutput(t, sum, "mp4")
+				}
+				if mode == "webm" || mode == "both" {
+					webm := assertHasOutput(t, sum, "webm")
+					if webm.Status != "optimised" || webm.Pipeline != "ffmpeg-vp9-crf32" || webm.BytesOut != 300 {
+						t.Fatalf("webm=%+v", webm)
+					}
+					assertFileSize(t, webm.Target, 300)
+				} else {
+					assertNoOutput(t, sum, "webm")
+				}
+				assertTotalIsSum(t, sum)
+				joined := strings.Join(lines, "\n")
+				for _, want := range []string{"-v\terror\t-y\t-i\t", "-an\t-sn\t-dn", "-fps_mode\tpassthrough", "-threads\t"} {
+					if !strings.Contains(joined, want) {
+						t.Fatalf("ffmpeg log missing %q:\n%s", want, joined)
+					}
+				}
+				if strings.Contains(joined, "\t-vf\t") {
+					t.Fatalf("even-dimension GIF must not pass -vf:\n%s", joined)
+				}
+				if mode == "mp4" || mode == "both" {
+					for _, want := range []string{"-c:v\tlibx264", "-pix_fmt\tyuv420p", "-crf\t24", "-preset\tmedium", "-movflags\t+faststart"} {
+						if !strings.Contains(joined, want) {
+							t.Fatalf("mp4 ffmpeg log missing %q:\n%s", want, joined)
+						}
+					}
+				}
+				if mode == "webm" || mode == "both" {
+					for _, want := range []string{"-c:v\tlibvpx-vp9", "-b:v\t0", "-crf\t32", "-pix_fmt\tyuv420p", "-row-mt\t1", "-cpu-used\t2"} {
+						if !strings.Contains(joined, want) {
+							t.Fatalf("webm ffmpeg log missing %q:\n%s", want, joined)
+						}
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("strictly smaller skip when candidate >= source", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		src := filepath.Join(h.work, "anim.gif")
+		srcSize := writeTestGIF(t, src, 12, 8, 2, false, false, false, 1000)
+		h.setFake("gifsicle", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+		h.setFake("gif2webp", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+		h.setFake("ffmpeg", fakeCfg{
+			ByOutput: map[string]fakeResult{
+				"video.mp4":  {Size: int64p(srcSize)},
+				"video.webm": {Size: int64p(srcSize + 50)},
+			},
+		})
+		sum := h.runOK("-gif-video=both", src)
+		mp4 := assertHasOutput(t, sum, "mp4")
+		if mp4.Status != "skipped" || mp4.BytesOut != 0 {
+			t.Fatalf("mp4=%+v, want skipped/0", mp4)
+		}
+		assertAbsent(t, mp4.Target)
+		webm := assertHasOutput(t, sum, "webm")
+		if webm.Status != "skipped-larger-than-mp4" || webm.BytesOut != 0 {
+			t.Fatalf("webm=%+v, want skipped-larger-than-mp4/0", webm)
+		}
+		assertAbsent(t, webm.Target)
+		assertTotalIsSum(t, sum)
+	})
+
+	t.Run("both WebM vs MP4 commit rules", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name      string
+			mp4Size   int64
+			mp4Exit   int
+			webmSize  int64
+			wantMP4   string
+			wantWebM  string
+			wantWebMB int64
+			wantNoMP4 bool
+		}{
+			{"webm smaller than mp4", 500, 0, 300, "optimised", "optimised", 300, false},
+			{"webm equal to mp4", 400, 0, 400, "optimised", "skipped-larger-than-mp4", 0, false},
+			{"webm larger than mp4", 350, 0, 450, "optimised", "skipped-larger-than-mp4", 0, false},
+			{"mp4 fails webm evaluated against source", 0, 1, 600, "", "optimised", 600, true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				h := newHarness(t)
+				src := filepath.Join(h.work, "anim.gif")
+				writeTestGIF(t, src, 12, 8, 2, false, false, false, 1000)
+				h.setFake("gifsicle", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+				h.setFake("gif2webp", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+				mp4Res := fakeResult{Size: int64p(tc.mp4Size)}
+				if tc.mp4Exit != 0 {
+					mp4Res = fakeResult{Exit: intp(tc.mp4Exit)}
+				}
+				h.setFake("ffmpeg", fakeCfg{
+					ByOutput: map[string]fakeResult{
+						"video.mp4":  mp4Res,
+						"video.webm": {Size: int64p(tc.webmSize)},
+					},
+				})
+				sum := h.runOK("-gif-video=both", src)
+				if tc.wantNoMP4 {
+					assertNoOutput(t, sum, "mp4")
+				} else {
+					mp4 := assertHasOutput(t, sum, "mp4")
+					if mp4.Status != tc.wantMP4 {
+						t.Fatalf("mp4=%+v, want %s", mp4, tc.wantMP4)
+					}
+				}
+				webm := assertHasOutput(t, sum, "webm")
+				if webm.Status != tc.wantWebM || webm.BytesOut != tc.wantWebMB {
+					t.Fatalf("webm=%+v, want %s/%d", webm, tc.wantWebM, tc.wantWebMB)
+				}
+				if tc.wantWebM == "optimised" {
+					assertFileSize(t, webm.Target, tc.wantWebMB)
+				} else {
+					assertAbsent(t, webm.Target)
+				}
+				assertTotalIsSum(t, sum)
+			})
+		}
+	})
+
+	t.Run("max mode uses slow x264 and 2-pass VP9", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		src := filepath.Join(h.work, "anim.gif")
+		writeTestGIF(t, src, 12, 8, 2, false, false, false, 1000)
+		h.setFake("gifsicle", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+		h.setFake("gif2webp", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+		h.setFake("ffmpeg", fakeCfg{
+			ByOutput: map[string]fakeResult{
+				"video.mp4":  {Size: int64p(400)},
+				"video.webm": {Size: int64p(300)},
+			},
+		})
+		sum := h.runOK("-max", "-gif-video=both", src)
+		mp4 := assertHasOutput(t, sum, "mp4")
+		if mp4.Pipeline != "ffmpeg-h264-crf24-slow" {
+			t.Fatalf("mp4 pipeline=%q", mp4.Pipeline)
+		}
+		webm := assertHasOutput(t, sum, "webm")
+		if webm.Pipeline != "ffmpeg-vp9-crf32-2pass" {
+			t.Fatalf("webm pipeline=%q", webm.Pipeline)
+		}
+		lines := ffmpegLines(t, h)
+		if len(lines) != 3 {
+			t.Fatalf("got %d ffmpeg calls, want 3 (mp4 + vp9 pass1 + vp9 pass2):\n%s", len(lines), strings.Join(lines, "\n"))
+		}
+		if !strings.Contains(lines[0], "-preset\tslow") {
+			t.Fatalf("mp4 missing -preset slow: %s", lines[0])
+		}
+		if !strings.Contains(lines[1], "-pass\t1\t-passlogfile\t") || !strings.Contains(lines[1], "-f\tnull\t"+os.DevNull) || !strings.Contains(lines[1], "-cpu-used\t1") {
+			t.Fatalf("vp9 pass1 bad args: %s", lines[1])
+		}
+		if !strings.Contains(lines[2], "-pass\t2\t-passlogfile\t") || !strings.Contains(lines[2], "-cpu-used\t1") {
+			t.Fatalf("vp9 pass2 bad args: %s", lines[2])
+		}
+		// Ensure passlogfile lives inside the staging dir beside destination.
+		outDir := filepath.Join(h.work, "optimised")
+		if !strings.Contains(lines[1], filepath.Join(outDir, ".picrunch-")) {
+			t.Fatalf("vp9 passlogfile not in staging dir %s: %s", outDir, lines[1])
+		}
+	})
+
+	t.Run("max mode VP9 pass 1 failure skips pass 2", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		src := filepath.Join(h.work, "anim.gif")
+		writeTestGIF(t, src, 12, 8, 2, false, false, false, 1000)
+		h.setFake("gifsicle", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+		h.setFake("gif2webp", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+		h.setFake("ffmpeg", fakeCfg{
+			ByOutput: map[string]fakeResult{
+				"video.mp4":               {Size: int64p(400)},
+				filepath.Base(os.DevNull): {Exit: intp(1)},
+				"video.webm":              {Size: int64p(300)},
+			},
+		})
+		sum := h.runOK("-max", "-gif-video=both", src)
+		mp4 := assertHasOutput(t, sum, "mp4")
+		if mp4.Status != "optimised" {
+			t.Fatalf("mp4=%+v, want optimised", mp4)
+		}
+		assertNoOutput(t, sum, "webm")
+		if lines := ffmpegLines(t, h); len(lines) != 2 {
+			t.Fatalf("got %d ffmpeg calls, want 2 (mp4 + failed pass1):\n%s", len(lines), strings.Join(lines, "\n"))
+		}
+	})
+
+	t.Run("preflight skips and opaque edge cases", func(t *testing.T) {
+		t.Parallel()
+		skipCases := []struct {
+			name   string
+			create func(p string)
+		}{
+			{"single frame", func(p string) { writeTestGIF(t, p, 12, 8, 1, false, false, false, 1000) }},
+			{"transparent", func(p string) { writeTestGIF(t, p, 12, 8, 2, true, false, false, 1000) }},
+			{"1x1 animated", func(p string) { writeTestGIF(t, p, 1, 1, 2, false, false, false, 200) }},
+			{"corrupt", func(p string) {
+				if err := os.WriteFile(p, []byte("not a gif"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		}
+		for _, tc := range skipCases {
+			t.Run("skip/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				h := newHarness(t)
+				src := filepath.Join(h.work, "anim.gif")
+				tc.create(src)
+				h.setFake("gifsicle", fakeCfg{fakeResult: fakeResult{Size: int64p(100)}})
+				h.setFake("gif2webp", fakeCfg{fakeResult: fakeResult{Size: int64p(100)}})
+				sum := h.runOK("-gif-video=both", src)
+				assertNoOutput(t, sum, "mp4")
+				assertNoOutput(t, sum, "webm")
+				if lines := ffmpegLines(t, h); len(lines) != 0 {
+					t.Fatalf("expected 0 ffmpeg calls, got:\n%s", strings.Join(lines, "\n"))
+				}
+			})
+		}
+
+		for _, tc := range []struct {
+			name        string
+			unusedAlpha bool
+			deltaOpaque bool
+		}{
+			{"unused transparent palette entry", true, false},
+			{"delta-compressed opaque", false, true},
+		} {
+			t.Run("encode/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				h := newHarness(t)
+				src := filepath.Join(h.work, "anim.gif")
+				writeTestGIF(t, src, 12, 8, 2, false, tc.unusedAlpha, tc.deltaOpaque, 1000)
+				h.setFake("gifsicle", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+				h.setFake("gif2webp", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+				h.setFake("ffmpeg", fakeCfg{
+					ByOutput: map[string]fakeResult{
+						"video.mp4":  {Size: int64p(400)},
+						"video.webm": {Size: int64p(300)},
+					},
+				})
+				sum := h.runOK("-gif-video=both", src)
+				if mp4 := assertHasOutput(t, sum, "mp4"); mp4.Status != "optimised" {
+					t.Fatalf("mp4=%+v", mp4)
+				}
+				if webm := assertHasOutput(t, sum, "webm"); webm.Status != "optimised" {
+					t.Fatalf("webm=%+v", webm)
+				}
+			})
+		}
+	})
+
+	t.Run("odd dimensions crop consistently on MP4 and WebM", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		src := filepath.Join(h.work, "odd.gif")
+		writeTestGIF(t, src, 11, 7, 2, false, false, false, 1000)
+		h.setFake("gifsicle", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+		h.setFake("gif2webp", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+		h.setFake("ffmpeg", fakeCfg{
+			ByOutput: map[string]fakeResult{
+				"video.mp4":  {Size: int64p(400)},
+				"video.webm": {Size: int64p(300)},
+			},
+		})
+		h.runOK("-gif-video=both", src)
+		lines := ffmpegLines(t, h)
+		if len(lines) != 2 {
+			t.Fatalf("got %d ffmpeg calls, want 2", len(lines))
+		}
+		const wantCrop = "-vf\t" + `crop=iw-mod(iw\,2):ih-mod(ih\,2):0:0`
+		for i, line := range lines {
+			if !strings.Contains(line, wantCrop) {
+				t.Fatalf("ffmpeg call %d missing %q:\n%s", i, wantCrop, line)
+			}
+		}
+	})
+
+	t.Run("default without gif-video never invokes ffmpeg", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		src := filepath.Join(h.work, "anim.gif")
+		writeTestGIF(t, src, 12, 8, 2, false, false, false, 1000)
+		h.setFake("gifsicle", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+		h.setFake("gif2webp", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}})
+		sum := h.runOK(src)
+		assertNoOutput(t, sum, "mp4")
+		assertNoOutput(t, sum, "webm")
+		if lines := ffmpegLines(t, h); len(lines) != 0 {
+			t.Fatalf("expected 0 ffmpeg calls, got:\n%s", strings.Join(lines, "\n"))
+		}
+	})
+
+	t.Run("collision preflight catches mp4 and webm targets", func(t *testing.T) {
+		t.Parallel()
+		for _, dryRun := range []bool{false, true} {
+			name := "normal"
+			args := []string{"-gif-video=both", "."}
+			if dryRun {
+				name = "dry-run"
+				args = []string{"-dry-run", "-gif-video=both", "."}
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				// Install only ffmpeg so .mp4/.webm targets (not .gif/.webp) prove collision detection.
+				h := newHarness(t, "ffmpeg")
+				writeTestGIF(t, filepath.Join(h.work, "anim.gif"), 12, 8, 2, false, false, false, 1000)
+				writeTestGIF(t, filepath.Join(h.work, "ANIM.GIF"), 12, 8, 2, false, false, false, 1000)
+				stdout, stderr, code := h.run(args...)
+				if code != 2 {
+					t.Fatalf("exit=%d, want 2 (stdout=%s stderr=%q)", code, stdout, stderr)
+				}
+				var sum Summary
+				if err := json.Unmarshal(stdout, &sum); err != nil {
+					t.Fatalf("manifest: %v\nstdout=%s", err, stdout)
+				}
+				if sum.OK || len(sum.Items) != 2 {
+					t.Fatalf("summary=%+v, want ok=false and 2 items", sum)
+				}
+				for _, item := range sum.Items {
+					if !strings.Contains(item.Error, "output collision:") || !strings.Contains(item.Error, ".mp4") {
+						t.Fatalf("item %s error=%q, want output collision naming .mp4", item.Source, item.Error)
+					}
+				}
+				assertAbsent(t, filepath.Join(h.work, "optimised", "anim.mp4"))
+				assertAbsent(t, filepath.Join(h.work, "optimised", "anim.webm"))
+				if lines := ffmpegLines(t, h); len(lines) != 0 {
+					t.Fatalf("expected 0 ffmpeg calls on collision, got:\n%s", strings.Join(lines, "\n"))
+				}
+			})
+		}
+		t.Run("webm-only", func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, "ffmpeg")
+			writeTestGIF(t, filepath.Join(h.work, "anim.gif"), 12, 8, 2, false, false, false, 1000)
+			writeTestGIF(t, filepath.Join(h.work, "ANIM.GIF"), 12, 8, 2, false, false, false, 1000)
+			stdout, stderr, code := h.run("-gif-video=webm", ".")
+			if code != 2 {
+				t.Fatalf("exit=%d, want 2 (stdout=%s stderr=%q)", code, stdout, stderr)
+			}
+			var sum Summary
+			if err := json.Unmarshal(stdout, &sum); err != nil {
+				t.Fatalf("manifest: %v\nstdout=%s", err, stdout)
+			}
+			for _, item := range sum.Items {
+				if !strings.Contains(item.Error, "output collision:") || !strings.Contains(item.Error, ".webm") {
+					t.Fatalf("item %s error=%q, want output collision naming .webm", item.Source, item.Error)
+				}
+			}
+		})
+	})
 }
 
 // TestBlackBoxAVIFVariantCommitRules: AVIF commits only when strictly

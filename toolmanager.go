@@ -283,6 +283,13 @@ var catalogue = map[string]catalogueEntry{
 			"windows": "scoop install imagemagick (or: winget install ImageMagick.ImageMagick.Q16)",
 		},
 	},
+	"ffmpeg": {
+		fallback: map[string]string{
+			"linux":   "sudo apt install ffmpeg",
+			"darwin":  "brew install ffmpeg",
+			"windows": "scoop install ffmpeg (or: winget install Gyan.FFmpeg)",
+		},
+	},
 }
 
 type githubAsset struct {

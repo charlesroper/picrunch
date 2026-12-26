@@ -7,7 +7,7 @@ Read this file when:
 - checking which Catalogue tools have native prebuilts, WASM fallbacks or manual commands on a platform, or
 - tuning `.gif` size beyond the default preset.
 
-## 18-tool Catalogue
+## 19-tool Catalogue
 
 | Tool | Used for |
 | --- | --- |
@@ -29,6 +29,7 @@ Read this file when:
 | `dssim` | fallback perceptual metric |
 | `icotool` | ICO BMP frame extraction |
 | `magick` | ICO BMP frame extraction fallback when `icotool` cannot extract a frame |
+| `ffmpeg` | opt-in animated GIF to MP4 / WebM Variants under `-gif-video` |
 
 ## Per-platform matrix (native, WASM and fallback)
 
@@ -54,6 +55,7 @@ Legend: **native** = official prebuilt downloaded by `picrunch install`; **WASM*
 | `dssim` | native | WASM | native | native | native |
 | `icotool` | WASM | WASM | WASM | WASM | WASM |
 | `magick` | `sudo apt install imagemagick` | `sudo apt install imagemagick` | `brew install imagemagick` | `brew install imagemagick` | `scoop install imagemagick` (or `winget install ImageMagick.ImageMagick.Q16`) |
+| `ffmpeg` | `sudo apt install ffmpeg` | `sudo apt install ffmpeg` | `brew install ffmpeg` | `brew install ffmpeg` | `scoop install ffmpeg` (or `winget install Gyan.FFmpeg`) |
 
 \* Source-build instructions (for the user to run, never the agent):
 
