@@ -1,6 +1,8 @@
 # Project writing policy
 
-Project-level layer above the global writing policy (`/root/.config/agent/writing-policy.md`). Apply to every user-facing doc edit in this repo (`README.md`, `CONTRIBUTING.md`, release notes and guides). `SKILL.md` and `docs/agents/` remain routed to `writing-for-agents`.
+**Extends — does not replace — `/root/.config/agent/writing-policy.md`.** Follow every rule in the global writing policy (section routing across `writing-well`, `ste-80` and `writing-for-agents`, the Stage 2 `style-guardian` sub-editor gate with `lookup.py`, and its readiness checks), then apply the picrunch-specific additions below. Only where a specific rule here conflicts with the global default does this file override it.
+
+Applies to user-facing docs in this repo (`README.md`, `CONTRIBUTING.md`, release notes and guides). `SKILL.md` and `docs/agents/` remain routed to `writing-for-agents` per the global policy.
 
 ## Audience
 
