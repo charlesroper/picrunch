@@ -28,6 +28,7 @@ type result struct {
 	Exit      *int     `json:"exit,omitempty"`
 	Metric    *float64 `json:"metric,omitempty"`
 	CopyInput bool     `json:"copy_input,omitempty"`
+	Content   *string  `json:"content,omitempty"`
 }
 
 type toolConfig struct {
@@ -83,6 +84,10 @@ func main() {
 	default:
 		if out != "" {
 			in := inputPath(args)
+			if res.Content != nil {
+				_ = os.WriteFile(out, []byte(*res.Content), 0o644)
+				break
+			}
 			if res.CopyInput && in != "" {
 				if b, err := os.ReadFile(in); err == nil {
 					_ = os.WriteFile(out, b, 0o644)
@@ -106,6 +111,9 @@ func merge(base, over result) result {
 	}
 	if over.CopyInput {
 		base.CopyInput = true
+	}
+	if over.Content != nil {
+		base.Content = over.Content
 	}
 	return base
 }
@@ -142,6 +150,20 @@ func writeSized(out, input string, size int64) {
 			buf := make([]byte, size)
 			copy(buf, b)
 			_ = os.WriteFile(out, buf, 0o644)
+			return
+		}
+	}
+	if extOf(out) == ".svg" && out != input {
+		const svgOpen = `<svg xmlns="http://www.w3.org/2000/svg">`
+		const svgClose = `</svg>`
+		if size >= int64(len(svgOpen)+len(svgClose)) {
+			pad := strings.Repeat(" ", int(size)-len(svgOpen)-len(svgClose))
+			_ = os.WriteFile(out, []byte(svgOpen+pad+svgClose), 0o644)
+			return
+		}
+		if size >= 11 {
+			pad := strings.Repeat(" ", int(size)-11)
+			_ = os.WriteFile(out, []byte("<svg>"+pad+"</svg>"), 0o644)
 			return
 		}
 	}

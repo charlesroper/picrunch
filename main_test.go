@@ -585,3 +585,64 @@ func TestDecodeToPNGJPEGStdlibFallback(t *testing.T) {
 		t.Fatalf("corrupt JPEG output file exists (err=%v)", err)
 	}
 }
+
+func TestValidateSVG(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	valid := []struct {
+		name    string
+		content string
+	}{
+		{"minimal", `<svg></svg>`},
+		{"namespaced path", `<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>`},
+		{"prefixed svg namespace", `<svg:svg xmlns:svg="http://www.w3.org/2000/svg"/>`},
+		{"xml prolog", `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE svg><!-- c --><svg/> `},
+	}
+	for _, tc := range valid {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "_")+".svg")
+			if err := os.WriteFile(p, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := validateSVG(p); err != nil {
+				t.Fatalf("validateSVG(%q) = %v, want nil", tc.content, err)
+			}
+		})
+	}
+	t.Run("valid/fixture", func(t *testing.T) {
+		if err := validateSVG(filepath.Join("testdata", "fixtures", "image.svg")); err != nil {
+			t.Fatalf("validateSVG(image.svg) = %v, want nil", err)
+		}
+	})
+
+	invalid := []struct {
+		name    string
+		content string
+	}{
+		{"empty", ""},
+		{"comment only", "<!-- only comment -->"},
+		{"declaration only", `<?xml version="1.0"?>`},
+		{"unclosed", "<svg><g>"},
+		{"mismatched", "<svg></g>"},
+		{"wrong root", "<html/>"},
+		{"uppercase root", "<SVG/>"},
+		{"wrong namespace", `<svg xmlns="http://example.com/ns"/>`},
+		{"multiple roots", "<svg/><svg/>"},
+		{"leading text", "junk<svg/>"},
+		{"trailing text", "<svg/>junk"},
+		{"nul byte", "<svg/>\x00"},
+		{"undeclared html entity", "<svg>&nbsp;</svg>"},
+	}
+	for _, tc := range invalid {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, "bad_"+strings.ReplaceAll(tc.name, " ", "_")+".svg")
+			if err := os.WriteFile(p, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := validateSVG(p); err == nil {
+				t.Fatalf("validateSVG(%q) = nil, want error", tc.content)
+			}
+		})
+	}
+}

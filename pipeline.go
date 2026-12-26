@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -613,13 +616,63 @@ func handleGIF(task fileTask) []OutputItem {
 	return outs
 }
 
+const svgNamespace = "http://www.w3.org/2000/svg"
+
+func validateSVG(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("invalid svg output: %w", err)
+	}
+	defer f.Close()
+
+	dec := xml.NewDecoder(f)
+	depth := 0
+	rootSeen := false
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("invalid svg xml: %w", err)
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if depth == 0 {
+				if rootSeen {
+					return errors.New("invalid svg xml: multiple root elements")
+				}
+				if t.Name.Local != "svg" || (t.Name.Space != "" && t.Name.Space != svgNamespace) {
+					return fmt.Errorf("invalid svg xml: unexpected root element <%s>", t.Name.Local)
+				}
+				rootSeen = true
+			}
+			depth++
+		case xml.EndElement:
+			depth--
+		case xml.CharData:
+			if depth == 0 && len(bytes.TrimSpace(t)) > 0 {
+				return errors.New("invalid svg xml: unexpected text outside root element")
+			}
+		}
+	}
+	if !rootSeen {
+		return errors.New("invalid svg xml: missing <svg> root element")
+	}
+	return nil
+}
+
 func handleSVG(task fileTask) []OutputItem {
 	if !task.reg.Has(toolSvgo) {
 		return nil
 	}
 	out := filepath.Join(task.tmpDir, "opt.svg")
+	dest := filepath.Join(task.destDir, task.stem+".svg")
 	if _, _, code, err := task.reg.Run(task.reg.Path(toolSvgo), "-q", "--input", task.origSrc, "--output", out); err == nil && code == 0 {
-		return []OutputItem{commitOrKeep(task.origSrc, out, filepath.Join(task.destDir, task.stem+".svg"), "svg", "svgo", task.bytesIn, 0, task.cfg.InPlace)}
+		if err := validateSVG(out); err != nil {
+			return []OutputItem{outputError(dest, "svg", "svgo", err)}
+		}
+		return []OutputItem{commitOrKeep(task.origSrc, out, dest, "svg", "svgo", task.bytesIn, 0, task.cfg.InPlace)}
 	}
 	return nil
 }

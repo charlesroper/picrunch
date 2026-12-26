@@ -164,6 +164,7 @@ type fakeResult struct {
 	Exit      *int     `json:"exit,omitempty"`
 	Metric    *float64 `json:"metric,omitempty"`
 	CopyInput bool     `json:"copy_input,omitempty"`
+	Content   *string  `json:"content,omitempty"`
 }
 
 type fakeCfg struct {
@@ -175,6 +176,7 @@ type fakeCfg struct {
 func int64p(v int64) *int64     { return &v }
 func intp(v int) *int           { return &v }
 func floatp(v float64) *float64 { return &v }
+func strp(s string) *string     { return &s }
 
 type harness struct {
 	t         *testing.T
@@ -261,6 +263,9 @@ func (h *harness) setFake(tool string, cfg fakeCfg) {
 	}
 	if cfg.CopyInput {
 		cur.CopyInput = true
+	}
+	if cfg.Content != nil {
+		cur.Content = cfg.Content
 	}
 	if len(cfg.ByOutput) > 0 {
 		if cur.ByOutput == nil {
@@ -832,6 +837,132 @@ func TestBlackBoxSVG(t *testing.T) {
 	if got := fixtureSize(t, src); got != srcSize {
 		t.Fatalf("source mutated: %d -> %d", srcSize, got)
 	}
+}
+
+func TestBlackBoxSVGRejectsInvalidOutput(t *testing.T) {
+	t.Parallel()
+
+	t.Run("malformed XML", func(t *testing.T) {
+		h := newHarness(t)
+		src := h.copyFixture("image.svg")
+		orig, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.setFake("svgo", fakeCfg{fakeResult: fakeResult{Content: strp("<svg><rect")}})
+
+		stdout, stderr, code := h.run(src)
+		if code != 2 {
+			t.Fatalf("exit=%d stderr=%q stdout=%s, want 2", code, stderr, stdout)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("manifest json: %v\nstdout=%s", err, stdout)
+		}
+		if sum.OK {
+			t.Fatalf("sum.OK=true, want false: %+v", sum)
+		}
+		svgOut := findOutput(t, sum, "svg")
+		if !strings.HasPrefix(svgOut.Status, "error: ") || svgOut.BytesOut != 0 {
+			t.Fatalf("svg output = %+v, want error status with 0 bytes_out", svgOut)
+		}
+		if _, err := os.Stat(svgOut.Target); !os.IsNotExist(err) {
+			t.Fatalf("svg target %s exists (err=%v), want absent", svgOut.Target, err)
+		}
+		got, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, orig) {
+			t.Fatalf("source mutated")
+		}
+	})
+
+	t.Run("non-SVG root in-place", func(t *testing.T) {
+		h := newHarness(t)
+		src := h.copyFixture("image.svg")
+		orig, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.setFake("svgo", fakeCfg{fakeResult: fakeResult{Content: strp("<html/>")}})
+
+		stdout, stderr, code := h.run("-in-place", src)
+		if code != 2 {
+			t.Fatalf("exit=%d stderr=%q stdout=%s, want 2", code, stderr, stdout)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("manifest json: %v\nstdout=%s", err, stdout)
+		}
+		if sum.OK {
+			t.Fatalf("sum.OK=true, want false: %+v", sum)
+		}
+		svgOut := findOutput(t, sum, "svg")
+		if !strings.HasPrefix(svgOut.Status, "error: ") {
+			t.Fatalf("svg output = %+v, want error status", svgOut)
+		}
+		got, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, orig) {
+			t.Fatalf("in-place source mutated: got %q", got)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"multiple root elements", "<svg/><junk/>"},
+		{"empty output", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			src := h.copyFixture("image.svg")
+			h.setFake("svgo", fakeCfg{fakeResult: fakeResult{Content: strp(tc.content)}})
+
+			stdout, stderr, code := h.run(src)
+			if code != 2 {
+				t.Fatalf("exit=%d stderr=%q stdout=%s, want 2", code, stderr, stdout)
+			}
+			var sum Summary
+			if err := json.Unmarshal(stdout, &sum); err != nil {
+				t.Fatalf("manifest json: %v\nstdout=%s", err, stdout)
+			}
+			if sum.OK {
+				t.Fatalf("sum.OK=true, want false: %+v", sum)
+			}
+			svgOut := findOutput(t, sum, "svg")
+			if !strings.HasPrefix(svgOut.Status, "error: ") {
+				t.Fatalf("svg output = %+v, want error status", svgOut)
+			}
+			if _, err := os.Stat(svgOut.Target); !os.IsNotExist(err) {
+				t.Fatalf("svg target %s exists (err=%v), want absent", svgOut.Target, err)
+			}
+		})
+	}
+
+	t.Run("valid smaller SVG with XML prolog", func(t *testing.T) {
+		h := newHarness(t)
+		src := h.copyFixture("image.svg")
+		want := `<?xml version="1.0"?><!DOCTYPE svg><!-- ok --><svg xmlns="http://www.w3.org/2000/svg"/>`
+		h.setFake("svgo", fakeCfg{fakeResult: fakeResult{Content: strp(want)}})
+
+		sum := h.runOK(src)
+		svgOut := findOutput(t, sum, "svg")
+		if svgOut.Status != "optimised" || svgOut.BytesOut != int64(len(want)) {
+			t.Fatalf("svg output = %+v, want optimised at %d bytes", svgOut, len(want))
+		}
+		got, err := os.ReadFile(svgOut.Target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Fatalf("output content = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestBlackBoxICO(t *testing.T) {
