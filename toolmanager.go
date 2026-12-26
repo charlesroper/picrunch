@@ -1292,7 +1292,7 @@ func readTarEntries(r io.Reader, collect func(clean string, body []byte) error) 
 // and lands it by rename, removing the temp file on any failure.
 func writeFileAtomic(dest string, data []byte, perm fs.FileMode) error {
 	dir := filepath.Dir(dest)
-	tmp, err := os.CreateTemp(dir, ".picrunch-tmp-*")
+	tmp, err := os.CreateTemp(dir, atomicTempPattern)
 	if err != nil {
 		return err
 	}

@@ -73,8 +73,12 @@ func unlockAndClose(f *os.File) {
 
 func removeLockedDir(dir string, lockFile *os.File) error {
 	// Keep the lock held while removing the directory so a concurrent sweeper
-	// cannot race with cleanup.
+	// cannot race with cleanup. Retry once after closing if an NFS silly-rename
+	// left the directory temporarily non-empty while lockFile was open.
 	err := os.RemoveAll(dir)
 	unlockAndClose(lockFile)
+	if err != nil {
+		err = os.RemoveAll(dir)
+	}
 	return err
 }

@@ -102,6 +102,38 @@ func TestCommitOrKeepSeparateOutputStagesAtomically(t *testing.T) {
 			t.Fatalf("dest kept same inode: copy truncated destination in place instead of atomic rename")
 		}
 	}
+
+	// Copy failure (missing source) leaves existing dest intact and cleans up staged file.
+	missingItem := commitOrKeep(filepath.Join(dir, "missing.png"), larger, dest, staging, "png", "oxipng", 100, 0, false)
+	if !strings.HasPrefix(missingItem.Status, statusErrorPrefix) {
+		t.Fatalf("missing source status = %q, want error prefix", missingItem.Status)
+	}
+	if got, err := os.ReadFile(dest); err != nil || !bytes.Equal(got, origBytes) {
+		t.Fatalf("existing dest disturbed after copy failure: len=%d err=%v", len(got), err)
+	}
+	if _, err := os.Stat(filepath.Join(staging, "keep.png")); !os.IsNotExist(err) {
+		t.Fatalf("staged copy file left behind on copy failure: %v", err)
+	}
+
+	// Commit failure (non-empty directory at dest) leaves dir intact and cleans up staged file.
+	blockingDir := filepath.Join(outDir, "blocked.png")
+	if err := os.MkdirAll(blockingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(blockingDir, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitFail := commitOrKeep(orig, larger, blockingDir, staging, "png", "oxipng", int64(len(origBytes)), 0, false)
+	if !strings.HasPrefix(commitFail.Status, statusErrorPrefix) {
+		t.Fatalf("blocked dest status = %q, want error prefix", commitFail.Status)
+	}
+	if got, err := os.ReadFile(sentinel); err != nil || string(got) != "keep" {
+		t.Fatalf("blockingDir disturbed after commit failure: %q err=%v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(staging, "keep.png")); !os.IsNotExist(err) {
+		t.Fatalf("staged copy file left behind on commit failure: %v", err)
+	}
 }
 
 func TestAtomicCommitCrossDeviceStagesAndRenames(t *testing.T) {
@@ -245,6 +277,20 @@ func TestStagingDirUnsupportedLockProceedsWithoutLockMarker(t *testing.T) {
 	if _, err := os.Stat(st.path); !os.IsNotExist(err) {
 		t.Fatalf("staging dir still exists after Close: %v", err)
 	}
+
+	// Unexpected lock failure removes the newly created staging directory and returns the error.
+	if _, err := createStagingDirWith(destDir, func(*os.File) error {
+		return errors.New("unexpected lock failure")
+	}); err == nil {
+		t.Fatalf("expected error on unexpected lock failure")
+	}
+	entries, err := os.ReadDir(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("leftover entries after lock failure: %v", entries)
+	}
 }
 
 func TestSweepStagingDirSafetyAndDiagnostics(t *testing.T) {
@@ -312,8 +358,13 @@ func TestSweepStagingDirSafetyAndDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	dirLink := filepath.Join(destDir, ".picrunch-dirlink")
+	hasSymlinks := true
 	if err := os.Symlink(outsideTargetDir, dirLink); err != nil {
-		t.Fatalf("symlink dir: %v", err)
+		if runtime.GOOS == "windows" {
+			hasSymlinks = false
+		} else {
+			t.Fatalf("symlink dir: %v", err)
+		}
 	}
 
 	// 7. .picrunch-locklink dir whose .lock is a symlink to an outside file -> never followed or deleted.
@@ -325,8 +376,10 @@ func TestSweepStagingDirSafetyAndDiagnostics(t *testing.T) {
 	if err := os.MkdirAll(lockLinkDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outsideTargetFile, filepath.Join(lockLinkDir, ".lock")); err != nil {
-		t.Fatalf("symlink .lock: %v", err)
+	if hasSymlinks {
+		if err := os.Symlink(outsideTargetFile, filepath.Join(lockLinkDir, ".lock")); err != nil {
+			t.Fatalf("symlink .lock: %v", err)
+		}
 	}
 
 	var stderr bytes.Buffer
@@ -338,17 +391,20 @@ func TestSweepStagingDirSafetyAndDiagnostics(t *testing.T) {
 	if _, err := os.Lstat(staleDir); !os.IsNotExist(err) {
 		t.Fatalf("stale staging dir was not removed: err=%v", err)
 	}
-	for _, keep := range []string{
+	keepPaths := []string{
 		live.path,
 		noLockDir,
 		dotFile,
 		unrelatedDir,
 		unrelatedFile,
-		dirLink,
 		outsideTargetDir,
 		lockLinkDir,
 		outsideTargetFile,
-	} {
+	}
+	if hasSymlinks {
+		keepPaths = append(keepPaths, dirLink)
+	}
+	for _, keep := range keepPaths {
 		if _, err := os.Lstat(keep); err != nil {
 			t.Fatalf("entry %s should not have been removed: %v", keep, err)
 		}
@@ -364,6 +420,23 @@ func TestSweepStagingDirSafetyAndDiagnostics(t *testing.T) {
 		t.Fatalf("sweep should not create missing dir: %v", err)
 	}
 
+	// Concurrent removal race (fs.ErrNotExist) is silent on stderr.
+	staleGone := filepath.Join(destDir, ".picrunch-stale-gone")
+	if err := os.MkdirAll(staleGone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleGone, ".lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sweepStagingDirWith(destDir, &stderr, func(dir string, lockFile *os.File) error {
+		unlockAndClose(lockFile)
+		return os.ErrNotExist
+	})
+	if stderr.Len() != 0 {
+		t.Fatalf("fs.ErrNotExist from concurrent removal should be silent, got %q", stderr.String())
+	}
+	_ = os.RemoveAll(staleGone)
+
 	// Unexpected removal failure emits a non-fatal diagnostic line to stderr.
 	staleFail := filepath.Join(destDir, ".picrunch-stale-err")
 	if err := os.MkdirAll(staleFail, 0o755); err != nil {
@@ -378,5 +451,38 @@ func TestSweepStagingDirSafetyAndDiagnostics(t *testing.T) {
 	})
 	if !strings.Contains(stderr.String(), staleFail) || !strings.Contains(stderr.String(), "permission denied") {
 		t.Fatalf("expected diagnostic line on stderr, got %q", stderr.String())
+	}
+}
+
+func TestSweepDestDirsDeduplicatesAndHandlesSubdirs(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	srcRoot := filepath.Join(root, "src")
+	outRoot := filepath.Join(root, "out")
+	files := []string{
+		filepath.Join(srcRoot, "a.png"),
+		filepath.Join(srcRoot, "b.png"),
+		filepath.Join(srcRoot, "sub", "c.png"),
+	}
+	staleTop := filepath.Join(outRoot, ".picrunch-top")
+	staleSub := filepath.Join(outRoot, "sub", ".picrunch-sub")
+	for _, d := range []string{staleTop, staleSub} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, ".lock"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var stderr bytes.Buffer
+	sweepDestDirs(files, srcRoot, Config{OutDir: outRoot}, &stderr)
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected stderr: %q", stderr.String())
+	}
+	for _, d := range []string{staleTop, staleSub} {
+		if _, err := os.Lstat(d); !os.IsNotExist(err) {
+			t.Fatalf("stale dir %s not swept: err=%v", d, err)
+		}
 	}
 }

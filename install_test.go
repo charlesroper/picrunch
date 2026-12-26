@@ -1387,6 +1387,40 @@ func TestUpdateRecordedBinaryNotRegularFile(t *testing.T) {
 	}
 }
 
+func TestUpdateRecordedBinaryNonEmptyDirErrors(t *testing.T) {
+	t.Parallel()
+	if oxipngAssetName() == "" {
+		t.Skipf("no frozen oxipng asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	srv := &fakeReleaseServer{Code: oxipngArchive(t, false)}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	dir := filepath.Join(t.TempDir(), "tools")
+	seedRecords(t, dir, map[string]installedRecord{
+		"oxipng": {Version: "v9.9.9", Asset: oxipngAssetName(), InstalledAt: "2026-01-01T00:00:00Z"},
+	})
+	binPath := filepath.Join(dir, exeName("oxipng"))
+	if err := os.MkdirAll(binPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(binPath, "keep.txt")
+	if err := os.WriteFile(keep, []byte("precious"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, _, code := runInstallCLI(t, dir, ts.URL, "", "update", "oxipng")
+	if code != 2 || rep.OK {
+		t.Fatalf("exit=%d ok=%v, want 2/false\nreport=%+v", code, rep.OK, rep)
+	}
+	if o := findOutcome(t, rep, "oxipng"); o.Status != "error" || o.Error == "" {
+		t.Fatalf("outcome=%+v, want error status", o)
+	}
+	if b, err := os.ReadFile(keep); err != nil || string(b) != "precious" {
+		t.Fatalf("non-empty obstructing directory contents disturbed: %q err=%v", b, err)
+	}
+}
+
 func TestUpdateNoArgumentsRecordedSet(t *testing.T) {
 	t.Parallel()
 	if oxipngAssetName() == "" {

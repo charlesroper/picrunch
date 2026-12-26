@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	stagingDirPrefix = ".picrunch-"
-	stagingLockName  = ".lock"
+	stagingDirPrefix  = ".picrunch-"
+	stagingLockName   = ".lock"
+	atomicTempPattern = ".picrunch-tmp-*"
 )
 
 var (
@@ -27,32 +28,26 @@ type stagingDir struct {
 
 // createStagingDir creates a per-file .picrunch-* directory inside destDir and
 // holds a non-blocking exclusive advisory lock on .lock inside it. If the
-// underlying filesystem does not support advisory locking, .lock is removed
+// underlying filesystem does not support advisory locking, .lock is omitted
 // and the run proceeds fail-safely without aborting.
 func createStagingDir(destDir string) (*stagingDir, error) {
 	return createStagingDirWith(destDir, tryLockExclusive)
 }
 
 func createStagingDirWith(destDir string, lockFn func(*os.File) error) (*stagingDir, error) {
-	for attempt := 0; attempt < 3; attempt++ {
-		dir, err := os.MkdirTemp(destDir, stagingDirPrefix+"*")
-		if err != nil {
-			return nil, err
-		}
-		f, err := createStagingLock(dir, lockFn)
-		if err == nil {
-			return &stagingDir{path: dir, lockFile: f}, nil
-		}
-		if errors.Is(err, errLockUnsupported) {
-			return &stagingDir{path: dir}, nil
-		}
-		_ = os.RemoveAll(dir)
-		if errors.Is(err, errLockBusy) {
-			continue
-		}
+	dir, err := os.MkdirTemp(destDir, stagingDirPrefix+"*")
+	if err != nil {
 		return nil, err
 	}
-	return nil, errLockBusy
+	f, err := createStagingLock(dir, lockFn)
+	if err == nil {
+		return &stagingDir{path: dir, lockFile: f}, nil
+	}
+	if errors.Is(err, errLockUnsupported) {
+		return &stagingDir{path: dir}, nil
+	}
+	_ = os.RemoveAll(dir)
+	return nil, err
 }
 
 func (s *stagingDir) Close() error {
@@ -62,6 +57,11 @@ func (s *stagingDir) Close() error {
 	err := removeLockedDir(s.path, s.lockFile)
 	s.lockFile = nil
 	return err
+}
+
+func isRealDir(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir()
 }
 
 // sweepDestDirs sweeps each unique existing target destination directory for
@@ -100,8 +100,7 @@ func sweepStagingDirWith(destDir string, errOut io.Writer, removeFn func(dir str
 			continue
 		}
 		candDir := filepath.Join(destDir, name)
-		info, err := os.Lstat(candDir)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		if !isRealDir(candDir) {
 			continue
 		}
 		lockPath := filepath.Join(candDir, stagingLockName)
@@ -122,7 +121,7 @@ func sweepStagingDirWith(destDir string, errOut io.Writer, removeFn func(dir str
 			continue
 		}
 		// Re-check that candDir is still a real directory before removal.
-		if cinfo, err := os.Lstat(candDir); err != nil || cinfo.Mode()&os.ModeSymlink != 0 || !cinfo.IsDir() {
+		if !isRealDir(candDir) {
 			unlockAndClose(f)
 			continue
 		}
@@ -167,7 +166,7 @@ func atomicCopyThenRename(src, dest string, renameFn func(oldpath, newpath strin
 		perm = st.Mode().Perm()
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(dest), ".picrunch-tmp-*")
+	tmp, err := os.CreateTemp(filepath.Dir(dest), atomicTempPattern)
 	if err != nil {
 		return err
 	}

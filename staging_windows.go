@@ -37,24 +37,70 @@ func tryLockExclusive(f *os.File) error {
 	return err
 }
 
+const lockShareMode = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+
 func createStagingLock(dir string, lockFn func(*os.File) error) (*os.File, error) {
+	// Create and lock under a temporary name with FILE_SHARE_DELETE, then
+	// rename onto .lock so a concurrent sweeper never observes an unlocked .lock.
+	initPath := filepath.Join(dir, ".lock.init")
 	lockPath := filepath.Join(dir, stagingLockName)
-	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	p, err := windows.UTF16PtrFromString(initPath)
 	if err != nil {
 		return nil, err
 	}
+	h, err := windows.CreateFile(
+		p,
+		windows.GENERIC_READ|windows.GENERIC_WRITE|windows.DELETE,
+		lockShareMode,
+		nil,
+		windows.CREATE_NEW,
+		windows.FILE_ATTRIBUTE_NORMAL,
+		0,
+	)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(h), initPath)
 	if err := lockFn(f); err != nil {
 		_ = f.Close()
-		_ = os.Remove(lockPath)
+		_ = os.Remove(initPath)
+		return nil, err
+	}
+	if err := os.Rename(initPath, lockPath); err != nil {
+		unlockAndClose(f)
+		_ = os.Remove(initPath)
 		return nil, err
 	}
 	return f, nil
 }
 
 func openLockNoFollow(lockPath string) (*os.File, error) {
-	// Callers verify via os.Lstat that lockPath is a regular file (not a
-	// symlink/reparse point) before opening.
-	return os.OpenFile(lockPath, os.O_RDWR, 0)
+	p, err := windows.UTF16PtrFromString(lockPath)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(
+		p,
+		windows.GENERIC_READ|windows.GENERIC_WRITE|windows.DELETE,
+		lockShareMode,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT,
+		0,
+	)
+	if err != nil {
+		return nil, err
+	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		_ = windows.CloseHandle(h)
+		return nil, err
+	}
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
+		_ = windows.CloseHandle(h)
+		return nil, errors.New("lock path is not a regular file")
+	}
+	return os.NewFile(uintptr(h), lockPath), nil
 }
 
 func unlockAndClose(f *os.File) {
@@ -67,7 +113,21 @@ func unlockAndClose(f *os.File) {
 }
 
 func removeLockedDir(dir string, lockFile *os.File) error {
-	// Windows cannot remove a directory while a file handle inside it is open.
+	if lockFile == nil {
+		return os.RemoveAll(dir)
+	}
+	// Remove sibling entries while holding the exclusive lock, then mark .lock
+	// delete-pending before closing the handle so no concurrent sweeper can
+	// re-open .lock between unlock and directory removal.
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if e.Name() == stagingLockName {
+				continue
+			}
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+	}
+	_ = os.Remove(filepath.Join(dir, stagingLockName))
 	unlockAndClose(lockFile)
 	return os.RemoveAll(dir)
 }

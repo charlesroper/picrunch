@@ -3608,8 +3608,13 @@ func TestBlackBoxStagingCleanup(t *testing.T) {
 			t.Fatal(err)
 		}
 		symDir := filepath.Join(outDir, ".picrunch-symlink")
+		hasSymlink := true
 		if err := os.Symlink(outsideDir, symDir); err != nil {
-			t.Fatal(err)
+			if runtime.GOOS == "windows" {
+				hasSymlink = false
+			} else {
+				t.Fatal(err)
+			}
 		}
 
 		// Run a second picrunch process targeting the exact same outDir while run 1 is live.
@@ -3631,9 +3636,13 @@ func TestBlackBoxStagingCleanup(t *testing.T) {
 
 		// Stale dir was swept; live dir, legacy dir, and symlink target were untouched.
 		assertAbsent(t, staleDir)
-		for _, keep := range []string{liveDir, legacyDir, symDir, outsideDir} {
-			if _, err := os.Lstat(keep); err != nil {
-				t.Fatalf("entry %s should still exist while run 1 is live: %v", keep, err)
+		keep := []string{liveDir, legacyDir, outsideDir}
+		if hasSymlink {
+			keep = append(keep, symDir)
+		}
+		for _, p := range keep {
+			if _, err := os.Lstat(p); err != nil {
+				t.Fatalf("entry %s should still exist while run 1 is live: %v", p, err)
 			}
 		}
 
@@ -3707,5 +3716,43 @@ func TestBlackBoxStagingCleanup(t *testing.T) {
 			t.Fatalf("in-place run failed: code=%d stderr=%q stdout=%s", code, stderr, stdout)
 		}
 		assertAbsent(t, staleInPlace)
+	})
+
+	t.Run("skipped-copy commit failure reports ok=false exit 2 and preserves dest", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "oxipng")
+		src := h.copyFixture("flat.png")
+		// Candidate larger than source triggers the separate-output skipped-copy path.
+		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(fixtureSize(t, src) + 500)}})
+		outDir := filepath.Join(h.work, "out")
+		destDir := filepath.Join(outDir, "flat.png")
+		if err := os.MkdirAll(destDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(destDir, "keep.txt")
+		if err := os.WriteFile(sentinel, []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		stdout, stderr, code := h.run("-out", outDir, src)
+		if code != 2 {
+			t.Fatalf("exit=%d, want 2 (stderr=%q stdout=%s)", code, stderr, stdout)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v\nstdout=%s", err, stdout)
+		}
+		if sum.OK {
+			t.Fatalf("expected sum.OK=false on skipped-copy commit failure: %+v", sum)
+		}
+		if len(sum.Items) != 1 || len(sum.Items[0].Outputs) != 1 || !strings.HasPrefix(sum.Items[0].Outputs[0].Status, statusErrorPrefix) {
+			t.Fatalf("expected error output status, got %+v", sum.Items)
+		}
+		if b, err := os.ReadFile(sentinel); err != nil || string(b) != "keep" {
+			t.Fatalf("obstructing dest dir disturbed: %q err=%v", b, err)
+		}
+		if rem := findStagingDirs(t, outDir); len(rem) != 0 {
+			t.Fatalf("staging dirs left behind after error: %v", rem)
+		}
 	})
 }
