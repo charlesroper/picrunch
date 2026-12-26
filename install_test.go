@@ -2125,13 +2125,27 @@ func TestToolManagerNativeArchiveCatalogueCrossPlatform(t *testing.T) {
 		}
 	}
 
-	// magick remains undownloadable on all five platforms.
+	// magick and ffmpeg remain undownloadable on all five platforms.
 	for _, plat := range [][2]string{
 		{"linux", "amd64"}, {"linux", "arm64"}, {"windows", "amd64"}, {"darwin", "amd64"}, {"darwin", "arm64"},
 	} {
 		m := newToolManager(toolManagerOptions{dir: t.TempDir(), goos: plat[0], goarch: plat[1], apiBase: ts.URL, lookup: missingLookup}, nil)
 		if o := m.Install("magick"); o.Status != "unavailable" {
 			t.Fatalf("%s/%s magick=%+v, want unavailable", plat[0], plat[1], o)
+		}
+		o := m.Install("ffmpeg")
+		if o.Status != "unavailable" {
+			t.Fatalf("%s/%s ffmpeg=%+v, want unavailable", plat[0], plat[1], o)
+		}
+		wantHints := map[string][]string{
+			"linux":   {"sudo apt install ffmpeg"},
+			"darwin":  {"brew install ffmpeg"},
+			"windows": {"scoop install ffmpeg", "winget install Gyan.FFmpeg"},
+		}[plat[0]]
+		for _, want := range wantHints {
+			if !strings.Contains(o.Fallback, want) {
+				t.Fatalf("%s/%s ffmpeg fallback=%q, want substring %q", plat[0], plat[1], o.Fallback, want)
+			}
 		}
 	}
 }

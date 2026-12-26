@@ -2402,6 +2402,13 @@ func TestBlackBoxGifVideoFlagValidation(t *testing.T) {
 		if webpOut := findOutput(t, sum, "webp"); webpOut.Status != "optimised" {
 			t.Fatalf("webp output=%+v, want optimised", webpOut)
 		}
+		for _, item := range sum.Items {
+			for _, o := range item.Outputs {
+				if o.Format == "mp4" || o.Format == "webm" {
+					t.Fatalf("unexpected video output without ffmpeg: %+v", o)
+				}
+			}
+		}
 	})
 }
 
@@ -2485,10 +2492,6 @@ func TestBlackBoxGifVideo(t *testing.T) {
 		return out
 	}
 
-	assertHasOutput := func(t *testing.T, sum Summary, format string) OutputItem {
-		t.Helper()
-		return findOutput(t, sum, format)
-	}
 	assertNoOutput := func(t *testing.T, sum Summary, format string) {
 		t.Helper()
 		for _, item := range sum.Items {
@@ -2519,7 +2522,7 @@ func TestBlackBoxGifVideo(t *testing.T) {
 				sum := h.runOK("-gif-video="+mode, src)
 				lines := ffmpegLines(t, h)
 				if mode == "mp4" || mode == "both" {
-					mp4 := assertHasOutput(t, sum, "mp4")
+					mp4 := findOutput(t, sum, "mp4")
 					if mp4.Status != "optimised" || mp4.Pipeline != "ffmpeg-h264-crf24" || mp4.BytesOut != 400 {
 						t.Fatalf("mp4=%+v", mp4)
 					}
@@ -2531,7 +2534,7 @@ func TestBlackBoxGifVideo(t *testing.T) {
 					assertNoOutput(t, sum, "mp4")
 				}
 				if mode == "webm" || mode == "both" {
-					webm := assertHasOutput(t, sum, "webm")
+					webm := findOutput(t, sum, "webm")
 					if webm.Status != "optimised" || webm.Pipeline != "ffmpeg-vp9-crf32" || webm.BytesOut != 300 {
 						t.Fatalf("webm=%+v", webm)
 					}
@@ -2541,7 +2544,7 @@ func TestBlackBoxGifVideo(t *testing.T) {
 				}
 				assertTotalIsSum(t, sum)
 				joined := strings.Join(lines, "\n")
-				for _, want := range []string{"-v\terror\t-y\t-i\t", "-an\t-sn\t-dn", "-fps_mode\tpassthrough", "-threads\t"} {
+				for _, want := range []string{"-v\terror\t-y\t-i\t", "-an\t-sn\t-dn", "-fps_mode\tpassthrough", fmt.Sprintf("-threads\t%d", sum.EncThreads)} {
 					if !strings.Contains(joined, want) {
 						t.Fatalf("ffmpeg log missing %q:\n%s", want, joined)
 					}
@@ -2581,12 +2584,12 @@ func TestBlackBoxGifVideo(t *testing.T) {
 			},
 		})
 		sum := h.runOK("-gif-video=both", src)
-		mp4 := assertHasOutput(t, sum, "mp4")
+		mp4 := findOutput(t, sum, "mp4")
 		if mp4.Status != "skipped" || mp4.BytesOut != 0 {
 			t.Fatalf("mp4=%+v, want skipped/0", mp4)
 		}
 		assertAbsent(t, mp4.Target)
-		webm := assertHasOutput(t, sum, "webm")
+		webm := findOutput(t, sum, "webm")
 		if webm.Status != "skipped-larger-than-mp4" || webm.BytesOut != 0 {
 			t.Fatalf("webm=%+v, want skipped-larger-than-mp4/0", webm)
 		}
@@ -2633,12 +2636,12 @@ func TestBlackBoxGifVideo(t *testing.T) {
 				if tc.wantNoMP4 {
 					assertNoOutput(t, sum, "mp4")
 				} else {
-					mp4 := assertHasOutput(t, sum, "mp4")
+					mp4 := findOutput(t, sum, "mp4")
 					if mp4.Status != tc.wantMP4 {
 						t.Fatalf("mp4=%+v, want %s", mp4, tc.wantMP4)
 					}
 				}
-				webm := assertHasOutput(t, sum, "webm")
+				webm := findOutput(t, sum, "webm")
 				if webm.Status != tc.wantWebM || webm.BytesOut != tc.wantWebMB {
 					t.Fatalf("webm=%+v, want %s/%d", webm, tc.wantWebM, tc.wantWebMB)
 				}
@@ -2666,11 +2669,11 @@ func TestBlackBoxGifVideo(t *testing.T) {
 			},
 		})
 		sum := h.runOK("-max", "-gif-video=both", src)
-		mp4 := assertHasOutput(t, sum, "mp4")
+		mp4 := findOutput(t, sum, "mp4")
 		if mp4.Pipeline != "ffmpeg-h264-crf24-slow" {
 			t.Fatalf("mp4 pipeline=%q", mp4.Pipeline)
 		}
-		webm := assertHasOutput(t, sum, "webm")
+		webm := findOutput(t, sum, "webm")
 		if webm.Pipeline != "ffmpeg-vp9-crf32-2pass" {
 			t.Fatalf("webm pipeline=%q", webm.Pipeline)
 		}
@@ -2709,7 +2712,7 @@ func TestBlackBoxGifVideo(t *testing.T) {
 			},
 		})
 		sum := h.runOK("-max", "-gif-video=both", src)
-		mp4 := assertHasOutput(t, sum, "mp4")
+		mp4 := findOutput(t, sum, "mp4")
 		if mp4.Status != "optimised" {
 			t.Fatalf("mp4=%+v, want optimised", mp4)
 		}
@@ -2773,10 +2776,10 @@ func TestBlackBoxGifVideo(t *testing.T) {
 					},
 				})
 				sum := h.runOK("-gif-video=both", src)
-				if mp4 := assertHasOutput(t, sum, "mp4"); mp4.Status != "optimised" {
+				if mp4 := findOutput(t, sum, "mp4"); mp4.Status != "optimised" {
 					t.Fatalf("mp4=%+v", mp4)
 				}
-				if webm := assertHasOutput(t, sum, "webm"); webm.Status != "optimised" {
+				if webm := findOutput(t, sum, "webm"); webm.Status != "optimised" {
 					t.Fatalf("webm=%+v", webm)
 				}
 			})
