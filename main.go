@@ -5,9 +5,11 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -24,6 +26,7 @@ type Config struct {
 	Max          bool
 	Perceptual   bool
 	Target       float64
+	MaxBytes     int64
 	MaxWidth     int
 	Jobs         int
 	DryRun       bool
@@ -38,13 +41,15 @@ func (c Config) wantsGifMP4() bool  { return c.GifVideo == "mp4" || c.GifVideo =
 func (c Config) wantsGifWebM() bool { return c.GifVideo == "webm" || c.GifVideo == "both" }
 
 type OutputItem struct {
-	Target   string  `json:"target"`
-	Format   string  `json:"format"`
-	Pipeline string  `json:"pipeline"`
-	BytesOut int64   `json:"bytes_out"`
-	SavedPct float64 `json:"saved_pct"`
-	Metric   float64 `json:"metric,omitempty"`
-	Status   string  `json:"status"`
+	Target         string  `json:"target"`
+	Format         string  `json:"format"`
+	Pipeline       string  `json:"pipeline"`
+	BytesOut       int64   `json:"bytes_out"`
+	SavedPct       float64 `json:"saved_pct"`
+	Metric         float64 `json:"metric,omitempty"`
+	BudgetExceeded bool    `json:"budget_exceeded,omitempty"`
+	TargetMissed   bool    `json:"target_missed,omitempty"`
+	Status         string  `json:"status"`
 }
 
 type FileResult struct {
@@ -57,6 +62,7 @@ type FileResult struct {
 type Summary struct {
 	OK          bool         `json:"ok"`
 	Mode        string       `json:"mode"`
+	MaxBytes    int64        `json:"max_bytes,omitempty"`
 	Workers     int          `json:"workers"`
 	EncThreads  int          `json:"encoder_threads"`
 	Files       int          `json:"files"`
@@ -81,9 +87,32 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "uninstall" {
 		os.Exit(runUninstall(os.Args[2:]))
 	}
-	cfg := parseFlags()
+	cfg, maxBytesRaw := parseFlags()
+	var gifLossySet, gifColorsSet, maxBytesSet bool
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "gif-lossy":
+			gifLossySet = true
+		case "gif-colors":
+			gifColorsSet = true
+		case "max-bytes":
+			maxBytesSet = true
+		}
+	})
+	if maxBytesSet {
+		n, err := parseByteSize(maxBytesRaw)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "picrunch: invalid -max-bytes %q: %v\n", maxBytesRaw, err)
+			os.Exit(1)
+		}
+		cfg.MaxBytes = n
+	}
 	if cfg.Lossless && cfg.Perceptual {
 		fmt.Fprintln(os.Stderr, "picrunch: -lossless and -perceptual cannot be combined: -lossless guarantees no lossy encoding step runs")
+		os.Exit(1)
+	}
+	if cfg.Lossless && cfg.MaxBytes > 0 {
+		fmt.Fprintln(os.Stderr, "picrunch: -lossless and -max-bytes cannot be combined: -lossless guarantees no lossy encoding step runs")
 		os.Exit(1)
 	}
 	if cfg.Photographic && cfg.Graphic {
@@ -98,15 +127,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, "picrunch: -gif-colors must be 0 (unset) or between 2 and 256")
 		os.Exit(1)
 	}
-	var gifLossySet, gifColorsSet bool
-	flag.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "gif-lossy":
-			gifLossySet = true
-		case "gif-colors":
-			gifColorsSet = true
-		}
-	})
 	if cfg.Lossless && ((gifLossySet && cfg.GifLossy > 0) || (gifColorsSet && cfg.GifColors > 0)) {
 		fmt.Fprintln(os.Stderr, "picrunch: -lossless cannot be combined with -gif-lossy or -gif-colors: -lossless guarantees no lossy encoding step runs")
 		os.Exit(1)
@@ -171,6 +191,7 @@ func main() {
 	}
 
 	sum := summarizeRun(modeName(cfg), workers, encThreads, results, missing, os.Stderr)
+	sum.MaxBytes = cfg.MaxBytes
 	if cfg.Perceptual && hasMeasuredMetric(sum.Items) {
 		sum.MetricTool = metricToolName(reg)
 	}
@@ -183,8 +204,9 @@ func main() {
 	}
 }
 
-func parseFlags() Config {
+func parseFlags() (Config, string) {
 	var cfg Config
+	var maxBytesRaw string
 	flag.Usage = func() {
 		fmt.Fprint(os.Stderr, `picrunch - local image optimiser (JSON report on stdout, logs on stderr)
 
@@ -213,13 +235,18 @@ Outputs by input type (default fast mode):
 
 Modes:
   default     fast perceptual presets, safe output to -out ./optimised
+  -max-bytes  byte-budget search per participating Lane (units: B, K/KB, M/MB, KiB, MiB);
+                binary-searches photographic JPEG/WebP/AVIF quality and escalates lossless effort
+                then pngquant palette size for graphic PNG and Indexed WebP (soft warning if exceeded);
+                cannot combine with -lossless (usage error, exit 1); combines with -max, -max-width, -perceptual
   -perceptual 4-step binary search on JPEG/WebP/AVIF via ssimulacra2 (-target 82) or dssim (-target 0.005)
+                (when combined with -max-bytes, byte budget wins and the winning candidate is scored once)
   -max        thorough encoder presets (pngquant --speed 1, oxipng -o max -Z, ect -9, cwebp -z 9/-m 6, avifenc -s 4)
   -photographic treat PNGs as photographic (lossless .png + photo .webp + .avif; pngquant not run)
   -graphic    treat PNGs as graphic (never photographic: no photo .webp or .avif Variant)
                 -photographic and -graphic cannot be combined (usage error, exit 1)
   -lossless   strict lossless only (oxipng -o max -Z + ect -9 + lossless .webp; jpegtran vs ect -9 + cjxl .jxl)
-                -lossless and -perceptual cannot be combined (usage error, exit 1); each combines with -max
+                -lossless cannot combine with -perceptual or -max-bytes (usage error, exit 1); combines with -max
 
 Doctor cjpeg suitability:
   doctor reports cjpeg_suitability: suitable when the resolved cjpeg accepts JPEG input (the MozJPEG
@@ -264,6 +291,7 @@ Exit codes:
 	flag.BoolVar(&cfg.Max, "max", false, "slower, maximum compression settings (oxipng -o max -Z, ect -9, cwebp -z 9/-m 6, avifenc -s 4)")
 	flag.BoolVar(&cfg.Perceptual, "perceptual", false, "binary-search JPEG/WebP/AVIF quality using ssimulacra2 or dssim")
 	flag.Float64Var(&cfg.Target, "target", 82.0, "perceptual target (SSIMULACRA2 >= target, or DSSIM <= target if < 1)")
+	flag.StringVar(&maxBytesRaw, "max-bytes", "", "maximum output file size per participating Lane (e.g. 150000, 150KB, 1MB, 100KiB, 1MiB)")
 	flag.IntVar(&cfg.MaxWidth, "max-width", 0, "optional maximum width in pixels via vipsthumbnail (never upscales)")
 	flag.IntVar(&cfg.Jobs, "jobs", 0, "parallel file workers (0 = auto based on CPU cores)")
 	flag.BoolVar(&cfg.DryRun, "dry-run", false, "report planned actions without encoding or writing files")
@@ -276,22 +304,64 @@ Exit codes:
 	if flag.NArg() > 0 {
 		cfg.InPath = flag.Arg(0)
 	}
-	return cfg
+	return cfg, maxBytesRaw
+}
+
+func parseByteSize(raw string) (int64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, fmt.Errorf("size must be a positive integer with optional unit (B, K/KB, M/MB, KiB, MiB)")
+	}
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 0 {
+		return 0, fmt.Errorf("expected positive integer size")
+	}
+	val, err := strconv.ParseInt(s[:i], 10, 64)
+	if err != nil || val <= 0 {
+		return 0, fmt.Errorf("size must be > 0")
+	}
+	var mult int64
+	switch strings.ToLower(s[i:]) {
+	case "", "b":
+		mult = 1
+	case "k", "kb":
+		mult = 1_000
+	case "m", "mb":
+		mult = 1_000_000
+	case "kib":
+		mult = 1024
+	case "mib":
+		mult = 1024 * 1024
+	default:
+		return 0, fmt.Errorf("unknown size unit %q (use B, K/KB, M/MB, KiB, or MiB)", s[i:])
+	}
+	if val > math.MaxInt64/mult {
+		return 0, fmt.Errorf("size overflows int64")
+	}
+	return val * mult, nil
 }
 
 func modeName(cfg Config) string {
-	switch {
-	case cfg.Lossless:
+	if cfg.Lossless {
 		return "lossless"
-	case cfg.Perceptual && cfg.Max:
-		return "perceptual+max"
-	case cfg.Perceptual:
-		return "perceptual"
-	case cfg.Max:
-		return "max"
-	default:
+	}
+	var parts []string
+	if cfg.MaxBytes > 0 {
+		parts = append(parts, "budget")
+	}
+	if cfg.Perceptual {
+		parts = append(parts, "perceptual")
+	}
+	if cfg.Max {
+		parts = append(parts, "max")
+	}
+	if len(parts) == 0 {
 		return "fast"
 	}
+	return strings.Join(parts, "+")
 }
 
 func calcParallelism(fileCount, cores, reqJobs int) (workers, encThreads int) {

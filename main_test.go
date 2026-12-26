@@ -211,14 +211,14 @@ func TestPerceptualSessionMemoizesRefAndInvertsAVIF(t *testing.T) {
 	})
 
 	sess := newPerceptualSession(Config{Perceptual: true, Target: 82.0}, reg, src, tmpDir)
-	wPath, wPipe, wMetric := sess.encode(sess.photoWebpSpec(1))
-	if wPath == "" || wPipe != "cwebp-q80-m4" || math.Abs(wMetric-0.004) > 1e-6 {
-		t.Fatalf("webp encode got (%q, %q, %v)", wPath, wPipe, wMetric)
+	wRes := sess.encode(sess.photoWebpSpec(1))
+	if wRes.path == "" || wRes.pipe != "cwebp-q80-m4" || math.Abs(wRes.metric-0.004) > 1e-6 {
+		t.Fatalf("webp encode got %+v", wRes)
 	}
-	aPath, aPipe, aMetric := sess.encode(sess.photoAvifSpec(1))
-	// Initial mid of [12, 42] is q=27 -> cq = 54 - 27 = 27.
-	if aPath == "" || aPipe != "avifenc-cq27-s6" || !slices.Contains(seenCQ, "27") || math.Abs(aMetric-0.004) > 1e-6 {
-		t.Fatalf("avif encode got (%q, %q, %v), seenCQ=%v", aPath, aPipe, aMetric, seenCQ)
+	aRes := sess.encode(sess.photoAvifSpec(1))
+	// Initial mid of [30, 60] is q=45 -> cq = 72 - 45 = 27.
+	if aRes.path == "" || aRes.pipe != "avifenc-cq27-s6" || !slices.Contains(seenCQ, "27") || math.Abs(aRes.metric-0.004) > 1e-6 {
+		t.Fatalf("avif encode got %+v, seenCQ=%v", aRes, seenCQ)
 	}
 	if vipsCalls != 1 {
 		t.Fatalf("expected ref PNG to decode once across lanes, got %d vipsthumbnail calls", vipsCalls)
@@ -238,9 +238,9 @@ func TestPerceptualSessionMemoizesRefAndInvertsAVIF(t *testing.T) {
 		return "", "", 0, nil
 	})
 	noDecSess := newPerceptualSession(Config{Perceptual: true, Target: 82.0}, noDecReg, src, t.TempDir())
-	pPath, pPipe, pMetric := noDecSess.encode(noDecSess.photoAvifSpec(1))
-	if pPath == "" || pPipe != "avifenc-cq24-s6" || pMetric != 0 {
-		t.Fatalf("preset fallback got (%q, %q, %v), want avifenc-cq24-s6", pPath, pPipe, pMetric)
+	pRes := noDecSess.encode(noDecSess.photoAvifSpec(1))
+	if pRes.path == "" || pRes.pipe != "avifenc-cq24-s6" || pRes.metric != 0 {
+		t.Fatalf("preset fallback got %+v, want avifenc-cq24-s6", pRes)
 	}
 }
 
@@ -815,6 +815,118 @@ func TestInspectGIF(t *testing.T) {
 		}
 		if _, ok := inspectGIF(p); ok {
 			t.Fatalf("inspectGIF(corrupt) returned ok=true, want false")
+		}
+	})
+}
+
+func TestParseByteSize(t *testing.T) {
+	t.Parallel()
+	valid := []struct {
+		in   string
+		want int64
+	}{
+		{"150000", 150000},
+		{"150000B", 150000},
+		{"150000b", 150000},
+		{" 2048 ", 2048},
+		{"150K", 150_000},
+		{"150k", 150_000},
+		{"150KB", 150_000},
+		{"150kb", 150_000},
+		{"2M", 2_000_000},
+		{"2m", 2_000_000},
+		{"2MB", 2_000_000},
+		{"2mb", 2_000_000},
+		{"100KiB", 102_400},
+		{"100kib", 102_400},
+		{"1MiB", 1_048_576},
+		{"2mib", 2_097_152},
+	}
+	for _, tc := range valid {
+		t.Run("valid/"+tc.in, func(t *testing.T) {
+			got, err := parseByteSize(tc.in)
+			if err != nil {
+				t.Fatalf("parseByteSize(%q) err=%v, want %d", tc.in, err, tc.want)
+			}
+			if got != tc.want {
+				t.Fatalf("parseByteSize(%q) = %d, want %d", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	invalid := []string{
+		"",
+		"   ",
+		"0",
+		"0B",
+		"0KB",
+		"-1",
+		"-100KB",
+		"abc",
+		"KB",
+		"1.5MB",
+		"10GB",
+		"10Ki",
+		"10 KB",
+		"9999999999999999999MB",
+	}
+	for _, in := range invalid {
+		t.Run("invalid/"+in, func(t *testing.T) {
+			if got, err := parseByteSize(in); err == nil {
+				t.Fatalf("parseByteSize(%q) = %d, want error", in, got)
+			}
+		})
+	}
+}
+
+func TestBinarySearchBudget(t *testing.T) {
+	t.Parallel()
+
+	t.Run("exact hit picks highest quality fitting budget", func(t *testing.T) {
+		path, q, sz, exceeded, ok := binarySearchBudget(15, 95, 6000, func(q int) (string, int64, bool) {
+			return "cand", int64(q) * 100, true
+		})
+		if !ok || exceeded || path != "cand" || q != 60 || sz != 6000 {
+			t.Fatalf("got (%q, q=%d, sz=%d, exceeded=%v, ok=%v), want q=60 sz=6000 exceeded=false", path, q, sz, exceeded, ok)
+		}
+	})
+
+	t.Run("all fit picks hi", func(t *testing.T) {
+		_, q, sz, exceeded, ok := binarySearchBudget(15, 95, 20000, func(q int) (string, int64, bool) {
+			return "cand", int64(q) * 100, true
+		})
+		if !ok || exceeded || q != 95 || sz != 9500 {
+			t.Fatalf("got (q=%d, sz=%d, exceeded=%v, ok=%v), want q=95 sz=9500 exceeded=false", q, sz, exceeded, ok)
+		}
+	})
+
+	t.Run("only lo fits picks lo", func(t *testing.T) {
+		_, q, sz, exceeded, ok := binarySearchBudget(15, 95, 1550, func(q int) (string, int64, bool) {
+			return "cand", int64(q) * 100, true
+		})
+		if !ok || exceeded || q != 15 || sz != 1500 {
+			t.Fatalf("got (q=%d, sz=%d, exceeded=%v, ok=%v), want q=15 sz=1500 exceeded=false", q, sz, exceeded, ok)
+		}
+	})
+
+	t.Run("none fit picks smallest candidate with exceeded=true", func(t *testing.T) {
+		_, q, sz, exceeded, ok := binarySearchBudget(15, 95, 1000, func(q int) (string, int64, bool) {
+			return "cand", int64(q) * 100, true
+		})
+		if !ok || !exceeded || q != 15 || sz != 1500 {
+			t.Fatalf("got (q=%d, sz=%d, exceeded=%v, ok=%v), want q=15 sz=1500 exceeded=true", q, sz, exceeded, ok)
+		}
+	})
+
+	t.Run("all over budget prefers smallest size even if not at lo", func(t *testing.T) {
+		_, q, sz, exceeded, ok := binarySearchBudget(15, 95, 1000, func(q int) (string, int64, bool) {
+			if q == 55 {
+				return "cand-55", 1200, true
+			}
+			return "cand", 2000 + int64(q), true
+		})
+		if !ok || !exceeded || q != 55 || sz != 1200 {
+			t.Fatalf("got (q=%d, sz=%d, exceeded=%v, ok=%v), want q=55 sz=1200 exceeded=true", q, sz, exceeded, ok)
 		}
 	})
 }

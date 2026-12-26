@@ -67,6 +67,7 @@ Supported inputs: `.png`, `.jpg`/`.jpeg`, `.gif`, `.svg`, `.ico`. Directories ar
 | `-jobs int` | parallel file workers (0 = auto based on CPU cores) |
 | `-lossless` | maximum lossless compression only (no lossy quantisation or lossy web outputs) |
 | `-max` | slower, maximum compression settings (oxipng -o max -Z, ect -9, cwebp -z 9/-m 6, avifenc -s 4) |
+| `-max-bytes string` | maximum output file size per participating Lane (e.g. `150000`, `150KB`, `1MB`, `100KiB`, `1MiB`) |
 | `-max-width int` | optional maximum width in pixels via vipsthumbnail (never upscales) |
 | `-out string` | output directory (ignored when `-in-place` is set) (default "./optimised") |
 | `-perceptual` | binary-search JPEG/WebP/AVIF quality using ssimulacra2 or dssim |
@@ -77,8 +78,9 @@ Pick the smallest Mode that fits:
 
 - default: fast presets, separate output directory;
 - `-max`: slower and smaller, for final assets;
-- `-perceptual`: measured quality floor (combines with `-max`, not `-lossless`);
-- `-lossless`: no lossy step (allows lossless Variants; combines with `-max`, not `-perceptual`, non-zero GIF flags or `-gif-video`);
+- `-max-bytes`: Byte budget ceiling per participating Lane (photographic JPEG/WebP/AVIF quality search; graphic PNG and Indexed WebP lossless escalation then palette search; soft warning with `budget_exceeded` if unreachable; combines with `-max`, `-max-width`, and `-perceptual`, not `-lossless`);
+- `-perceptual`: measured quality floor (combines with `-max` and `-max-bytes`, not `-lossless`; with `-max-bytes`, budget wins and the winning candidate is scored once, flagging `target_missed` if below `-target`);
+- `-lossless`: no lossy step (allows lossless Variants; combines with `-max`, not `-perceptual`, `-max-bytes`, non-zero GIF flags or `-gif-video`);
 - `-photographic` / `-graphic`: force PNG classification (cannot be combined);
 - `-gif-lossy` / `-gif-colors`: prefer the animated WebP Variant for web delivery; for smaller `.gif` sweeps, see [references/tools.md](references/tools.md);
 - `-gif-video`: opt-in `.mp4` (H.264) and/or `.webm` (VP9) Variants for opaque animated GIFs via system `ffmpeg` (cannot combine with `-lossless`).
@@ -110,5 +112,5 @@ Summarise files processed, total bytes in/out, savings, written paths, each outp
 - Never install, download, update or remove tools without asking the user first.
 - Never run `sudo`, a package manager, or password prompts; hand `fallback` commands to the user.
 - Never compile picrunch or encoders; never call encoders directly or wrap picrunch in shell pipelines.
-- Keep originals untouched unless the user explicitly asks for `-in-place`. Do not combine `-lossless` with `-perceptual`.
+- Keep originals untouched unless the user explicitly asks for `-in-place`. Do not combine `-lossless` with `-perceptual` or `-max-bytes`.
 - On PRoot/Termux or slow machines, avoid `-max` unless asked; prefer default mode or `-lossless`.

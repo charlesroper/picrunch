@@ -157,6 +157,7 @@ Pick the **Mode** that fits your goal:
 | --- | --- | --- |
 | Fast (default) | *(none)* | Everyday runs with fast defaults |
 | Max | `-max` | Final assets where smaller files justify extra time |
+| Budget | `-max-bytes` | Fits each photographic output, graphic PNG and Indexed WebP within a file-size ceiling (e.g. `150KB`, `1MiB`) |
 | Perceptual | `-perceptual` | Automatically finds the smallest JPEG, WebP and AVIF files that meet a chosen visual quality target |
 | Lossless | `-lossless` | Zero quality loss (no lossy compression; also creates lossless `.webp` and `.jxl`) |
 
@@ -176,6 +177,12 @@ Pick the **Mode** that fits your goal:
 
   ```sh
   picrunch -perceptual -target 82 hero.jpg
+  ```
+
+- Fit outputs under a Byte budget (supports raw bytes, `B`, decimal `K`/`KB`/`M`/`MB`, and binary `KiB`/`MiB`; combines with `-max`, `-max-width` and `-perceptual`, not `-lossless`):
+
+  ```sh
+  picrunch -max-bytes 150KB photos/
   ```
 
 - Run strict lossless compression only:

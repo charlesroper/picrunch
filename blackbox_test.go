@@ -3801,3 +3801,746 @@ func TestBlackBoxStagingCleanup(t *testing.T) {
 		}
 	})
 }
+
+func TestBlackBoxMaxBytesFlagValidationAndModes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects invalid and non-positive values", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "cjpeg")
+		src := h.copyFixture("photo.jpg")
+		for _, bad := range []string{"0", "-100", "abc", "10GB", "1.5MB"} {
+			_, stderr, code := h.run("-max-bytes", bad, src)
+			if code != 1 {
+				t.Fatalf("-max-bytes %q: exit=%d, want 1 (stderr=%q)", bad, code, stderr)
+			}
+			if !strings.Contains(stderr, "max-bytes") {
+				t.Fatalf("-max-bytes %q: expected error naming max-bytes, got %q", bad, stderr)
+			}
+		}
+	})
+
+	t.Run("rejects lossless combined with max-bytes", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "cjpeg")
+		src := h.copyFixture("photo.jpg")
+		_, stderr, code := h.run("-lossless", "-max-bytes", "150KB", src)
+		if code != 1 {
+			t.Fatalf("-lossless -max-bytes: exit=%d, want 1 (stderr=%q)", code, stderr)
+		}
+		if !strings.Contains(stderr, "-lossless") || !strings.Contains(stderr, "-max-bytes") {
+			t.Fatalf("expected error naming both flags, got %q", stderr)
+		}
+	})
+
+	t.Run("reports budget mode names and max_bytes in manifest", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "cjpeg")
+		src := h.copyFixture("photo.jpg")
+		cases := []struct {
+			args     []string
+			wantMode string
+			wantMax  int64
+		}{
+			{[]string{"-dry-run", "-max-bytes", "150KB", src}, "budget", 150_000},
+			{[]string{"-dry-run", "-max-bytes", "100KiB", "-max", src}, "budget+max", 102_400},
+			{[]string{"-dry-run", "-max-bytes", "1MB", "-perceptual", src}, "budget+perceptual", 1_000_000},
+			{[]string{"-dry-run", "-max-bytes", "1MiB", "-perceptual", "-max", src}, "budget+perceptual+max", 1_048_576},
+		}
+		for _, tc := range cases {
+			sum := h.runOK(tc.args...)
+			if sum.Mode != tc.wantMode || sum.MaxBytes != tc.wantMax {
+				t.Fatalf("args=%v: got mode=%q max_bytes=%d, want mode=%q max_bytes=%d",
+					tc.args, sum.Mode, sum.MaxBytes, tc.wantMode, tc.wantMax)
+			}
+		}
+		// Default mode omits max_bytes from JSON.
+		stdout, stderr, code := h.run("-dry-run", src)
+		if code != 0 {
+			t.Fatalf("default dry-run failed: code=%d stderr=%q", code, stderr)
+		}
+		if strings.Contains(string(stdout), `"max_bytes"`) {
+			t.Fatalf("expected max_bytes omitted in default mode, got: %s", stdout)
+		}
+	})
+}
+
+func TestBlackBoxMaxBytesPhotographic(t *testing.T) {
+	t.Parallel()
+
+	// Helper to configure monotonic size curves across widened budget bounds.
+	makeQMap := func(pattern string, lo, hi int, sizeFn func(q int) int64) map[string]fakeResult {
+		m := make(map[string]fakeResult, hi-lo+1)
+		for q := lo; q <= hi; q++ {
+			m[fmt.Sprintf(pattern, q)] = fakeResult{Size: int64p(sizeFn(q))}
+		}
+		return m
+	}
+
+	t.Run("independent binary search across widened JPEG WebP AVIF bounds", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "cjpeg", "cwebp", "avifenc", "ect")
+		src := h.copyFixture("photo.jpg")
+		// Budget = 500 bytes (source fixture is larger).
+		// JPEG: size(q) = 200 + q*10 -> highest q <= 500 is q=30 (500 bytes, below old perceptual floor 55).
+		// WebP: size(q) = 406 + q    -> highest q <= 500 is q=94 (500 bytes, above old perceptual ceiling 92).
+		// AVIF: size(cq) = 495 - (cq-55)*10 -> lowest cq <= 500 is cq=55 (495 bytes, above old ceiling 42; < WebP 500).
+		h.setFake("cjpeg", fakeCfg{
+			fakeResult: fakeResult{Size: int64p(64)}, // cjpeg probe
+			ByOutput:   makeQMap("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*10) }),
+		})
+		// ect post-pass shaves 10 bytes off the winning JPEG candidate.
+		h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(490)}})
+		h.setFake("cwebp", fakeCfg{
+			ByOutput: makeQMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(406 + q) }),
+		})
+		h.setFake("avifenc", fakeCfg{
+			ByOutput: makeQMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(495 + (55-cq)*10) }),
+		})
+
+		stdout, stderr, code := h.run("-max-bytes", "500", src)
+		if code != 0 || stderr != "" {
+			t.Fatalf("unexpected failure: code=%d stderr=%q stdout=%s", code, stderr, stdout)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v\nstdout=%s", err, stdout)
+		}
+		if !sum.OK || sum.Mode != "budget" || sum.MaxBytes != 500 {
+			t.Fatalf("unexpected summary: %+v", sum)
+		}
+		jpg := findOutput(t, sum, "jpeg")
+		if jpg.Status != statusOptimised || jpg.Pipeline != "mozjpeg-q30+ect-3" || jpg.BytesOut != 490 || jpg.BudgetExceeded {
+			t.Fatalf("jpeg output = %+v, want mozjpeg-q30+ect-3 490B optimised", jpg)
+		}
+		webp := findOutput(t, sum, "webp")
+		if webp.Status != statusOptimised || webp.Pipeline != "cwebp-q94-m4" || webp.BytesOut != 500 || webp.BudgetExceeded {
+			t.Fatalf("webp output = %+v, want cwebp-q94-m4 500B optimised", webp)
+		}
+		avif := findOutput(t, sum, "avif")
+		if avif.Status != statusOptimised || avif.Pipeline != "avifenc-cq55-s6" || avif.BytesOut != 495 || avif.BudgetExceeded {
+			t.Fatalf("avif output = %+v, want avifenc-cq55-s6 495B optimised", avif)
+		}
+		assertTotalIsSum(t, sum)
+	})
+
+	t.Run("AVIF still skipped when not smaller than WebP under budget", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "cjpeg", "cwebp", "avifenc")
+		src := h.copyFixture("photo.jpg")
+		h.setFake("cjpeg", fakeCfg{
+			fakeResult: fakeResult{Size: int64p(64)},
+			ByOutput:   makeQMap("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(300 + q) }),
+		})
+		h.setFake("cwebp", fakeCfg{
+			ByOutput: makeQMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(300 + q) }),
+		})
+		// AVIF at highest quality cq=12 is 450B (<= 500), WebP at q=95 is 395B -> AVIF >= WebP -> skipped.
+		h.setFake("avifenc", fakeCfg{
+			ByOutput: makeQMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(450) }),
+		})
+		sum := h.runOK("-max-bytes", "500", src)
+		avif := findOutput(t, sum, "avif")
+		if avif.Status != statusSkippedLargerWebP || avif.BytesOut != 0 || avif.BudgetExceeded {
+			t.Fatalf("avif = %+v, want skipped-larger-than-webp", avif)
+		}
+	})
+
+	t.Run("best-effort commit and warning when min quality still exceeds budget", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "cjpeg", "cwebp", "avifenc")
+		src := h.copyFixture("photo.jpg")
+		// Budget = 250B, but min quality produces: JPEG q=15 -> 400B, WebP q=15 -> 350B, AVIF cq=60 -> 300B.
+		h.setFake("cjpeg", fakeCfg{
+			fakeResult: fakeResult{Size: int64p(64)},
+			ByOutput:   makeQMap("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(385 + q) }),
+		})
+		h.setFake("cwebp", fakeCfg{
+			ByOutput: makeQMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(335 + q) }),
+		})
+		h.setFake("avifenc", fakeCfg{
+			ByOutput: makeQMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(300 + (60-cq)*5) }),
+		})
+
+		stdout, stderr, code := h.run("-max-bytes", "250", src)
+		if code != 0 {
+			t.Fatalf("over-budget should exit 0, got %d (stderr=%q)", code, stderr)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v\nstdout=%s", err, stdout)
+		}
+		if !sum.OK {
+			t.Fatalf("expected ok=true on over-budget warning, got %+v", sum)
+		}
+		jpg := findOutput(t, sum, "jpeg")
+		if jpg.Status != statusOptimised || jpg.Pipeline != "mozjpeg-q15" || jpg.BytesOut != 400 || !jpg.BudgetExceeded {
+			t.Fatalf("jpeg = %+v, want mozjpeg-q15 400B budget_exceeded=true", jpg)
+		}
+		webp := findOutput(t, sum, "webp")
+		if webp.Status != statusOptimised || webp.Pipeline != "cwebp-q15-m4" || webp.BytesOut != 350 || !webp.BudgetExceeded {
+			t.Fatalf("webp = %+v, want cwebp-q15-m4 350B budget_exceeded=true", webp)
+		}
+		avif := findOutput(t, sum, "avif")
+		if avif.Status != statusOptimised || avif.Pipeline != "avifenc-cq60-s6" || avif.BytesOut != 300 || !avif.BudgetExceeded {
+			t.Fatalf("avif = %+v, want avifenc-cq60-s6 300B budget_exceeded=true", avif)
+		}
+		if !strings.Contains(stderr, "budget") {
+			t.Fatalf("expected stderr warning mentioning budget, got %q", stderr)
+		}
+		assertTotalIsSum(t, sum)
+	})
+
+	t.Run("combines with -max and -max-width", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "cjpeg", "cwebp", "avifenc", "ect", "vipsthumbnail")
+		src := h.copyFixture("photo.jpg")
+		h.setFake("vipsthumbnail", fakeCfg{fakeResult: fakeResult{CopyInput: true}})
+		h.setFake("cjpeg", fakeCfg{
+			fakeResult: fakeResult{Size: int64p(64)},
+			ByOutput:   makeQMap("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*2) }),
+		})
+		h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(350)}})
+		h.setFake("cwebp", fakeCfg{
+			ByOutput: makeQMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(200 + q*2) }),
+		})
+		h.setFake("avifenc", fakeCfg{
+			ByOutput: makeQMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(200 + (60-cq)*2) }),
+		})
+
+		sum := h.runOK("-max-bytes", "500", "-max", "-max-width", "800", src)
+		if sum.Mode != "budget+max" {
+			t.Fatalf("mode = %q, want budget+max", sum.Mode)
+		}
+		jpg := findOutput(t, sum, "jpeg")
+		if !strings.Contains(jpg.Pipeline, "+ect-9") {
+			t.Fatalf("jpeg pipeline = %q, want +ect-9 under -max", jpg.Pipeline)
+		}
+		webp := findOutput(t, sum, "webp")
+		if !strings.Contains(webp.Pipeline, "-m6") {
+			t.Fatalf("webp pipeline = %q, want -m6 under -max", webp.Pipeline)
+		}
+		avif := findOutput(t, sum, "avif")
+		if !strings.Contains(avif.Pipeline, "-s4") {
+			t.Fatalf("avif pipeline = %q, want -s4 under -max", avif.Pipeline)
+		}
+		logBytes, _ := os.ReadFile(h.logPath)
+		if !strings.Contains(string(logBytes), "vipsthumbnail\t") {
+			t.Fatalf("expected vipsthumbnail to run when -max-width set; log:\n%s", logBytes)
+		}
+	})
+}
+
+func TestBlackBoxMaxBytesWithPerceptual(t *testing.T) {
+	t.Parallel()
+
+	makeQMap := func(pattern string, lo, hi int, sizeFn func(q int) int64) map[string]fakeResult {
+		m := make(map[string]fakeResult, hi-lo+1)
+		for q := lo; q <= hi; q++ {
+			m[fmt.Sprintf(pattern, q)] = fakeResult{Size: int64p(sizeFn(q))}
+		}
+		return m
+	}
+
+	countToolCalls := func(logStr, tool string) int {
+		n := 0
+		for _, line := range strings.Split(logStr, "\n") {
+			if strings.HasPrefix(line, tool+"\t") {
+				n++
+			}
+		}
+		return n
+	}
+
+	t.Run("scores budget winner once with ssimulacra2 and flags target_missed", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "cjpeg", "cwebp", "avifenc", "dwebp", "avifdec", "vipsthumbnail", "ssimulacra2")
+		src := h.copyFixture("photo.jpg")
+		// Budget = 500: JPEG wins q=30 (500B), WebP wins q=85 (500B), AVIF wins cq=40 (490B).
+		h.setFake("cjpeg", fakeCfg{
+			fakeResult: fakeResult{Size: int64p(64)},
+			ByOutput:   makeQMap("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*10) }),
+		})
+		h.setFake("cwebp", fakeCfg{
+			ByOutput: makeQMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(415 + q) }),
+		})
+		h.setFake("avifenc", fakeCfg{
+			ByOutput: makeQMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(490 + (40-cq)*20) }),
+		})
+		h.setFake("ssimulacra2", fakeCfg{
+			ByOutput: map[string]fakeResult{
+				"jpg-q30.png":      {Metric: floatp(74.5)},
+				"photo-q85-w.png":  {Metric: floatp(88.0)},
+				"photo-cq40-a.png": {Metric: floatp(79.0)},
+			},
+		})
+
+		stdout, stderr, code := h.run("-max-bytes", "500", "-perceptual", src)
+		if code != 0 {
+			t.Fatalf("exit=%d, want 0 (stderr=%q stdout=%s)", code, stderr, stdout)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v\nstdout=%s", err, stdout)
+		}
+		if !sum.OK || sum.Mode != "budget+perceptual" || sum.MetricTool != "ssimulacra2" {
+			t.Fatalf("unexpected summary: %+v", sum)
+		}
+		jpg := findOutput(t, sum, "jpeg")
+		if jpg.Pipeline != "mozjpeg-q30" || jpg.Metric != 74.5 || !jpg.TargetMissed {
+			t.Fatalf("jpeg = %+v, want q30 metric=74.5 target_missed=true", jpg)
+		}
+		webp := findOutput(t, sum, "webp")
+		if webp.Pipeline != "cwebp-q85-m4" || webp.Metric != 88.0 || webp.TargetMissed {
+			t.Fatalf("webp = %+v, want q85 metric=88 target_missed=false", webp)
+		}
+		avif := findOutput(t, sum, "avif")
+		if avif.Pipeline != "avifenc-cq40-s6" || avif.Metric != 79.0 || !avif.TargetMissed {
+			t.Fatalf("avif = %+v, want cq40 metric=79 target_missed=true", avif)
+		}
+		if !strings.Contains(stderr, "target") {
+			t.Fatalf("expected stderr warning mentioning target, got %q", stderr)
+		}
+		logBytes, _ := os.ReadFile(h.logPath)
+		logStr := string(logBytes)
+		if got := countToolCalls(logStr, "dwebp"); got != 1 {
+			t.Fatalf("dwebp calls = %d, want 1 (single decode on budget winner)", got)
+		}
+		if got := countToolCalls(logStr, "avifdec"); got != 1 {
+			t.Fatalf("avifdec calls = %d, want 1 (single decode on budget winner)", got)
+		}
+		if got := countToolCalls(logStr, "ssimulacra2"); got != 3 {
+			t.Fatalf("ssimulacra2 calls = %d, want 3 (one per lane)", got)
+		}
+	})
+
+	t.Run("scores budget winner with dssim fallback and flags target_missed", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "cjpeg", "cwebp", "dwebp", "vipsthumbnail", "dssim")
+		src := h.copyFixture("photo.jpg")
+		h.setFake("cjpeg", fakeCfg{
+			fakeResult: fakeResult{Size: int64p(64)},
+			ByOutput:   makeQMap("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*10) }),
+		})
+		h.setFake("cwebp", fakeCfg{
+			ByOutput: makeQMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(415 + q) }),
+		})
+		h.setFake("dssim", fakeCfg{
+			ByOutput: map[string]fakeResult{
+				"jpg-q30.png":     {Metric: floatp(0.009)}, // > 0.005 default -> missed
+				"photo-q85-w.png": {Metric: floatp(0.003)}, // <= 0.005 -> met
+			},
+		})
+
+		stdout, stderr, code := h.run("-max-bytes", "500", "-perceptual", src)
+		if code != 0 {
+			t.Fatalf("exit=%d, want 0 (stderr=%q)", code, stderr)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v", err)
+		}
+		if !sum.OK || sum.MetricTool != "dssim" {
+			t.Fatalf("unexpected summary: %+v", sum)
+		}
+		jpg := findOutput(t, sum, "jpeg")
+		if jpg.Metric != 0.009 || !jpg.TargetMissed {
+			t.Fatalf("jpeg = %+v, want metric=0.009 target_missed=true", jpg)
+		}
+		webp := findOutput(t, sum, "webp")
+		if webp.Metric != 0.003 || webp.TargetMissed {
+			t.Fatalf("webp = %+v, want metric=0.003 target_missed=false", webp)
+		}
+	})
+
+	t.Run("degrades gracefully via missing_tools when no metric tool installed", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "cjpeg", "cwebp", "avifenc")
+		src := h.copyFixture("photo.jpg")
+		h.setFake("cjpeg", fakeCfg{
+			fakeResult: fakeResult{Size: int64p(64)},
+			ByOutput:   makeQMap("jpg-q%d.jpg", 15, 95, func(q int) int64 { return int64(200 + q*10) }),
+		})
+		h.setFake("cwebp", fakeCfg{
+			ByOutput: makeQMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(415 + q) }),
+		})
+		h.setFake("avifenc", fakeCfg{
+			ByOutput: makeQMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(490 + (40-cq)*20) }),
+		})
+
+		stdout, stderr, code := h.run("-max-bytes", "500", "-perceptual", src)
+		if code != 0 || stderr != "" {
+			t.Fatalf("exit=%d stderr=%q, want exit 0 empty stderr", code, stderr)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v", err)
+		}
+		if !sum.OK || sum.MetricTool != "" {
+			t.Fatalf("unexpected summary: %+v", sum)
+		}
+		if !strings.Contains(strings.Join(sum.MissingNote, ","), "ssimulacra2") || !strings.Contains(strings.Join(sum.MissingNote, ","), "dssim") {
+			t.Fatalf("missing_tools = %v, want ssimulacra2 and dssim", sum.MissingNote)
+		}
+		jpg := findOutput(t, sum, "jpeg")
+		if jpg.Pipeline != "mozjpeg-q30" || jpg.Metric != 0 || jpg.TargetMissed {
+			t.Fatalf("jpeg = %+v, want q30 metric=0 target_missed=false", jpg)
+		}
+	})
+}
+
+func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
+	t.Parallel()
+
+	makeNMap := func(pattern string, lo, hi int, sizeFn func(n int) int64) map[string]fakeResult {
+		m := make(map[string]fakeResult, hi-lo+1)
+		for n := lo; n <= hi; n++ {
+			m[fmt.Sprintf(pattern, n)] = fakeResult{Size: int64p(sizeFn(n))}
+		}
+		return m
+	}
+
+	t.Run("escalates lossless effort before reducing palette", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "pngquant", "oxipng", "ect", "cwebp")
+		src := h.copyFixture("flat.png")
+		h.setFake("pngquant", fakeCfg{
+			fakeResult: fakeResult{Size: int64p(500)},
+			ByOutput: map[string]fakeResult{
+				"pq.png":          {Size: int64p(460)},
+				"pq-nofs.png":     {Size: int64p(470)},
+				"pq-esc.png":      {Size: int64p(420)},
+				"pq-nofs-esc.png": {Size: int64p(420)},
+			},
+		})
+		h.setFake("oxipng", fakeCfg{
+			ByOutput: map[string]fakeResult{
+				"oxi.png":     {Size: int64p(450)},
+				"oxi-esc.png": {Size: int64p(390)},
+			},
+		})
+		h.setFake("ect", fakeCfg{
+			ByOutput: map[string]fakeResult{
+				"ect.png":     {Size: int64p(445)},
+				"ect-esc.png": {Size: int64p(380)},
+			},
+		})
+		h.setFake("cwebp", fakeCfg{
+			ByOutput: map[string]fakeResult{
+				"pq-lossless.webp":     {Size: int64p(440)},
+				"near.webp":            {Size: int64p(460)},
+				"pure.webp":            {Size: int64p(470)},
+				"pq-lossless-esc.webp": {Size: int64p(370)},
+				"near-esc.webp":        {Size: int64p(430)},
+				"pure-esc.webp":        {Size: int64p(440)},
+			},
+		})
+
+		stdout, stderr, code := h.run("-max-bytes", "400", src)
+		if code != 0 || stderr != "" {
+			t.Fatalf("exit=%d stderr=%q stdout=%s", code, stderr, stdout)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v", err)
+		}
+		pngOut := findOutput(t, sum, "png")
+		if pngOut.Status != statusOptimised || pngOut.BytesOut != 380 || pngOut.BudgetExceeded {
+			t.Fatalf("png = %+v, want 380B optimised within budget", pngOut)
+		}
+		webpOut := findOutput(t, sum, "webp")
+		if webpOut.Status != statusOptimised || webpOut.BytesOut != 370 || webpOut.BudgetExceeded {
+			t.Fatalf("webp = %+v, want 370B optimised within budget", webpOut)
+		}
+		logBytes, _ := os.ReadFile(h.logPath)
+		logStr := string(logBytes)
+		if !strings.Contains(logStr, "oxipng\t-o\tmax\t-Z") || !strings.Contains(logStr, "ect\t-9") || !strings.Contains(logStr, "cwebp\t-lossless\t-z\t9") {
+			t.Fatalf("expected escalated lossless tool flags in log:\n%s", logStr)
+		}
+		if strings.Contains(logStr, "pq-c") || strings.Contains(logStr, "pq-nofs-c") {
+			t.Fatalf("expected no palette search after escalation fit budget; log:\n%s", logStr)
+		}
+	})
+
+	t.Run("binary searches ncolors independently for PNG and Indexed WebP", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "pngquant", "oxipng", "ect", "cwebp")
+		src := h.copyFixture("flat.png")
+		pqMap := makeNMap("pq-c%d.png", 16, 256, func(n int) int64 { return int64(150 + n) })
+		for k, v := range makeNMap("pq-nofs-c%d.png", 16, 256, func(n int) int64 { return int64(250 + n) }) {
+			pqMap[k] = v
+		}
+		pqMap["pq.png"] = fakeResult{Size: int64p(500)}
+		pqMap["pq-nofs.png"] = fakeResult{Size: int64p(500)}
+		pqMap["pq-esc.png"] = fakeResult{Size: int64p(460)}
+		pqMap["pq-nofs-esc.png"] = fakeResult{Size: int64p(460)}
+		h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Size: int64p(500)}, ByOutput: pqMap})
+
+		oxiMap := makeNMap("oxi-c%d.png", 16, 256, func(n int) int64 { return int64(140 + n) })
+		oxiMap["oxi.png"] = fakeResult{Size: int64p(450)}
+		oxiMap["oxi-esc.png"] = fakeResult{Size: int64p(420)}
+		oxiMap["oxi-win.png"] = fakeResult{Size: int64p(295)}
+		h.setFake("oxipng", fakeCfg{ByOutput: oxiMap})
+
+		ectMap := makeNMap("ect-c%d.png", 16, 256, func(n int) int64 { return int64(140 + n) })
+		ectMap["ect.png"] = fakeResult{Size: int64p(445)}
+		ectMap["ect-esc.png"] = fakeResult{Size: int64p(410)}
+		ectMap["ect-win.png"] = fakeResult{Size: int64p(290)}
+		h.setFake("ect", fakeCfg{ByOutput: ectMap})
+
+		// Indexed WebP: size(n) = 220 + n -> highest n <= 300 is n=80 (300B); thorough winner = 285B.
+		webpMap := makeNMap("pq-lossless-c%d.webp", 16, 256, func(n int) int64 { return int64(220 + n) })
+		webpMap["pq-lossless.webp"] = fakeResult{Size: int64p(450)}
+		webpMap["near.webp"] = fakeResult{Size: int64p(460)}
+		webpMap["pure.webp"] = fakeResult{Size: int64p(470)}
+		webpMap["pq-lossless-esc.webp"] = fakeResult{Size: int64p(410)}
+		webpMap["near-esc.webp"] = fakeResult{Size: int64p(420)}
+		webpMap["pure-esc.webp"] = fakeResult{Size: int64p(430)}
+		webpMap["pq-lossless-win.webp"] = fakeResult{Size: int64p(285)}
+		h.setFake("cwebp", fakeCfg{ByOutput: webpMap})
+
+		stdout, stderr, code := h.run("-max-bytes", "300", src)
+		if code != 0 || stderr != "" {
+			t.Fatalf("exit=%d stderr=%q stdout=%s", code, stderr, stdout)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v", err)
+		}
+		pngOut := findOutput(t, sum, "png")
+		if pngOut.Status != statusOptimised || pngOut.BytesOut != 290 || pngOut.BudgetExceeded || !strings.Contains(pngOut.Pipeline, "pngquant-c160") {
+			t.Fatalf("png = %+v, want pngquant-c160 290B within budget", pngOut)
+		}
+		webpOut := findOutput(t, sum, "webp")
+		if webpOut.Status != statusOptimised || webpOut.BytesOut != 285 || webpOut.BudgetExceeded || !strings.Contains(webpOut.Pipeline, "pngquant-nofs-c80") {
+			t.Fatalf("webp = %+v, want pngquant-nofs-c80 285B within budget", webpOut)
+		}
+		// Palette-search pngquant calls must omit --quality=65-85.
+		logBytes, _ := os.ReadFile(h.logPath)
+		for _, line := range strings.Split(string(logBytes), "\n") {
+			if strings.HasPrefix(line, "pngquant\t") && (strings.Contains(line, "pq-c") || strings.Contains(line, "pq-nofs-c")) {
+				if strings.Contains(line, "--quality=") {
+					t.Fatalf("palette search call must not pass --quality: %s", line)
+				}
+			}
+		}
+	})
+
+	t.Run("graphic PNG over budget at min ncolors commits best-effort with warning", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "pngquant", "oxipng", "cwebp")
+		src := h.copyFixture("flat.png")
+		pqMap := makeNMap("pq-c%d.png", 16, 256, func(n int) int64 { return int64(200 + n) })
+		for k, v := range makeNMap("pq-nofs-c%d.png", 16, 256, func(n int) int64 { return int64(200 + n) }) {
+			pqMap[k] = v
+		}
+		pqMap["pq.png"] = fakeResult{Size: int64p(450)}
+		pqMap["pq-nofs.png"] = fakeResult{Size: int64p(450)}
+		pqMap["pq-esc.png"] = fakeResult{Size: int64p(420)}
+		pqMap["pq-nofs-esc.png"] = fakeResult{Size: int64p(420)}
+		h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Size: int64p(450)}, ByOutput: pqMap})
+
+		oxiMap := makeNMap("oxi-c%d.png", 16, 256, func(n int) int64 { return int64(180 + n) })
+		oxiMap["oxi.png"] = fakeResult{Size: int64p(430)}
+		oxiMap["oxi-esc.png"] = fakeResult{Size: int64p(400)}
+		oxiMap["oxi-win.png"] = fakeResult{Size: int64p(196)}
+		h.setFake("oxipng", fakeCfg{ByOutput: oxiMap})
+
+		webpMap := makeNMap("pq-lossless-c%d.webp", 16, 256, func(n int) int64 { return int64(180 + n) })
+		webpMap["pq-lossless.webp"] = fakeResult{Size: int64p(430)}
+		webpMap["near.webp"] = fakeResult{Size: int64p(440)}
+		webpMap["pure.webp"] = fakeResult{Size: int64p(450)}
+		webpMap["pq-lossless-esc.webp"] = fakeResult{Size: int64p(400)}
+		webpMap["near-esc.webp"] = fakeResult{Size: int64p(410)}
+		webpMap["pure-esc.webp"] = fakeResult{Size: int64p(420)}
+		webpMap["pq-lossless-win.webp"] = fakeResult{Size: int64p(196)}
+		h.setFake("cwebp", fakeCfg{ByOutput: webpMap})
+
+		stdout, stderr, code := h.run("-max-bytes", "150", src)
+		if code != 0 {
+			t.Fatalf("exit=%d, want 0 (stderr=%q)", code, stderr)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v", err)
+		}
+		if !sum.OK {
+			t.Fatalf("expected ok=true, got %+v", sum)
+		}
+		pngOut := findOutput(t, sum, "png")
+		if pngOut.Status != statusOptimised || pngOut.BytesOut != 196 || !pngOut.BudgetExceeded {
+			t.Fatalf("png = %+v, want 196B budget_exceeded=true", pngOut)
+		}
+		webpOut := findOutput(t, sum, "webp")
+		if webpOut.Status != statusOptimised || webpOut.BytesOut != 196 || !webpOut.BudgetExceeded {
+			t.Fatalf("webp = %+v, want 196B budget_exceeded=true", webpOut)
+		}
+		if !strings.Contains(stderr, "budget") {
+			t.Fatalf("expected stderr budget warning, got %q", stderr)
+		}
+	})
+
+	t.Run("photographic PNG keeps PNG lossless while WebP and AVIF use photo budget search", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "pngquant", "oxipng", "cwebp", "avifenc")
+		src := h.copyFixture("photographic.png")
+		// pngquant exits 99 -> photographic PNG.
+		h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Exit: intp(99)}})
+		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(900)}})
+		h.setFake("cwebp", fakeCfg{
+			ByOutput: makeNMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(200 + q*5) }),
+		})
+		h.setFake("avifenc", fakeCfg{
+			ByOutput: makeNMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(380 + (50-cq)*25) }),
+		})
+
+		stdout, stderr, code := h.run("-max-bytes", "400", src)
+		if code != 0 || stderr != "" {
+			t.Fatalf("exit=%d stderr=%q stdout=%s", code, stderr, stdout)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v", err)
+		}
+		pngOut := findOutput(t, sum, "png")
+		if pngOut.Pipeline != "oxipng" || pngOut.BytesOut != 900 || pngOut.BudgetExceeded {
+			t.Fatalf("png = %+v, want lossless oxipng 900B unaffected by budget", pngOut)
+		}
+		webpOut := findOutput(t, sum, "webp")
+		if webpOut.Pipeline != "cwebp-q40-m4" || webpOut.BytesOut != 400 || webpOut.BudgetExceeded {
+			t.Fatalf("webp = %+v, want cwebp-q40-m4 400B", webpOut)
+		}
+		avifOut := findOutput(t, sum, "avif")
+		if avifOut.Pipeline != "avifenc-cq50-s6" || avifOut.BytesOut != 380 || avifOut.BudgetExceeded {
+			t.Fatalf("avif = %+v, want avifenc-cq50-s6 380B", avifOut)
+		}
+	})
+
+	t.Run("borderline PNG prefers WebP candidate that meets budget over one that exceeds", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "pngquant", "oxipng", "cwebp", "avifenc")
+		src := h.copyFixture("flat.png")
+		// Borderline: pq.png succeeds (65-85), pq-probe.png exits 99 (85-100).
+		h.setFake("pngquant", fakeCfg{
+			fakeResult: fakeResult{Size: int64p(300)},
+			ByOutput: map[string]fakeResult{
+				"pq-probe.png": {Exit: intp(99)},
+			},
+		})
+		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(280)}})
+		// Graphic WebP fits <= 400 (390B), while photo WebP even at q=15 is 450B (> 400).
+		webpMap := makeNMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(435 + q) })
+		webpMap["pq-lossless.webp"] = fakeResult{Size: int64p(390)}
+		webpMap["near.webp"] = fakeResult{Size: int64p(420)}
+		webpMap["pure.webp"] = fakeResult{Size: int64p(430)}
+		h.setFake("cwebp", fakeCfg{ByOutput: webpMap})
+		// AVIF at cq=60 is 395B (>= winning graphic WebP 390B -> skipped-larger-than-webp).
+		h.setFake("avifenc", fakeCfg{
+			ByOutput: makeNMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(395 + (60-cq)*5) }),
+		})
+
+		stdout, stderr, code := h.run("-max-bytes", "400", src)
+		if code != 0 || stderr != "" {
+			t.Fatalf("exit=%d stderr=%q stdout=%s", code, stderr, stdout)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v", err)
+		}
+		webpOut := findOutput(t, sum, "webp")
+		if webpOut.Status != statusOptimised || webpOut.BytesOut != 390 || webpOut.BudgetExceeded || !strings.Contains(webpOut.Pipeline, "pngquant-nofs") {
+			t.Fatalf("webp = %+v, want graphic 390B meeting budget", webpOut)
+		}
+		avifOut := findOutput(t, sum, "avif")
+		if avifOut.Status != statusSkippedLargerWebP {
+			t.Fatalf("avif = %+v, want skipped-larger-than-webp", avifOut)
+		}
+	})
+
+	t.Run("borderline PNG picks photo WebP when photo meets budget and graphic exceeds", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "pngquant", "oxipng", "cwebp", "avifenc")
+		src := h.copyFixture("flat.png")
+		pqMap := makeNMap("pq-nofs-c%d.png", 16, 256, func(n int) int64 { return int64(420 + n) })
+		pqMap["pq-probe.png"] = fakeResult{Exit: intp(99)}
+		h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Size: int64p(300)}, ByOutput: pqMap})
+		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(280)}})
+		// Graphic WebP even at min ncolors is 416B (> 400); photo WebP fits at 395B (<= 400).
+		webpMap := makeNMap("photo-q%d.webp", 15, 95, func(q int) int64 { return int64(395 + (q-60)*20) })
+		for k, v := range makeNMap("pq-lossless-c%d.webp", 16, 256, func(n int) int64 { return int64(400 + n) }) {
+			webpMap[k] = v
+		}
+		webpMap["pq-lossless.webp"] = fakeResult{Size: int64p(450)}
+		webpMap["near.webp"] = fakeResult{Size: int64p(460)}
+		webpMap["pure.webp"] = fakeResult{Size: int64p(470)}
+		webpMap["pq-lossless-esc.webp"] = fakeResult{Size: int64p(440)}
+		webpMap["near-esc.webp"] = fakeResult{Size: int64p(450)}
+		webpMap["pure-esc.webp"] = fakeResult{Size: int64p(460)}
+		webpMap["pq-lossless-win.webp"] = fakeResult{Size: int64p(416)}
+		h.setFake("cwebp", fakeCfg{ByOutput: webpMap})
+		h.setFake("avifenc", fakeCfg{
+			ByOutput: makeNMap("photo-cq%d.avif", 12, 60, func(cq int) int64 { return int64(350 + (40-cq)*60) }),
+		})
+
+		stdout, stderr, code := h.run("-max-bytes", "400", src)
+		if code != 0 || stderr != "" {
+			t.Fatalf("exit=%d stderr=%q stdout=%s", code, stderr, stdout)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v", err)
+		}
+		webpOut := findOutput(t, sum, "webp")
+		if webpOut.Status != statusOptimised || webpOut.BytesOut != 395 || webpOut.BudgetExceeded || !strings.HasPrefix(webpOut.Pipeline, "cwebp-q") {
+			t.Fatalf("webp = %+v, want photo 395B meeting budget", webpOut)
+		}
+		avifOut := findOutput(t, sum, "avif")
+		if avifOut.Status != statusOptimised || avifOut.BytesOut != 350 {
+			t.Fatalf("avif = %+v, want 350B optimised", avifOut)
+		}
+	})
+
+	t.Run("GIF SVG and ICO are unaffected by -max-bytes", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "gifsicle", "gif2webp", "svgo", "oxipng", "pngquant", "icotool")
+		h.copyFixture("image.svg")
+		h.copyFixture("multi.ico")
+		// Create a tiny valid GIF in work dir.
+		gifPath := filepath.Join(h.work, "anim.gif")
+		g := &gif.GIF{
+			Config: image.Config{Width: 4, Height: 4},
+			Image: []*image.Paletted{
+				image.NewPaletted(image.Rect(0, 0, 4, 4), color.Palette{color.RGBA{255, 0, 0, 255}}),
+			},
+			Delay: []int{0},
+		}
+		var gb bytes.Buffer
+		if err := gif.EncodeAll(&gb, g); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(gifPath, gb.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h.setFake("gifsicle", fakeCfg{fakeResult: fakeResult{Size: int64p(30)}})
+		h.setFake("gif2webp", fakeCfg{fakeResult: fakeResult{Size: int64p(25)}})
+		h.setFake("svgo", fakeCfg{fakeResult: fakeResult{Size: int64p(80)}})
+		h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Size: int64p(50)}})
+		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(40)}})
+
+		stdout, stderr, code := h.run("-max-bytes", "10", h.work)
+		if code != 0 || stderr != "" {
+			t.Fatalf("exit=%d stderr=%q stdout=%s", code, stderr, stdout)
+		}
+		var sum Summary
+		if err := json.Unmarshal(stdout, &sum); err != nil {
+			t.Fatalf("parse manifest: %v", err)
+		}
+		for _, item := range sum.Items {
+			for _, o := range item.Outputs {
+				if o.BudgetExceeded || o.TargetMissed {
+					t.Fatalf("untouched format output unexpectedly flagged: %+v", o)
+				}
+			}
+		}
+	})
+}

@@ -13,20 +13,29 @@ import (
 )
 
 // qualityLaneSpec parameterises a quality-tunable encoder Lane (MozJPEG,
-// photographic WebP, photographic AVIF) so perceptual search and preset
-// fallback share one argument builder and pipeline formatter.
+// photographic WebP, photographic AVIF) so perceptual search, byte-budget
+// search, and preset fallback share one argument builder and pipeline formatter.
 type qualityLaneSpec struct {
-	presetFile string
-	lo, hi     int
-	steps      int
-	presetQ    int
-	canDecode  func(reg *toolRegistry) bool
-	candName   func(q int) string
+	presetFile         string
+	lo, hi             int
+	budgetLo, budgetHi int
+	steps              int
+	presetQ            int
+	canDecode          func(reg *toolRegistry) bool
+	candName           func(q int) string
 	// Decoded temp names (jpg-q%d.png, photo-q%d-w.png, photo-cq%d-a.png) are keyed by blackbox_test.go's metricByCandidate.
 	decName  func(q int) string
 	encode   func(q int, out string) bool
 	decode   func(cand, outPNG string) bool
 	pipeline func(q int) string
+}
+
+type laneEncodeResult struct {
+	path           string
+	pipe           string
+	metric         float64
+	budgetExceeded bool
+	targetMissed   bool
 }
 
 // perceptualSession owns reference-PNG decoding, metric tool selection,
@@ -87,8 +96,36 @@ func (s *perceptualSession) hasMetricTool() bool {
 	return metricToolName(s.reg) != ""
 }
 
-func (s *perceptualSession) encode(spec qualityLaneSpec) (candPath, pipe string, metric float64) {
-	if s.cfg.Perceptual && s.hasMetricTool() && spec.canDecode(s.reg) {
+func (s *perceptualSession) encode(spec qualityLaneSpec) laneEncodeResult {
+	if s.cfg.MaxBytes > 0 {
+		p, q, _, exceeded, ok := binarySearchBudget(spec.budgetLo, spec.budgetHi, s.cfg.MaxBytes, func(q int) (string, int64, bool) {
+			out := filepath.Join(s.tmpDir, spec.candName(q))
+			if !spec.encode(q, out) {
+				return "", 0, false
+			}
+			sz, ok := nonEmptySize(out)
+			return out, sz, ok
+		})
+		if ok {
+			res := laneEncodeResult{
+				path:           p,
+				pipe:           spec.pipeline(q),
+				budgetExceeded: exceeded,
+			}
+			if s.cfg.Perceptual && s.hasMetricTool() && spec.canDecode(s.reg) {
+				if ref := s.ref(); ref != "" {
+					dec := filepath.Join(s.tmpDir, spec.decName(q))
+					if spec.decode(p, dec) {
+						if score, meets, ok := scoreCandidate(s.cfg, s.reg, ref, dec); ok {
+							res.metric = score
+							res.targetMissed = !meets
+						}
+					}
+				}
+			}
+			return res
+		}
+	} else if s.cfg.Perceptual && s.hasMetricTool() && spec.canDecode(s.reg) {
 		if ref := s.ref(); ref != "" {
 			p, q, score, ok := searchPerceptual(spec.lo, spec.hi, spec.steps, s.cfg, s.reg, ref, func(q int) (string, string) {
 				out := filepath.Join(s.tmpDir, spec.candName(q))
@@ -105,17 +142,21 @@ func (s *perceptualSession) encode(spec qualityLaneSpec) (candPath, pipe string,
 				return out, dec
 			})
 			if ok {
-				return p, spec.pipeline(q), score
+				return laneEncodeResult{path: p, pipe: spec.pipeline(q), metric: score}
 			}
 		}
 	}
 	out := filepath.Join(s.tmpDir, spec.presetFile)
 	if spec.encode(spec.presetQ, out) {
-		if _, ok := nonEmptySize(out); ok {
-			return out, spec.pipeline(spec.presetQ), 0
+		if sz, ok := nonEmptySize(out); ok {
+			return laneEncodeResult{
+				path:           out,
+				pipe:           spec.pipeline(spec.presetQ),
+				budgetExceeded: s.cfg.MaxBytes > 0 && sz > s.cfg.MaxBytes,
+			}
 		}
 	}
-	return "", "", 0
+	return laneEncodeResult{}
 }
 
 func (s *perceptualSession) mozjpegSpec() qualityLaneSpec {
@@ -123,6 +164,8 @@ func (s *perceptualSession) mozjpegSpec() qualityLaneSpec {
 		presetFile: "moz.jpg",
 		lo:         55,
 		hi:         92,
+		budgetLo:   15,
+		budgetHi:   95,
 		steps:      4,
 		presetQ:    80,
 		canDecode: func(*toolRegistry) bool {
@@ -152,6 +195,8 @@ func (s *perceptualSession) photoWebpSpec(threads int) qualityLaneSpec {
 		presetFile: "photo.webp",
 		lo:         55,
 		hi:         92,
+		budgetLo:   15,
+		budgetHi:   95,
 		steps:      4,
 		presetQ:    80,
 		canDecode: func(reg *toolRegistry) bool {
@@ -183,14 +228,17 @@ func (s *perceptualSession) photoAvifSpec(threads int) qualityLaneSpec {
 	if s.cfg.Max {
 		speed = "4"
 	}
-	// Map unified q in [12, 42] to cq-level = 54 - q (higher q = lower cq = higher quality; preset q=30 -> cq=24).
-	cqFor := func(q int) int { return 54 - q }
+	// Map unified q to cq-level = 72 - q (higher q = lower cq = higher quality):
+	// perceptual [30, 60] -> cq [42, 12] (preset q=48 -> cq=24); budget [12, 60] -> cq [60, 12].
+	cqFor := func(q int) int { return 72 - q }
 	return qualityLaneSpec{
 		presetFile: "photo.avif",
-		lo:         12,
-		hi:         42,
+		lo:         30,
+		hi:         60,
+		budgetLo:   12,
+		budgetHi:   60,
 		steps:      4,
-		presetQ:    30,
+		presetQ:    48,
 		canDecode: func(reg *toolRegistry) bool {
 			return reg.Has(toolAvifdec)
 		},
@@ -266,26 +314,49 @@ func decodeJPEGToPNG(src, outPNG string) bool {
 	return true
 }
 
+func metricTargetFor(metricTool string, cfg Config) (target float64, lowerIsBetter bool) {
+	if metricTool == toolDssim {
+		t := cfg.Target
+		if t >= 1.0 {
+			t = 0.005
+		}
+		return t, true
+	}
+	return cfg.Target, false
+}
+
+func scoreCandidate(cfg Config, reg *toolRegistry, refPNG, decPNG string) (score float64, meets bool, ok bool) {
+	metricTool := metricToolName(reg)
+	if metricTool == "" {
+		return 0, false, false
+	}
+	stdout, _, code, err := reg.Run(reg.Path(metricTool), refPNG, decPNG)
+	if err != nil || code != 0 {
+		return 0, false, false
+	}
+	score, ok = parseMetric(stdout)
+	if !ok {
+		return 0, false, false
+	}
+	target, lowerIsBetter := metricTargetFor(metricTool, cfg)
+	if lowerIsBetter {
+		return score, score <= target, true
+	}
+	return score, score >= target, true
+}
+
 func searchPerceptual(lo, hi, steps int, cfg Config, reg *toolRegistry, refPNG string, encode func(q int) (candPath, decPNG string)) (string, int, float64, bool) {
 	metricTool := metricToolName(reg)
 	if metricTool == "" {
 		return "", 0, 0, false
 	}
-	useDSSIM := metricTool == toolDssim
-	target := cfg.Target
-	if useDSSIM && target >= 1.0 {
-		target = 0.005
-	}
+	target, useDSSIM := metricTargetFor(metricTool, cfg)
 	eval := func(q int) (string, float64, bool) {
 		cand, dec := encode(q)
 		if cand == "" || dec == "" {
 			return "", 0, false
 		}
-		stdout, _, code, err := reg.Run(reg.Path(metricTool), refPNG, dec)
-		if err != nil || code != 0 {
-			return "", 0, false
-		}
-		score, ok := parseMetric(stdout)
+		score, _, ok := scoreCandidate(cfg, reg, refPNG, dec)
 		return cand, score, ok
 	}
 	return binarySearchQuality(lo, hi, steps, target, useDSSIM, eval)
@@ -328,6 +399,46 @@ func binarySearchQuality(lo, hi, steps int, target float64, lowerScoreIsBetter b
 		return fallbackPath, fallbackQ, fallbackScore, true
 	}
 	return "", 0, 0, false
+}
+
+// binarySearchBudget finds the highest quality q in [lo, hi] whose output fits
+// within maxBytes. When no candidate fits, it returns the smallest evaluated
+// candidate with exceeded=true.
+func binarySearchBudget(lo, hi int, maxBytes int64, eval func(q int) (string, int64, bool)) (string, int, int64, bool, bool) {
+	var bestPath string
+	var bestQ int
+	var bestSize int64
+	found := false
+
+	var fallbackPath string
+	var fallbackQ int
+	var fallbackSize int64
+
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		path, sz, ok := eval(mid)
+		if !ok {
+			break
+		}
+		if fallbackPath == "" || sz < fallbackSize || (sz == fallbackSize && mid > fallbackQ) {
+			fallbackPath, fallbackQ, fallbackSize = path, mid, sz
+		}
+		if sz <= maxBytes {
+			if !found || mid > bestQ {
+				bestPath, bestQ, bestSize, found = path, mid, sz, true
+			}
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if found {
+		return bestPath, bestQ, bestSize, false, true
+	}
+	if fallbackPath != "" {
+		return fallbackPath, fallbackQ, fallbackSize, true, true
+	}
+	return "", 0, 0, false, false
 }
 
 func parseMetric(out string) (float64, bool) {

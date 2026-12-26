@@ -582,3 +582,42 @@ func TestRealEncodersGIFVideo(t *testing.T) {
 		})
 	}
 }
+
+func TestRealEncodersMaxBytes(t *testing.T) {
+	requireFullSuite(t)
+	requireRealTool(t, "cwebp")
+
+	work := filepath.Join(t.TempDir(), "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"photo.jpg", "flat.png"} {
+		b, err := os.ReadFile(fixturePath(t, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(work, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Pick a tight budget that exercises photographic binary search on photo.jpg
+	// and effort escalation / palette search on flat.png with real encoders.
+	sum, code, stderr := runReal(t, work, "-max-bytes", "3KB", work)
+	if code != 0 || !sum.OK || sum.Mode != "budget" || sum.MaxBytes != 3000 {
+		t.Fatalf("exit=%d ok=%v mode=%q max_bytes=%d stderr=%q manifest=%+v", code, sum.OK, sum.Mode, sum.MaxBytes, stderr, sum)
+	}
+	assertNoStagingDirs(t, work)
+	assertTotalIsSum(t, sum)
+	for _, item := range sum.Items {
+		for _, out := range item.Outputs {
+			if out.Status != statusOptimised {
+				continue
+			}
+			assertFileSize(t, out.Target, out.BytesOut)
+			if !out.BudgetExceeded && out.BytesOut > sum.MaxBytes {
+				t.Fatalf("output %s reported within budget but bytes_out=%d > max_bytes=%d", out.Target, out.BytesOut, sum.MaxBytes)
+			}
+		}
+	}
+}
