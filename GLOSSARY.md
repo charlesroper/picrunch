@@ -21,7 +21,7 @@ The structured JSON report of a run, listing each source's outputs, their status
 _Avoid_: output file, log
 
 **Mode**:
-The operating preset of a run — fast, lossless, max, perceptual, or perceptual combined with max — selecting which **Lanes** run and their encoder settings. `-max` trades more time for smaller output without lowering perceptual quality.
+The operating preset of a run — fast, lossless, max, perceptual, budget, or compatible combinations thereof — selecting which **Lanes** run and their encoder settings. `-max` trades more time for smaller output without lowering perceptual quality.
 _Avoid_: configuration, settings
 
 **Photographic PNG**:
@@ -31,3 +31,15 @@ _Avoid_: photo-like, PNG photo
 **Catalogue**:
 The frozen per-platform mapping of external encoder tools to their official native prebuilt download sources, WASM fallback modules, or distro fallback instructions.
 _Avoid_: tool list, registry, manifest
+
+**Run journal**:
+An ephemeral per-file record of completed **Optimised outputs** and **Variants** written during a run so an interrupted run preserves what finished and a resumed run can skip completed files without altering the final **Manifest**. Deleted once the run completes.
+_Avoid_: checkpoint, sidecar, state file, resume log
+
+**Byte budget**:
+A maximum output file-size ceiling applied independently to each participating **Lane**, steering encoder quality or palette size to the highest fidelity that fits within the ceiling.
+_Avoid_: target size, size cap, file-size limit
+
+**Indexed WebP**:
+A lossless WebP **Variant** encoded from a palette-quantised graphic PNG, trading colour count for smaller lossless compression without introducing lossy artefacts.
+_Avoid_: quantised WebP, paletted WebP, graphic lossless WebP
