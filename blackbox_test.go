@@ -2857,6 +2857,9 @@ func TestBlackBoxGifVideo(t *testing.T) {
 				h := newHarness(t, "ffmpeg")
 				writeTestGIF(t, filepath.Join(h.work, "anim.gif"), 12, 8, 2, false, false, false, 1000)
 				writeTestGIF(t, filepath.Join(h.work, "ANIM.GIF"), 12, 8, 2, false, false, false, 1000)
+				if entries, err := os.ReadDir(h.work); err == nil && len(entries) < 2 {
+					t.Skip("case-insensitive filesystem cannot hold both anim.gif and ANIM.GIF")
+				}
 				stdout, stderr, code := h.run(args...)
 				if code != 2 {
 					t.Fatalf("exit=%d, want 2 (stdout=%s stderr=%q)", code, stdout, stderr)
@@ -2885,6 +2888,9 @@ func TestBlackBoxGifVideo(t *testing.T) {
 			h := newHarness(t, "ffmpeg")
 			writeTestGIF(t, filepath.Join(h.work, "anim.gif"), 12, 8, 2, false, false, false, 1000)
 			writeTestGIF(t, filepath.Join(h.work, "ANIM.GIF"), 12, 8, 2, false, false, false, 1000)
+			if entries, err := os.ReadDir(h.work); err == nil && len(entries) < 2 {
+				t.Skip("case-insensitive filesystem cannot hold both anim.gif and ANIM.GIF")
+			}
 			stdout, stderr, code := h.run("-gif-video=webm", ".")
 			if code != 2 {
 				t.Fatalf("exit=%d, want 2 (stdout=%s stderr=%q)", code, stdout, stderr)

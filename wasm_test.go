@@ -568,7 +568,7 @@ func runWithCacheEnv(t *testing.T, h *harness, xdgCache string, args ...string) 
 		"XDG_CACHE_HOME=" + xdgCache,
 	}
 	if runtime.GOOS == "windows" {
-		env = append(env, "SYSTEMROOT="+os.Getenv("SYSTEMROOT"))
+		env = append(env, "SYSTEMROOT="+os.Getenv("SYSTEMROOT"), "LOCALAPPDATA="+xdgCache)
 	}
 	cmd.Env = env
 	var stderr strings.Builder
