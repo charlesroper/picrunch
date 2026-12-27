@@ -17,6 +17,8 @@ only the judgement calls a reviewer must check.
 - **Every failure path reaches the report.** A per-output error must
   set `ok=false` and the exit code (2), never only log or be dropped;
   a new error branch in a handler needs a test that checks both.
+  Non-output state writes or removals (such as the Run journal) must
+  at least warn on `stderr` rather than discard errors silently.
 - **Docs follow behaviour in the same diff.** A change to flags, report
   fields, statuses or exit codes updates `skills/picrunch/SKILL.md` (the
   canonical flag table), `skills/picrunch/references/` (tool matrix,
