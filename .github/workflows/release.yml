@@ -23,7 +23,7 @@ jobs:
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: release --clean
+          args: release --clean ${{ hashFiles(format('release-notes/{0}.md', github.ref_name)) != '' && format('--release-header=release-notes/{0}.md', github.ref_name) || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # GoReleaser forces ANSI colour when CI is set.

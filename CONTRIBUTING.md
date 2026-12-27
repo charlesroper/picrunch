@@ -64,18 +64,20 @@ npx skills add ./ --skill picrunch -a opencode -g -y --copy
 
 ## Cut a release
 
-1. Create an annotated or lightweight `vX.Y.Z` tag (eg `v0.5.0`):
+1. *(Optional)* Add a short human-readable summary at `release-notes/vX.Y.Z.md` and commit it. If present, `.github/workflows/release.yml` passes it as `--release-header` above the grouped changelog.
+
+2. Create an annotated or lightweight `vX.Y.Z` tag (eg `v0.5.0`):
 
    ```sh
    git tag v0.5.0
    ```
 
-2. Push the tag to `origin`:
+3. Push the tag to `origin`:
 
    ```sh
    git push origin v0.5.0
    ```
 
-Tag pushes trigger `.github/workflows/release.yml`, which runs GoReleaser (`.goreleaser.yaml`) to build reproducible archives for all five targets (`CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `main.version=vX.Y.Z`). GoReleaser publishes the archives with `checksums.txt` via `release.mode: append` alongside `.github/workflows/wasi.yml`'s `wasm-checksums.txt`.
+Tag pushes trigger `.github/workflows/release.yml`, which runs GoReleaser (`.goreleaser.yaml`) to build reproducible archives for all five targets (`CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `main.version=vX.Y.Z`). GoReleaser publishes the archives with `checksums.txt` via `release.mode: append` alongside `.github/workflows/wasi.yml`'s `wasm-checksums.txt`, with a grouped changelog (`Features`, `Performance`, `Fixes`, `Documentation`).
 
 On every push and pull request, CI's `release` job validates `.goreleaser.yaml` and runs `goreleaser release --snapshot --clean`.
