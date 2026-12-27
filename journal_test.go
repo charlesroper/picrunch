@@ -115,6 +115,7 @@ func TestBlackBoxJournalSurvivesKillAndResumeMatchesUninterrupted(t *testing.T) 
 
 	ready := filepath.Join(h.root, "ready")
 	wait := filepath.Join(h.root, "wait")
+	t.Cleanup(func() { _ = os.WriteFile(wait, nil, 0o644) })
 
 	// First file completes with oxipng; second file blocks on oxipng until killed.
 	h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Exit: intp(1)}})
@@ -160,7 +161,8 @@ func TestBlackBoxJournalSurvivesKillAndResumeMatchesUninterrupted(t *testing.T) 
 	resumedSum := h.runOK("-resume", "-jobs", "1", "-out", outDir, inDir)
 
 	if calls := countFakeCalls(t, h.logPath, "oxipng"); calls != 1 {
-		t.Fatalf("expected oxipng called once on resume (only b.png), got %d", calls)
+		logData, _ := os.ReadFile(h.logPath)
+		t.Fatalf("expected oxipng called once on resume (only b.png), got %d\nlog:\n%s\nresumed:\n%+v", calls, string(logData), resumedSum)
 	}
 	if left := findJournals(t, outDir); len(left) != 0 {
 		t.Fatalf("expected journal deleted after resume completion, got %v", left)
@@ -210,6 +212,7 @@ func TestBlackBoxResumeInPlacePreservesBytesInAndSkipsCompleted(t *testing.T) {
 
 	ready := filepath.Join(h.root, "ready")
 	wait := filepath.Join(h.root, "wait")
+	t.Cleanup(func() { _ = os.WriteFile(wait, nil, 0o644) })
 
 	h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Exit: intp(1)}})
 	h.setFake("oxipng", fakeCfg{Sequence: []fakeResult{
@@ -387,7 +390,7 @@ func TestBlackBoxJournalDeletedOnExit2(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(inDir, "a.png"), bytes.Repeat([]byte("a"), 1000), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(inDir, "a.PNG"), bytes.Repeat([]byte("b"), 1000), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(inDir, "a.jpg"), bytes.Repeat([]byte("b"), 1000), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, _, code := h.run("-out", outDir, inDir)
@@ -416,6 +419,7 @@ func TestBlackBoxJournalConcurrentDifferentTargetsAndSameTargetBusy(t *testing.T
 
 	ready := filepath.Join(h.root, "ready")
 	release := filepath.Join(h.root, "release")
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
 	h.setFake("pngquant", fakeCfg{fakeResult: fakeResult{Exit: intp(1)}})
 	h.setFake("oxipng", fakeCfg{ByOutput: map[string]fakeResult{
 		"oxi.png": {Size: int64p(400), ReadyFile: ready, WaitFile: release},
