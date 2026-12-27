@@ -96,6 +96,25 @@ func TestJournalPathDiffersByTargetAndMode(t *testing.T) {
 	}
 }
 
+func TestJournalAdvisoryLockRejectsSecondOpen(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	inDir := filepath.Join(dir, "in")
+	outDir := filepath.Join(dir, "out")
+	if err := os.MkdirAll(inDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{OutDir: outDir, Target: 82, GifLossy: 30}
+	j1, err := openRunJournal(inDir, inDir, cfg, nil)
+	if err != nil {
+		t.Fatalf("first openRunJournal failed: %v", err)
+	}
+	defer j1.close()
+	if _, err := openRunJournal(inDir, inDir, cfg, nil); err == nil {
+		t.Fatalf("expected second openRunJournal to fail while journal is locked")
+	}
+}
+
 func TestBlackBoxJournalSurvivesKillAndResumeMatchesUninterrupted(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -158,11 +177,18 @@ func TestBlackBoxJournalSurvivesKillAndResumeMatchesUninterrupted(t *testing.T) 
 	// Resume: oxipng succeeds immediately; a.png must NOT be re-encoded.
 	h.tools["oxipng"] = &fakeCfg{fakeResult: fakeResult{Size: int64p(500)}}
 	h.writeConfig()
-	resumedSum := h.runOK("-resume", "-jobs", "1", "-out", outDir, inDir)
+	stdout, resumedStderr, code := h.run("-resume", "-jobs", "1", "-out", outDir, inDir)
+	if code != 0 {
+		t.Fatalf("resume failed: code=%d stderr=%q stdout=%s", code, resumedStderr, stdout)
+	}
+	var resumedSum Summary
+	if err := json.Unmarshal(stdout, &resumedSum); err != nil {
+		t.Fatalf("resume manifest: %v\nstdout=%s stderr=%q", err, stdout, resumedStderr)
+	}
 
 	if calls := countFakeCalls(t, h.logPath, "oxipng"); calls != 1 {
 		logData, _ := os.ReadFile(h.logPath)
-		t.Fatalf("expected oxipng called once on resume (only b.png), got %d\nlog:\n%s\nresumed:\n%+v", calls, string(logData), resumedSum)
+		t.Fatalf("expected oxipng called once on resume (only b.png), got %d\nstderr:\n%s\njournal:\n%s\nlog:\n%s\nresumed:\n%+v", calls, resumedStderr, string(jData), string(logData), resumedSum)
 	}
 	if left := findJournals(t, outDir); len(left) != 0 {
 		t.Fatalf("expected journal deleted after resume completion, got %v", left)
