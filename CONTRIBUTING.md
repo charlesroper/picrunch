@@ -64,7 +64,7 @@ npx skills add ./ --skill picrunch -a opencode -g -y --copy
 
 ## Cut a release
 
-1. *(Optional)* Add `release-notes/vX.Y.Z.md` and commit it: a one-sentence summary of the release, then `## Highlights` grouped by `### Features` / `### Performance` / `### Fixes` / `### Documentation` using bare commit SHAs (no backticks) so GitHub auto-links them. If present, `.github/workflows/release.yml` passes it as `--release-header` above the grouped changelog.
+1. *(Optional for humans; required for agents)* Commit `release-notes/vX.Y.Z.md`: a one-sentence summary, then `## Highlights` with `### Breaking changes`, `### Features`, `### Performance`, `### Fixes`, and `### Documentation` (omit empty headings) using bare commit SHAs in plain text so GitHub auto-links them. `.github/workflows/release.yml` passes it as `--release-header` above the grouped changelog when present.
 
 2. Create an annotated or lightweight `vX.Y.Z` tag (eg `v0.5.0`):
 
