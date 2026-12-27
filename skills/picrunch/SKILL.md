@@ -72,6 +72,7 @@ Supported inputs: `.png`, `.jpg`/`.jpeg`, `.gif`, `.svg`, `.ico`. Directories ar
 | `-out string` | output directory (ignored when `-in-place` is set) (default "./optimised") |
 | `-perceptual` | binary-search JPEG/WebP/AVIF quality using ssimulacra2 or dssim |
 | `-photographic` | treat PNGs as photographic (lossless PNG + lossy WebP/AVIF Variants; pngquant is not run; ignored with `-lossless`) |
+| `-resume` | skip files already completed in the matching Run journal after an interruption |
 | `-target float` | perceptual target (SSIMULACRA2 >= target, or DSSIM <= target if < 1) (default 82) |
 
 Pick the smallest Mode that fits:

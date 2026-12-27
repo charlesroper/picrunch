@@ -413,6 +413,21 @@ func assertNoFormatOutput(t *testing.T, sum Summary, format string) {
 	}
 }
 
+// hasUnexpectedStderr reports whether stderr contains any line other than
+// normal per-file progress lines ("picrunch: [done/total] ...").
+func hasUnexpectedStderr(stderr string) bool {
+	for _, line := range strings.Split(stderr, "\n") {
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "picrunch: [") && !strings.Contains(line, ": error:") {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // assertTotalIsSum checks bytes_out_total equals the sum of the per-output
 // bytes_out values (uncommitted Variants report 0).
 func assertTotalIsSum(t *testing.T, sum Summary) {
@@ -3596,7 +3611,7 @@ func TestBlackBoxStagingCleanup(t *testing.T) {
 		h.tools = map[string]*fakeCfg{}
 		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(50)}})
 		stdout, stderr, code := h.run("-out", outDir, src)
-		if code != 0 || stderr != "" {
+		if code != 0 || hasUnexpectedStderr(stderr) {
 			t.Fatalf("second run failed: code=%d stderr=%q stdout=%s", code, stderr, stdout)
 		}
 		var sum Summary
@@ -3677,7 +3692,7 @@ func TestBlackBoxStagingCleanup(t *testing.T) {
 		h2 := newHarness(t, "oxipng")
 		h2.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(60)}})
 		stdout2, stderr2, code2 := h2.run("-out", outDir, src2)
-		if code2 != 0 || stderr2 != "" {
+		if code2 != 0 || hasUnexpectedStderr(stderr2) {
 			_ = os.WriteFile(waitFile, []byte("release"), 0o644)
 			_ = cmd1.Wait()
 			t.Fatalf("concurrent run 2 failed: code=%d stderr=%q stdout=%s", code2, stderr2, stdout2)
@@ -3738,7 +3753,7 @@ func TestBlackBoxStagingCleanup(t *testing.T) {
 			}
 		}
 
-		if _, stderr, code := h.run("-dry-run", "-out", outDir, src); code != 0 || stderr != "" {
+		if _, stderr, code := h.run("-dry-run", "-out", outDir, src); code != 0 || hasUnexpectedStderr(stderr) {
 			t.Fatalf("dry-run -out failed: code=%d stderr=%q", code, stderr)
 		}
 		if _, err := os.Stat(staleOut); err != nil {
@@ -3746,7 +3761,7 @@ func TestBlackBoxStagingCleanup(t *testing.T) {
 		}
 		assertAbsent(t, filepath.Join(outDir, "flat.png"))
 
-		if _, stderr, code := h.run("-dry-run", "-in-place", src); code != 0 || stderr != "" {
+		if _, stderr, code := h.run("-dry-run", "-in-place", src); code != 0 || hasUnexpectedStderr(stderr) {
 			t.Fatalf("dry-run -in-place failed: code=%d stderr=%q", code, stderr)
 		}
 		if _, err := os.Stat(staleInPlace); err != nil {
@@ -3768,7 +3783,7 @@ func TestBlackBoxStagingCleanup(t *testing.T) {
 		}
 
 		stdout, stderr, code := h.run("-in-place", src)
-		if code != 0 || stderr != "" {
+		if code != 0 || hasUnexpectedStderr(stderr) {
 			t.Fatalf("in-place run failed: code=%d stderr=%q stdout=%s", code, stderr, stdout)
 		}
 		assertAbsent(t, staleInPlace)
@@ -3909,7 +3924,7 @@ func TestBlackBoxMaxBytesPhotographic(t *testing.T) {
 		})
 
 		stdout, stderr, code := h.run("-max-bytes", "500", src)
-		if code != 0 || stderr != "" {
+		if code != 0 || hasUnexpectedStderr(stderr) {
 			t.Fatalf("unexpected failure: code=%d stderr=%q stdout=%s", code, stderr, stdout)
 		}
 		var sum Summary
@@ -4171,7 +4186,7 @@ func TestBlackBoxMaxBytesWithPerceptual(t *testing.T) {
 		})
 
 		stdout, stderr, code := h.run("-max-bytes", "500", "-perceptual", src)
-		if code != 0 || stderr != "" {
+		if code != 0 || hasUnexpectedStderr(stderr) {
 			t.Fatalf("exit=%d stderr=%q, want exit 0 empty stderr", code, stderr)
 		}
 		var sum Summary
@@ -4207,7 +4222,7 @@ func TestBlackBoxMaxBytesWithPerceptual(t *testing.T) {
 		h.setFake("ssimulacra2", fakeCfg{fakeResult: fakeResult{Metric: floatp(60.0)}})
 
 		stdout, stderr, code := h.run("-max-bytes", fmt.Sprintf("%d", budget), "-perceptual", src)
-		if code != 0 || stderr != "" {
+		if code != 0 || hasUnexpectedStderr(stderr) {
 			t.Fatalf("expected exit 0 and no warnings, got code=%d stderr=%q stdout=%s", code, stderr, stdout)
 		}
 		var sum Summary
@@ -4265,7 +4280,7 @@ func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 		})
 
 		stdout, stderr, code := h.run("-max-bytes", "400", src)
-		if code != 0 || stderr != "" {
+		if code != 0 || hasUnexpectedStderr(stderr) {
 			t.Fatalf("exit=%d stderr=%q stdout=%s", code, stderr, stdout)
 		}
 		var sum Summary
@@ -4328,7 +4343,7 @@ func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 		h.setFake("cwebp", fakeCfg{ByOutput: webpMap})
 
 		stdout, stderr, code := h.run("-max-bytes", "300", src)
-		if code != 0 || stderr != "" {
+		if code != 0 || hasUnexpectedStderr(stderr) {
 			t.Fatalf("exit=%d stderr=%q stdout=%s", code, stderr, stdout)
 		}
 		var sum Summary
@@ -4423,7 +4438,7 @@ func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 		})
 
 		stdout, stderr, code := h.run("-max-bytes", "400", src)
-		if code != 0 || stderr != "" {
+		if code != 0 || hasUnexpectedStderr(stderr) {
 			t.Fatalf("exit=%d stderr=%q stdout=%s", code, stderr, stdout)
 		}
 		var sum Summary
@@ -4468,7 +4483,7 @@ func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 		})
 
 		stdout, stderr, code := h.run("-max-bytes", "400", src)
-		if code != 0 || stderr != "" {
+		if code != 0 || hasUnexpectedStderr(stderr) {
 			t.Fatalf("exit=%d stderr=%q stdout=%s", code, stderr, stdout)
 		}
 		var sum Summary
@@ -4511,7 +4526,7 @@ func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 		})
 
 		stdout, stderr, code := h.run("-max-bytes", "400", src)
-		if code != 0 || stderr != "" {
+		if code != 0 || hasUnexpectedStderr(stderr) {
 			t.Fatalf("exit=%d stderr=%q stdout=%s", code, stderr, stdout)
 		}
 		var sum Summary
@@ -4556,7 +4571,7 @@ func TestBlackBoxMaxBytesGraphicPNGAndUntouched(t *testing.T) {
 		h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(40)}})
 
 		stdout, stderr, code := h.run("-max-bytes", "10", h.work)
-		if code != 0 || stderr != "" {
+		if code != 0 || hasUnexpectedStderr(stderr) {
 			t.Fatalf("exit=%d stderr=%q stdout=%s", code, stderr, stdout)
 		}
 		var sum Summary

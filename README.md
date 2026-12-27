@@ -227,6 +227,7 @@ Pick the **Mode** that fits your goal:
 - `-gif-colors int`: limit GIF colour count (`0` keeps the original palette; otherwise `2` to `256`). Non-zero values cannot combine with `-lossless`.
 - `-gif-video string`: opt-in `.mp4` (H.264) and/or `.webm` (VP9) Variants for opaque animated GIFs via system `ffmpeg` (`mp4`, `webm` or `both`). Cannot combine with `-lossless`. Video files require `<video autoplay loop muted playsinline>` instead of `<img>` in Chrome and Firefox; single-frame and transparent GIFs are skipped, and odd dimensions are cropped by 1px. Under `both`, WebM is skipped when not smaller than MP4.
 - `-jobs int`: set how many images process in parallel (`0` picks automatically from CPU cores).
+- `-resume`: resume an interrupted run by skipping files already recorded in the matching **Run journal** (`.picrunch-journal-<hash>.jsonl` in the run root). Normal runs print per-file progress lines on stderr, keep the journal until completion, and delete it when the final Manifest is emitted. Cannot combine with `-dry-run`.
 - Visual quality tools: `-perceptual` scores images with `ssimulacra2` (higher is better, default `82`) when installed, or `dssim` (lower is better, default `0.005`) otherwise. Under `dssim`, any `-target` of `1` or more falls back to `0.005`; pass a value below `1` for a custom limit. Runs that record a score set `metric_tool` in the Manifest.
 
 </details>

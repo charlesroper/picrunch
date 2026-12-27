@@ -30,6 +30,7 @@ type Config struct {
 	MaxWidth     int
 	Jobs         int
 	DryRun       bool
+	Resume       bool
 	Photographic bool
 	Graphic      bool
 	GifLossy     int
@@ -139,6 +140,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "picrunch: -lossless cannot be combined with -gif-video: -lossless guarantees no lossy encoding step runs")
 		os.Exit(1)
 	}
+	if cfg.DryRun && cfg.Resume {
+		fmt.Fprintln(os.Stderr, "picrunch: -dry-run and -resume cannot be combined: -dry-run reads and writes nothing")
+		os.Exit(1)
+	}
 	if cfg.InPath == "" {
 		flag.Usage()
 		os.Exit(1)
@@ -156,19 +161,50 @@ func main() {
 		os.Exit(1)
 	}
 
+	var journal *runJournal
 	if !cfg.DryRun {
 		sweepDestDirs(files, baseDir, cfg, os.Stderr)
+		journal, err = openRunJournal(cfg.InPath, baseDir, cfg, os.Stderr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "picrunch: %v\n", err)
+			os.Exit(1)
+		}
+		defer journal.close()
 	}
 
 	workers, encThreads := calcParallelism(len(files), runtime.NumCPU(), cfg.Jobs)
 	results := make([]FileResult, len(files))
 	collisions := collisionErrors(files, baseDir, cfg, reg)
+	progress := newProgressReporter(os.Stderr, baseDir, len(files))
 	process := func(i int, f string) {
 		if msg, hit := collisions[i]; hit {
-			results[i] = FileResult{Source: f, BytesIn: fileSizeOrZero(f), Outputs: []OutputItem{}, Error: msg}
+			res := FileResult{Source: f, BytesIn: fileSizeOrZero(f), Outputs: []OutputItem{}, Error: msg}
+			results[i] = res
+			if journal != nil {
+				sz, mt, _ := fileStatFingerprint(f)
+				_ = journal.record(res, sz, mt)
+			}
+			progress.report(res, false)
 			return
 		}
-		results[i] = processFile(f, baseDir, cfg, reg, encThreads)
+		if journal != nil {
+			if prev, ok := journal.canSkip(f); ok {
+				results[i] = prev
+				progress.report(prev, true)
+				return
+			}
+		}
+		preSz, preMT, _ := fileStatFingerprint(f)
+		res := processFile(f, baseDir, cfg, reg, encThreads)
+		results[i] = res
+		if journal != nil {
+			sz, mt := preSz, preMT
+			if cfg.InPlace {
+				sz, mt, _ = fileStatFingerprint(f)
+			}
+			_ = journal.record(res, sz, mt)
+		}
+		progress.report(res, false)
 	}
 
 	if workers == 1 {
@@ -199,6 +235,9 @@ func main() {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(sum)
+	if journal != nil {
+		_ = journal.complete()
+	}
 	if !sum.OK {
 		os.Exit(2)
 	}
@@ -295,6 +334,7 @@ Exit codes:
 	flag.IntVar(&cfg.MaxWidth, "max-width", 0, "optional maximum width in pixels via vipsthumbnail (never upscales)")
 	flag.IntVar(&cfg.Jobs, "jobs", 0, "parallel file workers (0 = auto based on CPU cores)")
 	flag.BoolVar(&cfg.DryRun, "dry-run", false, "report planned actions without encoding or writing files")
+	flag.BoolVar(&cfg.Resume, "resume", false, "skip files already completed in the matching Run journal after an interruption")
 	flag.BoolVar(&cfg.Photographic, "photographic", false, "treat PNGs as photographic (lossless PNG + lossy WebP/AVIF Variants; pngquant is not run; ignored with -lossless)")
 	flag.BoolVar(&cfg.Graphic, "graphic", false, "treat PNGs as graphic (never photographic: no photo WebP or AVIF Variant; ignored with -lossless)")
 	flag.IntVar(&cfg.GifLossy, "gif-lossy", 30, "gifsicle --lossy level for GIFs (0 disables lossy; higher is smaller and lower quality)")

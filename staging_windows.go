@@ -112,6 +112,11 @@ func unlockAndClose(f *os.File) {
 	_ = f.Close()
 }
 
+func removeLockedFile(path string, lockFile *os.File) error {
+	unlockAndClose(lockFile)
+	return os.Remove(path)
+}
+
 func removeLockedDir(dir string, lockFile *os.File) error {
 	if lockFile == nil {
 		return os.RemoveAll(dir)
