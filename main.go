@@ -182,7 +182,9 @@ func main() {
 			results[i] = res
 			if journal != nil {
 				sz, mt, _ := fileStatFingerprint(f)
-				_ = journal.record(res, sz, mt)
+				if err := journal.record(res, sz, mt); err != nil {
+					fmt.Fprintf(os.Stderr, "picrunch: warning: journal write failed: %v\n", err)
+				}
 			}
 			progress.report(res, false)
 			return
@@ -202,7 +204,9 @@ func main() {
 			if cfg.InPlace {
 				sz, mt, _ = fileStatFingerprint(f)
 			}
-			_ = journal.record(res, sz, mt)
+			if err := journal.record(res, sz, mt); err != nil {
+				fmt.Fprintf(os.Stderr, "picrunch: warning: journal write failed: %v\n", err)
+			}
 		}
 		progress.report(res, false)
 	}
@@ -236,7 +240,9 @@ func main() {
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(sum)
 	if journal != nil {
-		_ = journal.complete()
+		if err := journal.complete(); err != nil {
+			fmt.Fprintf(os.Stderr, "picrunch: warning: journal remove failed: %v\n", err)
+		}
 	}
 	if !sum.OK {
 		os.Exit(2)

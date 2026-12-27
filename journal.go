@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,23 +51,36 @@ type runJournal struct {
 	entries map[string]journalEntry
 }
 
-func journalPath(inPath, baseDir string, cfg Config) (string, error) {
-	absIn, err := filepath.Abs(inPath)
+func canonicalPath(p string) (string, error) {
+	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "", err
 	}
-	absIn = filepath.Clean(absIn)
+	abs = filepath.Clean(abs)
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved), nil
+	}
+	return abs, nil
+}
+
+func journalPath(inPath, baseDir string, cfg Config) (string, error) {
+	absIn, err := canonicalPath(inPath)
+	if err != nil {
+		return "", err
+	}
 
 	var root, modeKey string
 	if cfg.InPlace {
 		root = filepath.Clean(baseDir)
+		if resolved, err := filepath.EvalSymlinks(root); err == nil {
+			root = filepath.Clean(resolved)
+		}
 		modeKey = "in-place"
 	} else {
-		root, err = filepath.Abs(cfg.OutDir)
+		root, err = canonicalPath(cfg.OutDir)
 		if err != nil {
 			return "", err
 		}
-		root = filepath.Clean(root)
 		modeKey = "out:" + root
 	}
 	sum := sha256.Sum256([]byte(absIn + "\x00" + modeKey))
@@ -76,22 +88,21 @@ func journalPath(inPath, baseDir string, cfg Config) (string, error) {
 }
 
 func makeJournalHeader(inPath string, cfg Config) (journalHeader, error) {
-	absIn, err := filepath.Abs(inPath)
+	absIn, err := canonicalPath(inPath)
 	if err != nil {
 		return journalHeader{}, err
 	}
 	var outDir string
 	if !cfg.InPlace {
-		absOut, err := filepath.Abs(cfg.OutDir)
+		outDir, err = canonicalPath(cfg.OutDir)
 		if err != nil {
 			return journalHeader{}, err
 		}
-		outDir = filepath.Clean(absOut)
 	}
 	return journalHeader{
 		Type:         "header",
 		Mode:         modeName(cfg),
-		InPath:       filepath.Clean(absIn),
+		InPath:       absIn,
 		Target:       cfg.Target,
 		MaxBytes:     cfg.MaxBytes,
 		MaxWidth:     cfg.MaxWidth,
@@ -110,7 +121,7 @@ func headerMismatch(saved, current journalHeader) string {
 	case saved.Mode != current.Mode:
 		return fmt.Sprintf("mode (%s vs %s)", saved.Mode, current.Mode)
 	case saved.InPath != current.InPath:
-		return fmt.Sprintf("target (%s vs %s)", saved.InPath, current.InPath)
+		return fmt.Sprintf("input (%s vs %s)", saved.InPath, current.InPath)
 	case saved.Target != current.Target:
 		return fmt.Sprintf("-target (%g vs %g)", saved.Target, current.Target)
 	case saved.MaxBytes != current.MaxBytes:
@@ -149,11 +160,6 @@ func openRunJournal(inPath, baseDir string, cfg Config, errOut io.Writer) (*runJ
 		return nil, err
 	}
 
-	existed := true
-	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-		existed = false
-	}
-
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
@@ -183,16 +189,16 @@ func openRunJournal(inPath, baseDir string, cfg Config, errOut io.Writer) (*runJ
 	}
 
 	if cfg.Resume {
-		if !existed {
+		data, readErr := io.ReadAll(f)
+		if readErr != nil {
+			release()
+			return nil, fmt.Errorf("read journal %s: %w", path, readErr)
+		}
+		if len(data) == 0 {
 			if errOut != nil {
 				fmt.Fprintf(errOut, "picrunch: no matching run journal found; starting fresh run\n")
 			}
 		} else {
-			data, readErr := io.ReadAll(f)
-			if readErr != nil {
-				release()
-				return nil, fmt.Errorf("read journal %s: %w", path, readErr)
-			}
 			savedHeader, entries, validEnd, hasHeader := parseJournalData(data)
 			if !hasHeader {
 				if errOut != nil {
