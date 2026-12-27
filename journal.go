@@ -57,10 +57,25 @@ func canonicalPath(p string) (string, error) {
 		return "", err
 	}
 	abs = filepath.Clean(abs)
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(resolved), nil
+	// Walk up to the nearest existing ancestor so platforms with short names
+	// (Windows 8.3) or parent symlinks yield the same path before and after
+	// -out is created.
+	var suffix []string
+	cur := abs
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
 	}
-	return abs, nil
 }
 
 func journalPath(inPath, baseDir string, cfg Config) (string, error) {
