@@ -2143,13 +2143,7 @@ func TestBlackBoxLosslessPNGWebPVariantCommitRules(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var names []string
-			for _, name := range allToolNames() {
-				if name != "cjxl" {
-					names = append(names, name)
-				}
-			}
-			h := newHarness(t, names...)
+			h := newHarness(t, allToolNamesExcluding("cjxl")...)
 			src := h.copyFixture("flat.png")
 			h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(600)}})
 			h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(700)}})
@@ -3372,13 +3366,7 @@ func TestBlackBoxLosslessPNGJPEGXLCommitRules(t *testing.T) {
 // PNG and WebP outputs still complete.
 func TestBlackBoxLosslessPNGJPEGXLWithoutCjxl(t *testing.T) {
 	t.Parallel()
-	var names []string
-	for _, name := range allToolNames() {
-		if name != "cjxl" {
-			names = append(names, name)
-		}
-	}
-	h := newHarness(t, names...)
+	h := newHarness(t, allToolNamesExcluding("cjxl")...)
 	src := h.copyFixture("flat.png")
 	h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(600)}})
 	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(700)}})
