@@ -33,13 +33,13 @@ Shrink PNG, JPEG, GIF, ICO and SVG images locally and create smaller modern web 
 
 | Input | Optimised output (same format) | Modern Variants (default Mode) | Lossless Mode (`-lossless`) |
 | --- | --- | --- | --- |
-| PNG | Colour-reduced and compressed `.png` (lossless only for photographic PNGs) | `.webp`, plus `.avif` for photographic PNGs | Lossless `.png` and lossless `.webp` |
+| PNG | Colour-reduced and compressed `.png` (lossless only for photographic PNGs) | `.webp`, plus `.avif` for photographic PNGs | Lossless `.png`, lossless `.webp` and lossless `.jxl` |
 | JPEG | Smaller `.jpg` (lossless fallback if MozJPEG is not installed) | `.webp` and `.avif` | Lossless `.jpg` and lossless `.jxl` |
 | GIF | Optimised `.gif` | Animated `.webp` (optional `.mp4` / `.webm` via `-gif-video`) | Lossless `.gif` |
 | ICO | Repacked `.ico` with each embedded image optimised | None | Repacked `.ico` |
 | SVG | Optimised `.svg` (requires `svgo`) | None | Optimised `.svg` |
 
-An **Optimised output** keeps the original format. A **Variant** is a newer format such as WebP or AVIF. An AVIF Variant is skipped unless it beats the WebP Variant from the same source. When no smaller same-format result exists, default Mode copies the source unchanged to the output directory so the directory stays complete.
+An **Optimised output** keeps the original format. A **Variant** is a newer format such as WebP, AVIF or JPEG XL. An AVIF Variant is skipped unless it beats the WebP Variant from the same source. When no smaller same-format result exists, default Mode copies the source unchanged to the output directory so the directory stays complete.
 
 ## Quick start
 
@@ -322,7 +322,7 @@ Run `picrunch install` to fetch every available native binary or `.wasm` fallbac
 | `avifdec` | Decodes AVIF images for visual quality checks | Automatic (native or WASM) |
 | `cjpeg` | MozJPEG JPEG encoder (standard libjpeg `cjpeg` cannot re-encode JPEGs) | Automatic (WASM) |
 | `jpegtran` | Lossless JPEG optimiser | Automatic (WASM) |
-| `cjxl` | Lossless JPEG XL Variant under `-lossless` | Automatic on Linux; `brew install jpeg-xl` (macOS); `scoop install libjxl` or `winget install libjxl.libjxl` (Windows) |
+| `cjxl` | Lossless JPEG XL Variant for PNG and JPEG under `-lossless` | Automatic on Linux; `brew install jpeg-xl` (macOS); `scoop install libjxl` or `winget install libjxl.libjxl` (Windows) |
 | `vipsthumbnail` | Optional resizing (`-max-width`) and fast JPEG decoding | Automatic on Windows; `sudo apt install libvips-tools` (Linux); `brew install vips` (macOS) |
 | `gifsicle` | GIF optimiser | Automatic (WASM) |
 | `svgo` | SVG optimiser | `npm install -g svgo` (Linux and Windows); `brew install svgo` (macOS) |

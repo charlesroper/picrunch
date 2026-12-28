@@ -11,7 +11,7 @@ picrunch is a local image optimiser. It writes one JSON Manifest to stdout and d
 
 Use this skill to optimise, compress or shrink PNG, JPEG, GIF, ICO or SVG files or folders; fit outputs within a Byte budget (`-max-bytes`); create WebP or AVIF Variants; cap width without upscaling; or check, install, update and remove picrunch's encoders.
 
-Do not use it for image editing, lossy JPEG XL encoding, or JPEG XL input. picrunch only optimises existing images and writes an Optimised output or Variants.
+Do not use it for image editing, lossy JPEG XL encoding, or JPEG XL input. With `-lossless`, picrunch can write a lossless `.jxl` Variant for PNG and JPEG inputs when `cjxl` is installed. picrunch only optimises existing images and writes an Optimised output or Variants.
 
 ## 1. Locate or fetch the binary
 

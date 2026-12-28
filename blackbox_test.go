@@ -2143,7 +2143,13 @@ func TestBlackBoxLosslessPNGWebPVariantCommitRules(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
+			var names []string
+			for _, name := range allToolNames() {
+				if name != "cjxl" {
+					names = append(names, name)
+				}
+			}
+			h := newHarness(t, names...)
 			src := h.copyFixture("flat.png")
 			h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(600)}})
 			h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(700)}})
@@ -3287,6 +3293,184 @@ func TestBlackBoxLosslessJPEGXLRealPixelMatch(t *testing.T) {
 	}
 }
 
+// TestBlackBoxLosslessPNGJPEGXLVariant: in -lossless mode with cjxl present,
+// a strictly smaller lossless JPEG XL Variant is written for a PNG input with
+// distance 0 and a pipeline name that identifies the lossless encode.
+func TestBlackBoxLosslessPNGJPEGXLVariant(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	src := h.copyFixture("flat.png")
+	srcSize := fixtureSize(t, src)
+	h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(600)}})
+	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(700)}})
+	h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(450)}})
+	h.setFake("cjxl", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 2)}})
+
+	sum := h.runOK("-lossless", src)
+	pngOut := findOutput(t, sum, "png")
+	if pngOut.Status != "optimised" || pngOut.BytesOut != 600 {
+		t.Fatalf("png output = %+v, want optimised at 600 bytes", pngOut)
+	}
+	webpOut := findOutput(t, sum, "webp")
+	if webpOut.Status != "optimised" || webpOut.BytesOut != 450 {
+		t.Fatalf("webp output = %+v, want optimised at 450 bytes", webpOut)
+	}
+	jxlOut := findOutput(t, sum, "jxl")
+	if jxlOut.Status != "optimised" || jxlOut.BytesOut != srcSize/2 || jxlOut.Pipeline != "cjxl-lossless" {
+		t.Fatalf("jxl output = %+v, want optimised cjxl-lossless at %d bytes", jxlOut, srcSize/2)
+	}
+	assertFileSize(t, jxlOut.Target, srcSize/2)
+	log, err := os.ReadFile(h.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), "cjxl\t-d\t0\t") {
+		t.Fatalf("cjxl did not run with -d 0:\n%s", log)
+	}
+	if sum.BytesOut != 600+450+srcSize/2 {
+		t.Fatalf("bytes_out_total=%d, want %d", sum.BytesOut, 600+450+srcSize/2)
+	}
+	assertTotalIsSum(t, sum)
+}
+
+// TestBlackBoxLosslessPNGJPEGXLCommitRules: the PNG .jxl Variant follows the
+// strictly-smaller rule; equal or larger outputs are skipped with no file.
+func TestBlackBoxLosslessPNGJPEGXLCommitRules(t *testing.T) {
+	t.Parallel()
+	srcSize := fixtureStatSize(t, "flat.png")
+	for _, tc := range []struct {
+		name    string
+		jxlSize int64
+	}{
+		{"equal", srcSize},
+		{"larger", srcSize + 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			src := h.copyFixture("flat.png")
+			h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(600)}})
+			h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(700)}})
+			h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(450)}})
+			h.setFake("cjxl", fakeCfg{fakeResult: fakeResult{Size: int64p(tc.jxlSize)}})
+
+			sum := h.runOK("-lossless", src)
+			jxlOut := findOutput(t, sum, "jxl")
+			if jxlOut.Status != "skipped" || jxlOut.BytesOut != 0 {
+				t.Fatalf("jxl output = %+v, want skipped at 0 bytes", jxlOut)
+			}
+			assertAbsent(t, jxlOut.Target)
+			if sum.BytesOut != 600+450 {
+				t.Fatalf("bytes_out_total=%d, want %d (png+webp only)", sum.BytesOut, 600+450)
+			}
+			assertTotalIsSum(t, sum)
+		})
+	}
+}
+
+// TestBlackBoxLosslessPNGJPEGXLWithoutCjxl: with cjxl absent, no .jxl
+// Variant is attempted, cjxl is named in missing_tools, and the lossless
+// PNG and WebP outputs still complete.
+func TestBlackBoxLosslessPNGJPEGXLWithoutCjxl(t *testing.T) {
+	t.Parallel()
+	var names []string
+	for _, name := range allToolNames() {
+		if name != "cjxl" {
+			names = append(names, name)
+		}
+	}
+	h := newHarness(t, names...)
+	src := h.copyFixture("flat.png")
+	h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(600)}})
+	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(700)}})
+	h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(450)}})
+
+	sum := h.runOK("-lossless", src)
+	pngOut := findOutput(t, sum, "png")
+	if pngOut.Status != "optimised" || pngOut.BytesOut != 600 {
+		t.Fatalf("png output = %+v, want optimised at 600 bytes", pngOut)
+	}
+	webpOut := findOutput(t, sum, "webp")
+	if webpOut.Status != "optimised" || webpOut.BytesOut != 450 {
+		t.Fatalf("webp output = %+v, want optimised at 450 bytes", webpOut)
+	}
+	assertNoFormatOutput(t, sum, "jxl")
+	found := false
+	for _, m := range sum.MissingNote {
+		if m == "cjxl" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing_tools=%v, want cjxl listed", sum.MissingNote)
+	}
+	if sum.BytesOut != 600+450 {
+		t.Fatalf("bytes_out_total=%d, want %d", sum.BytesOut, 600+450)
+	}
+	assertTotalIsSum(t, sum)
+}
+
+// TestBlackBoxPNGJPEGXLOnlyInLosslessMode: default, -max and -perceptual
+// runs never attempt a JPEG XL Variant for PNG, even with cjxl present.
+func TestBlackBoxPNGJPEGXLOnlyInLosslessMode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"default", nil},
+		{"max", []string{"-max"}},
+		{"perceptual", []string{"-perceptual"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			src := h.copyFixture("flat.png")
+			h.setFake("cjxl", fakeCfg{fakeResult: fakeResult{Size: int64p(1)}})
+
+			sum := h.runOK(append(tc.args, src)...)
+			assertNoFormatOutput(t, sum, "jxl")
+			log, err := os.ReadFile(h.logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(log), "cjxl\t") {
+				t.Fatalf("cjxl invoked in %s mode:\n%s", tc.name, log)
+			}
+			assertTotalIsSum(t, sum)
+		})
+	}
+}
+
+// TestBlackBoxLosslessMaxPNGJPEGXL: -lossless -max keeps the lossless Mode
+// and runs the PNG .jxl Lane alongside the escalated PNG optimiser.
+func TestBlackBoxLosslessMaxPNGJPEGXL(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	src := h.copyFixture("flat.png")
+	srcSize := fixtureSize(t, src)
+	h.setFake("oxipng", fakeCfg{fakeResult: fakeResult{Size: int64p(600)}})
+	h.setFake("ect", fakeCfg{fakeResult: fakeResult{Size: int64p(700)}})
+	h.setFake("cwebp", fakeCfg{fakeResult: fakeResult{Size: int64p(450)}})
+	h.setFake("cjxl", fakeCfg{fakeResult: fakeResult{Size: int64p(srcSize / 2)}})
+
+	sum := h.runOK("-lossless", "-max", src)
+	if sum.Mode != "lossless" {
+		t.Fatalf("mode=%q, want lossless", sum.Mode)
+	}
+	if jxlOut := findOutput(t, sum, "jxl"); jxlOut.Status != "optimised" || jxlOut.Pipeline != "cjxl-lossless" {
+		t.Fatalf("jxl output = %+v, want optimised cjxl-lossless", jxlOut)
+	}
+	log, err := os.ReadFile(h.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logStr := string(log)
+	for _, want := range []string{"oxipng\t-o\tmax\t-Z", "ect\t-9", "cjxl\t-d\t0"} {
+		if !strings.Contains(logStr, want) {
+			t.Fatalf("expected %q in log:\n%s", want, logStr)
+		}
+	}
+}
+
 // TestBlackBoxPhotographicWebPVariantCommitRules: same rule on the
 // photographic-PNG pipeline, isolated from the AVIF lane (no avifenc fake).
 func TestBlackBoxPhotographicWebPVariantCommitRules(t *testing.T) {
@@ -3482,6 +3666,13 @@ func TestBlackBoxOutputCollisionModes(t *testing.T) {
 			files:  [][2]string{{"photo.jpg", "photo.jpg"}, {"photo.jpeg", "photo.jpg"}},
 			wantIn: "photo.jxl",
 			absent: []string{"optimised/photo.jxl", "optimised/photo.jpg", "optimised/photo.jpeg"},
+		},
+		{
+			name:   "lossless-png-jxl",
+			args:   []string{"-lossless"},
+			files:  [][2]string{{"photo.png", "flat.png"}, {"photo.jpg", "photo.jpg"}},
+			wantIn: "photo.jxl",
+			absent: []string{"optimised/photo.jxl", "optimised/photo.png", "optimised/photo.jpg"},
 		},
 		{
 			name:   "dry-run",

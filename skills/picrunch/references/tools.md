@@ -20,7 +20,7 @@ Read this file when:
 | `avifdec` | AVIF decoding for perceptual scoring |
 | `cjpeg` | MozJPEG encoding (stock libjpeg `cjpeg` is unsuitable) |
 | `jpegtran` | lossless JPEG transforms |
-| `cjxl` | lossless JPEG XL Variant under `-lossless` |
+| `cjxl` | lossless JPEG XL Variant for PNG and JPEG under `-lossless` |
 | `vipsthumbnail` | width limiting under `-max-width` and optional JPEG-to-PNG decode for perceptual scoring |
 | `gifsicle` | GIF optimisation |
 | `gif2webp` | GIF to WebP Variant |

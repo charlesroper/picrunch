@@ -419,14 +419,24 @@ func TestRealEncodersAllFixturesAllModes(t *testing.T) {
 			}
 
 			if m.name == "lossless" {
-				foundJXL := false
-				for _, out := range byBase["photo.jpg"].Outputs {
-					if out.Format == "jxl" {
-						foundJXL = true
+				for _, name := range []string{"photo.jpg", "flat.png", "photographic.png"} {
+					foundJXL := false
+					for _, out := range byBase[name].Outputs {
+						if out.Format == "jxl" {
+							foundJXL = true
+						}
+					}
+					if !foundJXL {
+						t.Fatalf("lossless %s produced no JPEG XL item: %+v", name, byBase[name].Outputs)
 					}
 				}
-				if !foundJXL {
-					t.Fatalf("lossless photo.jpg produced no JPEG XL item: %+v", byBase["photo.jpg"].Outputs)
+			} else {
+				for _, item := range sum.Items {
+					for _, out := range item.Outputs {
+						if out.Format == "jxl" {
+							t.Fatalf("%s mode produced JPEG XL item for %s: %+v", m.name, item.Source, out)
+						}
+					}
 				}
 			}
 
@@ -443,6 +453,66 @@ func TestRealEncodersAllFixturesAllModes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRealLosslessPNGJPEGXLPixelMatch: with real cjxl/djxl on PATH, the
+// lossless .jxl Variant for a PNG input decodes to the exact source pixels.
+func TestRealLosslessPNGJPEGXLPixelMatch(t *testing.T) {
+	requireFullSuite(t)
+	requireRealTool(t, "cjxl")
+	djxl := requireRealTool(t, "djxl")
+
+	work := filepath.Join(t.TempDir(), "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := os.ReadFile(fixturePath(t, "flat.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(work, "flat.png")
+	if err := os.WriteFile(src, fixture, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sum, code, stderr := runReal(t, work, "-lossless", src)
+	if code != 0 || !sum.OK {
+		t.Fatalf("exit=%d ok=%v stderr=%q manifest=%+v", code, sum.OK, stderr, sum)
+	}
+	jxlOut := findOutput(t, sum, "jxl")
+	if jxlOut.Status != "optimised" {
+		t.Fatalf("jxl output = %+v, want optimised with real cjxl", jxlOut)
+	}
+	decPNG := filepath.Join(work, "decoded.png")
+	if out, err := exec.Command(djxl, jxlOut.Target, decPNG).CombinedOutput(); err != nil {
+		t.Fatalf("djxl decode: %v\n%s", err, out)
+	}
+	srcImg, err := png.Decode(bytes.NewReader(fixture))
+	if err != nil {
+		t.Fatalf("decode source PNG: %v", err)
+	}
+	f, err := os.Open(decPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	decImg, err := png.Decode(f)
+	if err != nil {
+		t.Fatalf("decode djxl PNG: %v", err)
+	}
+	if srcImg.Bounds() != decImg.Bounds() {
+		t.Fatalf("bounds differ: png %v vs jxl-decoded %v", srcImg.Bounds(), decImg.Bounds())
+	}
+	b := srcImg.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r1, g1, b1, a1 := srcImg.At(x, y).RGBA()
+			r2, g2, b2, a2 := decImg.At(x, y).RGBA()
+			if r1 != r2 || g1 != g2 || b1 != b2 || a1 != a2 {
+				t.Fatalf("pixel (%d,%d) differs: png (%#x,%#x,%#x,%#x) vs jxl (%#x,%#x,%#x,%#x)", x, y, r1, g1, b1, a1, r2, g2, b2, a2)
+			}
+		}
 	}
 }
 

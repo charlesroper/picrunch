@@ -290,7 +290,8 @@ Modes:
   -photographic treat PNGs as photographic (lossless .png + photo .webp + .avif; pngquant not run)
   -graphic    treat PNGs as graphic (never photographic: no photo .webp or .avif Variant)
                 -photographic and -graphic cannot be combined (usage error, exit 1)
-  -lossless   strict lossless only (oxipng -o max -Z + ect -9 + lossless .webp; jpegtran vs ect -9 + cjxl .jxl)
+  -lossless   strict lossless only (PNG: oxipng -o max -Z + ect -9 + lossless .webp + cjxl -d 0 .jxl;
+                JPEG: jpegtran vs ect -9 + cjxl .jxl)
                 -lossless cannot combine with -perceptual or -max-bytes (usage error, exit 1); combines with -max
 
 Doctor cjpeg suitability:

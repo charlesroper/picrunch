@@ -71,6 +71,9 @@ var formatSpecs = map[string]formatSpec{
 			if reg.Has(toolCwebp) {
 				targets = append(targets, filepath.Join(destDir, stem+".webp"))
 			}
+			if cfg.Lossless && reg.Has(toolCjxl) {
+				targets = append(targets, filepath.Join(destDir, stem+".jxl"))
+			}
 			// Whether the image takes the photographic lane (pngquant
 			// exit 99, borderline probe, or -photographic) is only known
 			// after classification, so preflight assumes the AVIF
@@ -400,6 +403,10 @@ func handlePNG(task fileTask) []OutputItem {
 		wOut := filepath.Join(task.tmpDir, "lossless.webp")
 		if runToFile(task.reg, wOut, toolCwebp, cwebpLosslessArgs(task.workSrc, wOut, 9, task.threads)...) {
 			outs = append(outs, commitNew(wOut, webpDest, "webp", "cwebp-lossless-z9", task.bytesIn, 0))
+		}
+		jxlOut := filepath.Join(task.tmpDir, "lossless.jxl")
+		if runToFile(task.reg, jxlOut, toolCjxl, "-d", "0", task.workSrc, jxlOut) {
+			outs = append(outs, commitNew(jxlOut, filepath.Join(task.destDir, task.stem+".jxl"), "jxl", "cjxl-lossless", task.bytesIn, 0))
 		}
 		return outs
 	}
