@@ -39,7 +39,7 @@ Shrink PNG, JPEG, GIF, ICO and SVG images locally and create smaller modern web 
 | ICO | Repacked `.ico` with each embedded image optimised | None | Repacked `.ico` |
 | SVG | Optimised `.svg` (requires `svgo`) | None | Optimised `.svg` |
 
-An **Optimised output** keeps the original format. A **Variant** is a newer format such as WebP, AVIF or JPEG XL. An AVIF Variant is skipped unless it beats the WebP Variant from the same source. When no smaller same-format result exists, default Mode copies the source unchanged to the output directory so the directory stays complete.
+An **Optimised output** keeps the original format. A **Variant** is a newer format such as WebP, AVIF or JPEG XL. JPEG XL stores images without loss in `.jxl` files. An AVIF Variant is skipped unless it beats the WebP Variant from the same source. When no smaller same-format result exists, default Mode copies the source unchanged to the output directory so the directory stays complete.
 
 ## Quick start
 
