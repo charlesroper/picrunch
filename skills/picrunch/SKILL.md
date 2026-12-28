@@ -1,6 +1,6 @@
 ---
 name: picrunch
-description: Optimise PNG, JPEG, GIF, ICO and SVG images, producing smaller same-format outputs and WebP/AVIF variants. Use when asked to compress, shrink or reduce the size of images or web assets, fit images within a byte budget, create modern image formats, or check, install, update and remove the image encoders picrunch needs.
+description: Optimise PNG, JPEG, GIF, ICO and SVG images, producing smaller same-format outputs, WebP/AVIF variants and lossless JPEG XL variants. Use when asked to compress, shrink or reduce the size of images or web assets, fit images within a byte budget, create modern image formats or lossless JPEG XL variants, or check, install, update and remove the image encoders picrunch needs.
 ---
 
 # picrunch
@@ -9,7 +9,7 @@ picrunch is a local image optimiser. It writes one JSON Manifest to stdout and d
 
 ## When to use
 
-Use this skill to optimise, compress or shrink PNG, JPEG, GIF, ICO or SVG files or folders; fit outputs within a Byte budget (`-max-bytes`); create WebP or AVIF Variants; cap width without upscaling; or check, install, update and remove picrunch's encoders.
+Use this skill to optimise, compress or shrink PNG, JPEG, GIF, ICO or SVG files or folders; fit outputs within a Byte budget (`-max-bytes`); create WebP or AVIF Variants or lossless `.jxl` Variants with `-lossless`; cap width without upscaling; or check, install, update and remove picrunch's encoders.
 
 Do not use it for image editing, lossy JPEG XL encoding, or JPEG XL input. With `-lossless`, picrunch can write a lossless `.jxl` Variant for PNG and JPEG inputs when `cjxl` is installed. picrunch only optimises existing images and writes an Optimised output or Variants.
 

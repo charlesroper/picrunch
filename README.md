@@ -168,7 +168,7 @@ Pick the **Mode** that fits your goal:
 | Max | `-max` | Final assets where smaller files justify extra time |
 | Budget | `-max-bytes` | Finds the highest quality JPEG, WebP, AVIF and graphic PNG files within a chosen file-size ceiling (eg `150KB`) |
 | Perceptual | `-perceptual` | Automatically finds the smallest JPEG, WebP and AVIF files that meet a chosen visual quality target |
-| Lossless | `-lossless` | Zero quality loss (no lossy compression; also creates lossless `.webp` and JPEG XL `.jxl` files) |
+| Lossless | `-lossless` | Zero quality loss (no lossy compression; also creates lossless `.webp` Variants for PNG and lossless `.jxl` Variants for PNG and JPEG) |
 
 - Preview planned actions without file writes:
 
